@@ -22,37 +22,6 @@ import org.json.JSONObject
 
 
 @Composable
-internal fun FolderSheet(store: FolderStore, selection: Set<String>, close: () -> Unit,
-                         done: () -> Unit, create: () -> Unit) {
-    val base = store.state ?: return
-    val scope = rememberCoroutineScope()
-    val current = base.named(store.tab)
-    var query by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = close, title = { Text("Add to folder") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                fun save(op: String, folder: ChatFolder) {
-                    scope.launch { if (store.apply(base, listOf(folderAction(op, folder.id, selection)))) done() }
-                }
-                FolderRow(R.drawable.msg_addfolder, "New folder", open = create)
-                if (current != null && current.chats.containsAll(selection)) {
-                    FolderRow(R.drawable.msg_removefolder, "Remove from ${current.name}") { save("remove", current) }
-                }
-                ListSearch(query, base.items.size, Modifier.padding(vertical = 4.dp)) { query = it }
-                val shown = base.items.filter { found(query, it.name) }
-                if (shown.isEmpty() && base.items.isNotEmpty()) NothingFound(Modifier.padding(horizontal = 6.dp))
-                for (folder in shown) {
-                    val full = folder.chats.containsAll(selection)
-                    FolderRow(R.drawable.msg_folders, folder.name, if (full) "Added" else "", !full && !store.busy, folder.picture) {
-                        save("add", folder)
-                    }
-                }
-                store.failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            }
-        }, confirmButton = { TextButton(onClick = close) { Text("Cancel") } })
-}
-
-@Composable
 private fun FolderRow(icon: Int, label: String, detail: String = "", enabled: Boolean = true, picture: String = "", open: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = open)
         .heightIn(min = 50.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {

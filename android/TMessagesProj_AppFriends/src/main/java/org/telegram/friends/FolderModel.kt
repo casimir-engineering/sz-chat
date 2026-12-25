@@ -31,8 +31,8 @@ internal fun chatDirectory(inbox: JSONObject?, groups: JSONObject?): Map<String,
 
 // Pinned chats first, then by time.
 internal fun newestFirst(rows: List<JSONObject>, pins: List<String>): List<JSONObject> {
-    val (pinned, others) = rows.partition { it.string("conversation_id") in pins }
-    return pinned + others.sortedByDescending { it.optLong("timestamp_ms") }
+    val (pinned, others) = rows.partition { listKey(it) in pins }
+    return pinned.sortedBy { pins.indexOf(listKey(it)) } + others.sortedByDescending { it.optLong("timestamp_ms") }
 }
 
 internal data class ChatFolder(val id: String, val name: String, val chats: Set<String>, val picture: String = "")
@@ -108,6 +108,8 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
     var tab by mutableStateOf<String?>(null)
     var search by mutableStateOf<String?>(null)
     var archive by mutableStateOf(false)
+    /** What was just done with folders. It stays here until the chats are on screen again. */
+    var changed by mutableStateOf<FolderChange?>(null)
 
     fun openApp(id: String) {
         tab = appTab(id)

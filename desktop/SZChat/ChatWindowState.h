@@ -666,6 +666,8 @@ private:
 		bool group = false;
 	} jump;
 	QString highlighted;
+	QString listenTo; // The voice message that was clicked before it was here.
+	QElapsedTimer listenSince;
 	QScrollArea *list = nullptr;
 	QVBoxLayout *rows = nullptr;
 	QStackedWidget *pages = nullptr;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ChatComing.h"
 #include "ChatStyle.h"
 #include "ChatVoice.h"
 
@@ -90,6 +91,7 @@ private:
 };
 
 // A voice message in the chat. Without a path it isn’t on this computer yet.
-[[nodiscard]] QWidget *voiceMessage(const QString &path, double seconds, bool mine);
+[[nodiscard]] QWidget *voiceMessage(const QString &path, double seconds, bool mine,
+	const Place &place = {}, std::function<void(QJsonObject)> ask = nullptr);
 
 }

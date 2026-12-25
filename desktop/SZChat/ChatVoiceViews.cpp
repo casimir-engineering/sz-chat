@@ -353,7 +353,7 @@ void VoiceMeter::paintEvent(QPaintEvent *) {
 	bars(p, QRectF(width() - count * 3 + 1, 6, count * 3 - 1, height() - 12), _levels.last(count), accent(this), accent(this), 1);
 }
 
-QWidget *voiceMessage(const QString &path, double seconds, bool mine) {
+QWidget *voiceMessage(const QString &path, double seconds, bool mine, const Place &place, std::function<void(QJsonObject)> ask) {
 	const auto result = ChatHide::plain(new QWidget());
 	result->setObjectName(mine ? u"voiceMine"_q : u"voiceMessage"_q);
 	const auto row = new QHBoxLayout(result);
@@ -363,11 +363,17 @@ QWidget *voiceMessage(const QString &path, double seconds, bool mine) {
 	start->setProperty("symbol", QVariant());
 	start->setProperty("plain", true);
 	start->setProperty("kind", u"file"_q);
-	// One that isn’t here yet says what it is. Below it stands what can be done.
-	start->setIcon(TelegramUi::icon(path.isEmpty() ? u"voice"_q : u"play"_q, Qt::white));
-	if (path.isEmpty()) start->setToolTip({});
-	if (path.isEmpty()) start->setAccessibleName(QObject::tr("Voice message"));
-	start->setEnabled(!path.isEmpty());
+	const auto busy = place.state == Place::State::Busy;
+	const auto waits = !path.isEmpty() ? QString() : busy ? (place.offer.isEmpty() ? u"voice"_q : u"close"_q)
+		: place.state == Place::State::Waiting ? u"play"_q : u"voice"_q;
+	// One that can’t be played yet says what it is, or what a click does.
+	start->setIcon(TelegramUi::icon(waits.isEmpty() ? u"play"_q : waits, Qt::white));
+	if (waits == u"voice" || waits == u"close") {
+		start->setToolTip(waits == u"close" ? QObject::tr("Cancel") : QString());
+		start->setAccessibleName(waits == u"close" ? QObject::tr("Cancel") : QObject::tr("Voice message"));
+	}
+	start->setEnabled(waits != u"voice");
+	if (busy) ringOver(start, place);
 	row->addWidget(start);
 	const auto column = new QVBoxLayout();
 	column->setSpacing(st::line);
@@ -411,7 +417,15 @@ QWidget *voiceMessage(const QString &path, double seconds, bool mine) {
 	fit();
 	refresh();
 	QObject::connect(&VoicePlayer::get(), &VoicePlayer::changed, result, refresh);
-	QObject::connect(start, &QPushButton::clicked, result, [=] {
+	QObject::connect(start, &QPushButton::clicked, result, [=, now = place]() mutable {
+		if (path.isEmpty()) {
+			const auto offer = takeOffer(now);
+			if (offer.isEmpty()) return;
+			start->setIcon(TelegramUi::icon(u"voice"_q, Qt::white));
+			ringOver(start, now);
+			if (ask) ask(offer);
+			return;
+		}
 		if (VoicePlayer::get().toggle(path)) return;
 		time->setText(QObject::tr("Can’t be played"));
 	});

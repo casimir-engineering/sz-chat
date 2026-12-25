@@ -105,6 +105,8 @@ internal fun MessageBubble(
     footer: (@Composable ColumnScope.() -> Unit)? = null,
     // Opens its file.
     onFile: (() -> Unit)? = null,
+    // What it quotes, in the reader's language.
+    quoteInYours: String = "",
 ) {
     val outgoing = item.string("direction") == "out"
     val file = item.string("kind") == "transfer"
@@ -168,6 +170,7 @@ internal fun MessageBubble(
     val both = translation?.optBoolean("uncertain") == true
     var original by remember(item.string("item_id")) { mutableStateOf(false) }
     val read = if (inYours.isEmpty() || both || original) words else inYours
+    val quotedWords = quoted?.string("text").orEmpty().ifBlank { quote?.quote.orEmpty() }
     val links = remember(read) { messageLinks(read) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val opening = actions.firstOrNull { canRunInline(it) && it.string("action") in setOf("open", "open_file", "accept_offer") }
@@ -201,7 +204,7 @@ internal fun MessageBubble(
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (quoted != null || quote != null) QuotedText(
-                        quoted?.string("text").orEmpty().ifBlank { quote?.quote.orEmpty() }, sender = quoted?.string("sender").orEmpty(),
+                        if (quoteInYours.isEmpty() || both || original) quotedWords else quoteInYours, sender = quoted?.string("sender").orEmpty(),
                         open = if (answered.isEmpty() || onQuote == null) null else ({ onQuote(answered) }))
                     if (file) {
                         if (sticker) StickerContent(picture!!) { menu = hasMenu }

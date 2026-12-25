@@ -183,6 +183,40 @@ struct ChatList: View {
     @State private var leaving: ChatRow?
     private var chosen: ChatFolder? { core.folderBook?.folder(currentFolder) }
     @StateObject private var history = HistorySearchModel()
+    @AppStorage(SortButton.key) private var unreadFirst = false
+    /// Read since the list was last shown. They keep their place until it is shown again.
+    @State private var held: Set<String> = []
+    /// What the list showed when its order was last animated.
+    @State private var place = ""
+    @State private var shown = 0
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    /// Another list, not the same chats in another order.
+    private var here: String { "\(appID ?? "")|\(query)|\(selecting)|\(unreadFirst)|\(core.chatsReady)" }
+
+    private func waits(_ entry: Entry) -> Bool {
+        switch entry {
+        case .chat(let row): ChatSort.unread(row.data)
+        case .folder(_,let chats): chats.contains(where:ChatSort.unread)
+        }
+    }
+
+    /// Pinned chats, then those with something unread, then the rest; each part keeps the order by last message.
+    private var sorted: [Entry] {
+        let entries = entries
+        guard unreadFirst, query.isEmpty else { return entries }
+        var parts: [[Entry]] = [[],[],[]]
+        for entry in entries { parts[core.local.pinned.contains(entry.id) ? 0 : waits(entry) || held.contains(entry.id) ? 1 : 2].append(entry) }
+        return parts.flatMap { $0 }
+    }
+
+    /// An app's unread chats can be older than those that are here.
+    private var missesUnread: Bool {
+        guard unreadFirst, let app = activeApp, core.moreChats else { return false }
+        return app.unread > core.linkedRows.filter { LinkedChat.inApp($0.text("conversation_id"),app.id) }
+            .reduce(0) { $0 + ($1["unread_count"] as? Int ?? 0) }
+    }
 
     private var archivedCount: Int {
         allRows.filter { core.local.archived.contains($0.text("conversation_id")) }.count
@@ -255,7 +289,8 @@ struct ChatList: View {
         let byID = Dictionary(visible.map { ($0.text("conversation_id"), $0) }, uniquingKeysWith: { first, _ in first })
         let chats = core.local.ordered(visible.map { $0.text("conversation_id") }, archive: showArchive)
             .compactMap { id in byID[id].map { ChatRow(id: id, data: $0) } }
-        guard chats.contains(where:{ LinkedChat.isRef($0.id) }) else { return chats }
+        // The library sorts friends only among themselves.
+        guard inside || chats.contains(where:{ LinkedChat.isRef($0.id) }) else { return chats }
         return chats.filter { core.local.pinned.contains($0.id) } +
             chats.filter { !core.local.pinned.contains($0.id) }.sorted { $0.time > $1.time }
     }
@@ -299,7 +334,7 @@ struct ChatList: View {
             if core.supportsPlugins && !selecting && !showArchive && home {
                 AppDirectoryRows(query:query,manage:$manage)
             }
-            ForEach(entries) {
+            ForEach(sorted) {
                 switch $0 {
                 case .folder(let folder,let chats): FolderRow(folder:folder,chats:chats) { go(ChatDestination(folder:folder.id,info:true)) }
                 case .chat(let entry): chatItem(entry)
@@ -316,10 +351,38 @@ struct ChatList: View {
             }
     }
 
-    var body: some View {
-        List {
+    /// The list itself, in its order.
+    private var chats: some View {
+        let sorted = sorted
+        let order = sorted.map(\.id)
+        let waiting = Set(sorted.filter(waits).map(\.id))
+        let more = missesUnread ? core.linkedRows.count : -1
+        return List {
             friendRows
+            // Room for the button under the last chat.
+            if offersAssistant { Color.clear.frame(height:52).listRowBackground(Color.clear).listRowSeparator(.hidden).accessibilityHidden(true) }
         }
+            .animation(reduced || place != here ? nil : .snappy(duration:0.35),value:order)
+            // Another order starts at the top.
+            .id(unreadFirst)
+            .onChange(of:waiting,initial:true) { _,now in held.formUnion(now) }
+            .onChange(of:here,initial:true) { _,now in
+                // Once this list is there, so that it doesn’t slide in.
+                DispatchQueue.main.async { place = now }
+                shown += 1
+            }
+            .onAppear { shown += 1 }
+            .onChange(of:phase) { _,now in if now == .active { shown += 1 } }
+            .task(id:shown) {
+                try? await Task.sleep(for:.milliseconds(500))
+                if !Task.isCancelled { held = Set(self.sorted.filter(waits).map(\.id)) }
+            }
+            .onChange(of:more,initial:true) { _,_ in if missesUnread { core.loadMoreChats() } }
+    }
+
+    var body: some View {
+        chats
+        .modifier(SortWords())
         .task(id: selecting ? "" : query) { await history.update(selecting ? "" : query, in: nil, core: core) }
         .safeAreaInset(edge:.top, spacing:0) {
             if showTabs && !selecting {
@@ -339,6 +402,7 @@ struct ChatList: View {
         .safeAreaInset(edge:.bottom) {
             if selecting { selectionBar }
         }
+        .overlay(alignment:.bottomTrailing) { if offersAssistant { assistantButton } }
         .onChange(of:core.folderBook) { _,next in
             if currentFolder != nil && next?.folder(currentFolder) == nil { leave() }
         }
@@ -402,7 +466,7 @@ struct ChatList: View {
             }
         }
         .navigationDestination(isPresented:$manage) { FolderManager() }
-        .navigationDestination(item:$assistantChats) { AssistantChat(session:core.assistant,selected:Set($0)) }
+        .navigationDestination(item:$assistantChats) { AssistantChat(session:core.assistant,selected:Set($0),writing:$0.isEmpty) }
         .navigationBarTitleDisplayMode(showTabs || inside ? .inline : .large)
         .screen("Chats",title:selecting ? "\(selected.count) selected" : showArchive ? "Archived" : chosen?.name ?? ScreenCover.own("Chats"))
         .scanButton()
@@ -428,20 +492,20 @@ struct ChatList: View {
                         selected.formUnion(rows.filter { $0.id != "you" && !$0.id.hasPrefix("request:") && !$0.data.flag("blocked") }.map(\.id))
                     }
                 } else if showArchive {
+                    SortButton()
                     if core.supportsFolders {
                         Menu {
                             Button { selecting = true } label: { Label("Select chats",systemImage:"checkmark.circle").shown() }
                         } label: { Words("Edit") }
                     }
                 } else if let folder = chosen {
+                    SortButton()
                     Menu {
                         Button { selecting = true } label: { Label("Select chats",systemImage:"checkmark.circle").shown() }
                         Button { go(ChatDestination(folder:folder.id,info:true)) } label: { Label("Edit folder",systemImage:"folder").shown() }
                     } label: { Words("Edit") }
                 } else {
-                    if core.supportsFolders {
-                        Button { assistantChats = [] } label: { Label("Assistant",systemImage:"sparkles").shown() }
-                    }
+                    SortButton()
                     if core.supportsGroups {
                         Menu {
                             Button { go(ChatDestination(contacts:true)) } label: { Label("Contacts",systemImage:"person.crop.circle").shown() }
@@ -480,6 +544,18 @@ struct ChatList: View {
         selecting = false
         selected.removeAll()
         query = ""
+    }
+
+    private var offersAssistant: Bool { core.ready && core.supportsFolders && !selecting && !inside }
+
+    private var assistantButton: some View {
+        Button { assistantChats = [] } label: {
+            Image(systemName:"sparkles").shown().font(.system(size:20,weight:.semibold)).foregroundStyle(.tint)
+                .frame(width:44,height:44)
+                .background(Color(uiColor:.secondarySystemGroupedBackground),in:Circle())
+                .shadow(color:.black.opacity(0.18),radius:6,y:2)
+                .contentShape(Circle())
+        }.buttonStyle(.plain).accessibilityLabel("Assistant").padding(16)
     }
 
     private var selectionBar: some View {

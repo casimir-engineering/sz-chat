@@ -147,6 +147,7 @@ enum GroupChat {
             let itemID = history.isEmpty ? "\(origin.utf8.count):\(origin):" + message.text("message_id") : history
             let common: JSON = ["kind":"message", "item_id":itemID, "history_id":history, "text":message.text("text"),
                     "quote":message.object("quote"), "translation":message.object("translation"),
+                    "quote_translation":message.text("quote_translation"),
                     "highlighted":!history.isEmpty && history == highlight, "edited":message.flag("edited"),
                     "reactions":message.rows("reactions"), "actions":message.rows("actions"),
                     "time_label":time(message["sent_at"], includeDate:true), "status":["label":outgoing ? label : ""],

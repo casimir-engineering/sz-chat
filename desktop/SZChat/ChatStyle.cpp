@@ -127,6 +127,8 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QTabBar::tab:selected { color: $ink; background: $wash; }
 		QTabBar::tab:hover:!selected { background: $hover; }
 		QTabBar::tab:focus { border: $line solid $ink; }
+		QTabBar::scroller { width: 44px; }
+		QTabBar QToolButton { background: $surface; border: none; }
 		QPushButton#profile { padding: 0; margin: 0; min-height: 126px; border-radius: 0; }
 		QPushButton:disabled { color: $muted; background: $wash; }
 		QPushButton[kind="file"] { background: $accent; padding: 0; border-radius: $round; min-height: $side; }

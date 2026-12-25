@@ -8,7 +8,7 @@ private const val MAX_QUOTE = 240
 
 internal data class QuotedMessage(val quote: String, val body: String)
 
-private fun shortQuote(value: String): String {
+internal fun shortQuote(value: String): String {
     val normalized = value.replace("\r\n", "\n").replace('\r', '\n').trim()
     if (normalized.codePointCount(0, normalized.length) <= MAX_QUOTE) return normalized
     return normalized.substring(0, normalized.offsetByCodePoints(0, MAX_QUOTE - 1)) + "…"

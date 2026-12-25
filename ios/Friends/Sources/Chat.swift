@@ -36,6 +36,8 @@ struct Chat: View {
     /// Messages picked to copy, forward or delete together. Nil while none are being picked.
     @State private var picks: Set<String>?
     @State private var deleting: [String] = []
+    /// How the message begins that is about to be deleted.
+    @State private var goes = ""
     @State private var recalling: JSON?
     @State private var editing: (id: String, text: String)?
     @StateObject private var roster = ChatMembers()
@@ -225,13 +227,13 @@ struct Chat: View {
                presenting:deleting) { items in
             Button("Delete",role:.destructive) { delete(items) }
             Button("Cancel",role:.cancel) {}
-        }
+        } message: { items in if items.count == 1 && !goes.isEmpty { Text(verbatim:goes) } }
         .alert(recalling.map(MessageMenu.recall)?.text("title") ?? "",
                isPresented:Binding(get:{ recalling != nil },set:{ if !$0 { recalling = nil } }),presenting:recalling) { item in
             let ask = MessageMenu.recall(item)
             Button(ask.text("confirm_label").nonempty ?? "Delete",role:.destructive) { run("recall_message",item.text("item_id")) }
             Button(ask.text("cancel_label").nonempty ?? "Cancel",role:.cancel) {}
-        } message: { Text(MessageMenu.recall($0).text("body")) }
+        } message: { Text(verbatim:[goes,MessageMenu.recall($0).text("body")].filter { !$0.isEmpty }.joined(separator:"\n\n")) }
         .coveredSheet(isPresented: $searching) { ConversationSearch(id: id) }
         .task(id: visibleUnread(data)) {
             guard let through = visibleUnread(data), let group else { return }
@@ -353,6 +355,7 @@ struct Chat: View {
                 untranslated = key
                 languages = LanguagePair(from:language,to:translation.state.text("to"))
             } else { translation.retry(key,in:id) }
+        case .switched: originals.formSymmetricDifference([key])
         case .copyLink(let address): MessageClipboard.copy(address)
         case .select: focused = false; picks = [key]
         case .save:
@@ -360,12 +363,20 @@ struct Chat: View {
             MessageClipboard.save(path) { saved in
                 core.notice = saved ? "Saved to Photos" : "Couldn’t save. Allow SZ Chat to add photos in iPhone Settings → Privacy & Security → Photos."
             }
+        case .share(let path): MessageShare.open(path)
         case .react(let emoji): run("react",key,["emoji":emoji])
         case .edit: editing = (key,message.body); focused = true
-        case .recall: recalling = item
-        case .delete: deleting = [key]
+        case .recall: goes = beginning(item); recalling = item
+        case .delete: goes = beginning(item); deleting = [key]
         case .mark(let done): if done { marking = item } else { core.mark(item,done:false,in:id) }
         }
+    }
+
+    /// As it reads on the page, so that one sees which message it is.
+    private func beginning(_ item: JSON) -> String {
+        let shown = (originals.contains(item.text("item_id")) ? nil : Translation.words(item)) ?? MessageContent(item).title
+        let line = shown.split(whereSeparator:\.isWhitespace).joined(separator:" ")
+        return line.isEmpty ? "" : "“\(line.count > 90 ? line.prefix(90) + "…" : line[...])”"
     }
 
     private func ask(_ keys: [String]) {
@@ -390,13 +401,13 @@ struct Chat: View {
                 Button { forwarding = ForwardBatch(items); picks = nil } label: { Label("Forward",systemImage:"arrowshape.turn.up.right").shown() }
                     .disabled(ForwardBatch(items) == nil)
                 if features.deleteMessage {
-                    Button(role:.destructive) { deleting = items.map { $0.text("item_id") } } label: { Label("Delete",systemImage:"trash").shown() }
+                    Button(role:.destructive) { goes = items.first.map(beginning) ?? ""; deleting = items.map { $0.text("item_id") } } label: { Label("Delete",systemImage:"trash").shown() }
                 }
             }.labelStyle(.iconOnly).font(.title3).disabled(items.isEmpty)
         }.padding().background(.bar)
     }
 
-    @ViewBuilder private func row(_ item: JSON, _ features: ChatFeatures) -> some View {
+    @ViewBuilder private func row(_ item: JSON, _ features: ChatFeatures, translated: Bool, quote: String?) -> some View {
         let key = item.text("item_id")
         let shown = askedFor.contains(key) && item.object("translation").text("state") == "waiting"
             ? item.merging(["translation":["state":"waiting","asked":true]]) { _,new in new } : item
@@ -407,8 +418,8 @@ struct Chat: View {
                                        person = PersonRef(conversation:id,member:item.text("sender_id"),name:MessageContent(item).sender,
                                                           avatar:item.object("sender_avatar"))
                                    },
-                                   resolveCard:{ run("resolve_card",key) },
-                                   original:originals.contains(key),translation:{ tap in
+                                   resolveCard:{ run("resolve_card",key) },load:{ run("load_item",key) },
+                                   original:originals.contains(key),translated:translated,quoteWords:quote,translation:{ tap in
             switch tap {
             case .switched: originals.formSymmetricDifference([key])
             case .retry: if core.translatesSingle { ask([key]) } else { translation.retry(key,in:id) }
@@ -459,6 +470,7 @@ struct Chat: View {
         let highlight = data.text("highlight_item_id")
         let new = initialMessage == nil ? fresh.find(items,earlier:data.flag("has_earlier"),new:listed()) : nil
         let translating = data.object("translate").flag("on")
+        let quotes = TranslatedQuotes(items,originals:originals)
         return GeometryReader { viewport in
             ScrollViewReader { proxy in
                 ScrollView {
@@ -493,20 +505,21 @@ struct Chat: View {
                         }
                         ForEach(ShownMessage.rows(items)) { entry in
                             let item = entry.item
+                            let words = quotes.words(in:item)
+                            let quote = originals.contains(entry.id) ? nil : words
                             let canWrite = data.object("composer").flag("enabled")
                             if entry.id == new { NewMessagesLine().id(ConversationAnchor.new) }
                             SettledRow(item: item, features: features, canWrite: canWrite, picked: picks.map { $0.contains(entry.id) },
-                                       original: originals.contains(entry.id)) {
-                                row(item, features)
+                                       original: originals.contains(entry.id), translated: translating, quote: quote) {
+                                row(item, features, translated: translating, quote: quote)
                                     .background(item.flag("highlighted") ? Color.accentColor.opacity(0.18) : Color.clear,
                                                 in: RoundedRectangle(cornerRadius: 14))
-                                    .contextMenu {
-                                        if picks == nil {
-                                            MessageMenu(item:item,features:features,canWrite:canWrite,translating:translating) { act($0,item) }
-                                        }
-                                    }
                             }
                                 .equatable()
+                                .modifier(RowMenu {
+                                    picks != nil ? nil : MessageMenu(item:item,features:features,canWrite:canWrite,translating:translating,quoteTranslated:words != nil,
+                                                                     original:originals.contains(entry.id)) { act($0,item) }.menu
+                                })
                                 .onGeometryChange(for:CGRect?.self) { row in
                                     let frame = row.frame(in:.named(ConversationAnchor.viewport))
                                     return translating && frame.maxY > 0 && frame.minY < viewport.size.height ? frame : nil
@@ -585,7 +598,7 @@ struct Chat: View {
                 }
                 // Messages grow when they fail, are edited, get a reaction or their file arrives. The end, or the message
                 // that was looked for, keeps its place until the person scrolls.
-                .onChange(of: items.map { Self.lines($0) + [String(originals.contains($0.text("item_id")))] }) { _, _ in
+                .onChange(of: items.map { Self.lines($0) + [String(originals.contains($0.text("item_id")))] } + [[String(translation.slow)]]) { _, _ in
                     let held = seen.hold(in:viewport.size.height)
                     DispatchQueue.main.async {
                         guard !draggingHistory else { return }
@@ -673,7 +686,8 @@ struct Chat: View {
             if let editing {
                 FieldBanner(text:QuotedText(sender:"Edit message",text:editing.text),cancel:"Cancel editing") { self.editing = nil }
             } else if !draft.quote.isEmpty {
-                FieldBanner(text:QuotedText(text:draft.quote),cancel:"Cancel reply") { revise(quote: "") }
+                let words = TranslatedQuotes(core.chat.rows("items"),originals:originals).words(of:draft.quoteID,draft.quote)
+                FieldBanner(text:QuotedText(text:words ?? draft.quote),cancel:"Cancel reply") { revise(quote: "") }
                 // As it is now, or as it was when the answer was begun.
                 if let sender = core.chat.rows("items").first(where:{ $0.text("item_id") == draft.quoteID }).map(FeedbackSender.init) ?? draft.feedback {
                     AnswerNote(sender:sender,answer:answer)
@@ -930,10 +944,12 @@ private struct SettledRow<Content: View>: View, Equatable {
     /// nil while messages aren’t being selected.
     let picked: Bool?
     let original: Bool
+    let translated: Bool
+    let quote: String?
     @ViewBuilder let content: () -> Content
     var body: some View { VStack(spacing: 0) { content() } }
     static func == (a: Self, b: Self) -> Bool {
-        a.canWrite == b.canWrite && a.picked == b.picked && a.original == b.original && a.features == b.features
+        a.canWrite == b.canWrite && a.picked == b.picked && a.original == b.original && a.translated == b.translated && a.quote == b.quote && a.features == b.features
             && NSDictionary(dictionary: a.item).isEqual(to: b.item)
     }
 }

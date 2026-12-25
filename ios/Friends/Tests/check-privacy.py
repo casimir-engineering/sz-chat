@@ -39,13 +39,17 @@ for swift in Path("Sources").glob("*.swift"):
                       "UIPasteboard.general.string = text"):
             assert code.count(write) == 1
             code = code.replace(write, "")
+        # Share in a message's menu: only the file of that message.
+        share = "UIActivityViewController(activityItems:[URL(fileURLWithPath:path)],applicationActivities:nil)"
+        assert code.count(share) == 1 and "guard PrivateMedia.directory(of:path) != nil" in code
+        code = code.replace(share, "")
     if swift.name == "PastedPictures.swift":
         # Whether there is a picture to paste, for the text menu. What is in it comes from the system after Paste.
         look = "UIPasteboard.general.hasImages"
         assert code.count(look) == 1
         code = code.replace(look, "")
     # Sharing is only by the Share button of a photo or file.
-    if swift.name not in ("Media.swift", "MessageMenu.swift"):
+    if swift.name != "Media.swift":
         assert "ShareLink(" not in code, swift
     for api in ("UIActivityViewController(", "UIPasteboard.", "UIApplication.shared.open("):
         assert api not in code, (swift, api)

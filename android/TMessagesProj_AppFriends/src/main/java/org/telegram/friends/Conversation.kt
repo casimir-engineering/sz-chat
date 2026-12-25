@@ -247,6 +247,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 chat = if (linked || data == null) "" else id,
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
                                 onQuote = { anchor = it },
+                                quoteInYours = remember(item, history) { translatedQuote(item, history) },
                                 onSender = item.string("sender_id").takeIf { isAppRef(id) && it.isNotBlank() }?.let { member ->
                                     ({ showPerson(PersonRef(id, member, item.string("sender"), item.optJSONObject("sender_avatar"))) })
                                 },
@@ -303,6 +304,6 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
         else if (composer?.optBoolean("visible") == true) Composer(id, draft, composer, {
             anchor = null
             sent++
-        }, features = features.takeIf { linked }) { error = it }
+        }, features = features.takeIf { linked }, page = data?.entries("items").orEmpty()) { error = it }
     }
 }

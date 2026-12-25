@@ -241,5 +241,35 @@ internal fun tooLongToTranslate(item: JSONObject, translate: JSONObject?): List<
 /** The translation of a message, without the quote above it. */
 internal fun translated(item: JSONObject): String {
     val ready = item.optJSONObject("translation")?.takeIf { it.string("state") == "ready" } ?: return ""
-    return splitReply(ready.string("text"))?.body ?: ready.string("text")
+    return splitTranslation(ready.string("text"))?.body ?: ready.string("text")
+}
+
+/** Like [splitReply], for a quote of any length: a translation can be much longer than what was quoted. */
+private fun splitTranslation(text: String): QuotedMessage? {
+    val end = text.indexOf("\n\n")
+    if (end < 0 || !text.startsWith(">")) return null
+    val lines = text.substring(0, end).lines()
+    if (lines.any { !it.startsWith(">") }) return null
+    return QuotedMessage(lines.joinToString("\n") { it.substring(1).trim() }, text.substring(end + 2))
+}
+
+/** What [item] quotes, in the reader's language. */
+internal fun translatedQuote(item: JSONObject, page: List<JSONObject>): String {
+    val quoted = item.optJSONObject("quote")
+    val words = quoted?.string("text").orEmpty().ifBlank { splitReply(item.string("text"))?.quote ?: return "" }
+    return translatedQuote(words, quoted?.string("item_id").orEmpty(), page, item)
+}
+
+/**
+ * The quoted [words] in the reader's language: as the message they are from is translated on this [page], or as they
+ * were translated together with [item], which quotes them. Blank without a translation.
+ */
+internal fun translatedQuote(words: String, from: String, page: List<JSONObject>, item: JSONObject? = null): String {
+    val start = words.trim().removeSuffix("…").trimEnd()
+    if (start.isEmpty()) return ""
+    fun said(it: JSONObject) = (if (it.string("kind") == "transfer") it.string("caption") else replyExcerpt(it)).trim().startsWith(start)
+    fun clear(it: JSONObject) = it.optJSONObject("translation")?.let { t -> t.string("state") == "ready" && !t.optBoolean("uncertain") } == true
+    val source = page.firstOrNull { from.isNotEmpty() && it.string("item_id") == from } ?: page.firstOrNull { clear(it) && said(it) }
+    if (source != null && clear(source) && said(source)) return shortQuote(translated(source))
+    return item?.takeIf(::clear)?.let { splitTranslation(it.getJSONObject("translation").string("text"))?.quote }.orEmpty()
 }
