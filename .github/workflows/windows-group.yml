@@ -7,25 +7,47 @@ permissions:
   contents: read
   actions: read
 jobs:
-  left:
+  part:
     runs-on: windows-2022
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        steps: ["none", "message menu,edit and delete,group,own group,folder with,a friend,archive", "paste a picture,translation,starts with,code in a picture"]
+        machine: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
-      - shell: bash
+      - name: The latest build
+        shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 51694170878 -n helper -D out/helper
-          gh run download 51694170878 -n installer -D out/release
-          gh run download 51685919553 -n helper -D out/helper47
-          curl -fsSL -o out/47.exe https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.34/SZChat-windows-x64.exe
-          echo "193729dc377a7ef5fe8e19221b4027a4ef9f1011d931b2977ebd10cefde6b966  out/47.exe" | sha256sum -c
-          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 cryptography==46.0.5
-      - shell: pwsh
+          id=51694170878
+          echo "build run $id"
+          gh run download "$id" -n installer -D out/release
+          gh run download "$id" -n trial -D out/trial
+          gh run download "$id" -n helper -D out/helper
+          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - name: A sound cable instead of loudspeaker and microphone
+        uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
+      - name: Let programs use the microphone
+        shell: pwsh
+        run: |
+          foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone') {
+            New-Item $k -Force | Out-Null
+            Set-ItemProperty $k Value Allow
+          }
+          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
+      - name: Try
+        shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/left.py out/47.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/helper47/szchat-helper.exe out/p
+          Invoke-WebRequest https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.34/SZChat-windows-x64.exe -OutFile out/published.exe
+          if ((Get-FileHash out/published.exe).Hash -ne '193729dc377a7ef5fe8e19221b4027a4ef9f1011d931b2977ebd10cefde6b966') { Write-Error 'Not the published 47' }
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python desktop/SZChat/windows/try/more.py out/helper/szchat-helper.exe out/people compare @("${{ matrix.steps }}".Split(',') | Where-Object { $_ })
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-left, path: shots, retention-days: 3 }
+        with: { name: "shots-${{ strategy.job-index }}", path: shots, retention-days: 3 }

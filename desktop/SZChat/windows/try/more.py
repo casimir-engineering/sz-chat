@@ -24,9 +24,8 @@ failed = []
 
 
 def step(name):
-    if sys.argv[3:] == ["compare"]:
-        from toast import probe
-        probe("before " + name)
+    if sys.argv[3:4] == ["compare"] and not any(name.startswith(part) for part in sys.argv[4:]):
+        return lambda check: None
     def run(check):
         try:
             print(name + ":", check(), flush=True)
@@ -330,27 +329,43 @@ def _():
 def compared():
     """SZ Chat's own notification, and another program's: with SZ Chat, without it, and with Windows' part started anew."""
     from _ctypes import COMError
-    from toast import answer, press, probe
-    fine = probe("SZ Chat runs, at the end")
-    screen.window().close()
-    time.sleep(3)
-    bo.ask("send_message", conversation_id=chat, client_token=token(), text="Tea or coffee?")
-    try:
-        toast, own = answer("ours", "Tea or coffee?", "Tea")
-        press(toast, "Send" if own else "Move this notification")
-        print("RESULT ours took it:", bool(own), flush=True)
-    except COMError:
-        print("RESULT ours took it: False", flush=True)
-    time.sleep(3)
+    from toast import another, answer, press
+    fine = True
+
+    def look(who, when, text, word):
+        nonlocal fine
+        try:
+            toast, took = answer(who, text, word)
+        except (COMError, TimeoutError) as error:
+            took = 0
+            print("  " + type(error).__name__, flush=True)
+        else:
+            press(toast, "Send" if took else "Move this notification")
+        fine = fine and bool(took)
+        print(f"RESULT {when}: {who} took it: {bool(took)}", flush=True)
+        time.sleep(3)
+
+    if screen.windows():
+        screen.window().close()
+    time.sleep(9)
+    for turn in (1, 2):
+        bo.ask("send_message", conversation_id=chat, client_token=token(), text=f"Tea or coffee {turn}?")
+        look("ours", "SZ Chat runs", f"Tea or coffee {turn}?", "Tea")
+        another(f"Milk or sugar {turn}?")
+        look("another", "SZ Chat runs", f"Milk or sugar {turn}?", "Milk")
+    if fine:
+        return
     subprocess.run([app, "--quit"], timeout=20)
     time.sleep(4)
-    if not probe("SZ Chat has quit") or not fine:
-        subprocess.run(["taskkill", "/F", "/IM", "ShellExperienceHost.exe"], capture_output=True)
-        time.sleep(5)
-        probe("Windows' notifications started anew")
+    another("Milk or honey?")
+    look("another", "SZ Chat has quit", "Milk or honey?", "Milk")
+    subprocess.run(["taskkill", "/F", "/IM", "ShellExperienceHost.exe"], capture_output=True)
+    time.sleep(6)
+    another("Milk or cream?")
+    look("another", "Windows' notifications started anew", "Milk or cream?", "Milk")
 
 
-if sys.argv[3:] == ["compare"]:
+if sys.argv[3:4] == ["compare"]:
     compared()
     bo.stop()
     raise SystemExit
