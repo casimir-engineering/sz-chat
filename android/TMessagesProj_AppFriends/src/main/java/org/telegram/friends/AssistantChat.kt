@@ -127,7 +127,9 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
     val prefs = remember { app.getSharedPreferences("assistant", android.content.Context.MODE_PRIVATE) }
     var told by remember { mutableStateOf(prefs.getBoolean("told", false)) }
     var agents by remember { mutableStateOf(false) }
-    val reads = remember(profile, session.saving, session.pause) { reading(app, session.account, profile) }
+    // A deleted chat of a linked app that comes back counts again at once.
+    val inbox = FriendsHost.list.collectAsState().value
+    val reads = remember(profile, session.saving, session.pause, inbox) { reading(app, session.account, profile) }
     fun closePicker() { context = null; session.initial = emptySet() }
     val thinking = session.thinking
     var again by remember { mutableStateOf(false) }
@@ -246,7 +248,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
             } finally { busy = false }
         }
     }
-    val linkedNow = FriendsHost.list.collectAsState().value?.opt("plugins_revision")
+    val linkedNow = inbox?.opt("plugins_revision")
     LaunchedEffect(session, linkedNow) { session.loadOlder() }
     if (agents) AgentPicker(session) { agents = false }
     if (changing) AgentPicker(session, profile) { changing = false }

@@ -137,9 +137,10 @@ internal fun PersonScreen(person: PersonRef, ready: Boolean, back: () -> Unit, m
                     facts == null && !profile.failed -> Spacer(Modifier.height(Sizes.profileButton))
                     facts == null || self || facts.optBoolean("blocked") -> Unit
                     chat.isNotBlank() -> ProfileButton(ProfileSign.MESSAGE, "Message") { message(chat) }
-                    starting || facts.optBoolean("starting") -> Text("Opening the chat…",
+                    (starting || facts.optBoolean("starting")) && !profile.failed -> Text("Opening the chat…",
                         Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
-                    facts.optBoolean("can_start") -> ProfileButton(ProfileSign.MESSAGE, "Message", ready && !busy) {
+                    // Also when nobody can say any more what became of it. Asking again starts nothing twice.
+                    facts.optBoolean("can_start") || facts.optBoolean("starting") -> ProfileButton(ProfileSign.MESSAGE, "Message", ready && !busy) {
                         busy = true
                         error = null
                         scope.launch {
@@ -149,6 +150,11 @@ internal fun PersonScreen(person: PersonRef, ready: Boolean, back: () -> Unit, m
                                 if (there.isNotBlank()) message(there) else {
                                     starting = true
                                     profile.load()
+                                    // No answer: the text would stay for good.
+                                    if (profile.facts === facts) {
+                                        starting = false
+                                        error = "Couldn’t open the chat. Try again."
+                                    }
                                 }
                             } catch (late: kotlinx.coroutines.TimeoutCancellationException) { error = "Couldn’t open the chat. Try again." }
                             catch (cancel: CancellationException) { throw cancel }

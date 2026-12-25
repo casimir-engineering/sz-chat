@@ -12,6 +12,8 @@ import androidx.compose.ui.unit.sp
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.time.LocalDate
 import java.time.ZoneId
@@ -39,39 +41,65 @@ internal object MuteTimes {
         val app = context.applicationContext
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
             FriendsHost.list.map { it?.optJSONObject("footer")?.string("friends_id").orEmpty() }.filter { it.isNotBlank() }
-                .distinctUntilChanged().collect { handOver(SealedFile(app, "szchat.index.1", "MuteTimes", "szchat.mutes.1/$it")) }
+                .distinctUntilChanged().collectLatest { handOver(SealedFile(app, "szchat.index.1", "MuteTimes", "szchat.mutes.1/$it")) }
         }
     }
 
-    /** Gives the library the ends that this app was to keep. What fails is tried again with the next start. */
-    private suspend fun handOver(file: SealedFile) {
-        val ends = withContext(Dispatchers.IO) {
-            runCatching {
-                val json = JSONObject(String(file.read() ?: return@runCatching emptyMap()))
-                json.keys().asSequence().associateWith { json.getLong(it) }
-            }.getOrDefault(emptyMap())
-        }
-        if (ends.isEmpty()) return
-        val left = ends.filterNot { (chat, end) ->
-            try {
-                val facts = if (!chat.startsWith("group/")) snapshotOf("conversation_preview", JSONObject().put("conversation_id", chat))
-                    else snapshotOf("groups")?.entries("groups")?.find { groupKey(it.string("group_id")) == chat }
-                val hush = Hush(facts)
-                // Not when it was unmuted by hand meanwhile, or has an end that the library knows.
-                if (hush.itself && hush.itselfUntil == null) {
-                    if (end > System.currentTimeMillis() + 1000) mute(chat, end) else unmute(chat, withFolder = true)
-                }
-                facts?.has("muted") == true
-            } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { false }
-        }
-        withContext(NonCancellable + Dispatchers.IO) {
-            runCatching { if (left.isEmpty()) file.delete() else file.write(JSONObject(left).toString().toByteArray()) }
+    private val lock = Mutex()
+    private var file: SealedFile? = null
+
+    /** Gives the library the ends that this app was to keep. What fails is tried again twice, then with the next start. */
+    private suspend fun handOver(old: SealedFile) {
+        file = old
+        for (wait in longArrayOf(0, 30_000, 300_000)) {
+            delay(wait)
+            for (chat in ends(old).keys) lock.withLock {
+                // Not when the person chose something else meanwhile.
+                val end = ends(old)[chat] ?: return@withLock
+                if (handOver(chat, end)) forget(old, chat)
+            }
+            if (ends(old).isEmpty()) return
         }
     }
 
-    private suspend fun set(chat: String, muted: Boolean, more: JSONObject.() -> Unit) {
-        // The list names the person's own groups differently.
+    private suspend fun handOver(chat: String, end: Long): Boolean = try {
+        val facts = if (!chat.startsWith("group/")) snapshotOf("conversation_preview", JSONObject().put("conversation_id", chat))
+            else snapshotOf("groups")?.entries("groups")?.find { groupKey(it.string("group_id")) == chat }
+        val hush = Hush(facts)
+        // Not when it was unmuted by hand meanwhile, or has an end that the library knows.
+        if (hush.itself && hush.itselfUntil == null) {
+            val later = end > System.currentTimeMillis() + 1000
+            send(chat, later) { if (later) put("until_ms", end) else put("with_folder", true) }
+        }
+        facts?.has("muted") == true
+    } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { false }
+
+    /** Empty also for a file that can't be read now. */
+    private suspend fun ends(old: SealedFile): Map<String, Long> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = JSONObject(String(old.read() ?: return@runCatching emptyMap()))
+            json.keys().asSequence().associate { listed(it) to json.getLong(it) }
+        }.getOrDefault(emptyMap())
+    }
+
+    /** The person's own groups have two names: "group/" in the list, "group:" in the library and for the Assistant. */
+    private fun listed(chat: String) = if (chat.startsWith("group:")) "group/" + chat.removePrefix("group:") else chat
+
+    private suspend fun forget(old: SealedFile, chat: String) = withContext(NonCancellable + Dispatchers.IO) {
+        val ends = ends(old)
+        if (listed(chat) in ends) runCatching {
+            if (ends.size == 1) old.delete() else old.write(JSONObject(ends - listed(chat)).toString().toByteArray())
+        }
+    }
+
+    /** What the person chose, instead of an older end. */
+    private suspend fun set(chat: String, muted: Boolean, more: JSONObject.() -> Unit) = lock.withLock {
+        send(chat, muted, more)
+        file?.let { forget(it, chat) }
+        Unit
+    }
+
+    private suspend fun send(chat: String, muted: Boolean, more: JSONObject.() -> Unit) {
         val id = if (chat.startsWith("group/")) "group:" + chat.removePrefix("group/") else chat
         FriendsHost.call("set_muted", JSONObject().put("conversation_id", id).put("muted", muted).apply(more))
     }

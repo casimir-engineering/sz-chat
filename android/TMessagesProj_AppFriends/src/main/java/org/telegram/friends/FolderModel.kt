@@ -100,6 +100,53 @@ internal data class Folders(val revision: Long, val items: List<ChatFolder>, val
     fun path(folder: ChatFolder) = above(folder).joinToString(" › ") { it.name }
     /** This folder and all that are in it. Every folder is listed before what it holds. */
     fun within(id: String): Set<String> = items.fold(setOf(id)) { found, item -> if (item.parent in found) found + item.id else found }
+
+    /**
+     * [actions], and before them what keeps the folders in their tabs: whatever goes into a folder or out of it, it stays where it is.
+     * Only one that was empty still goes by its first chats, or one that [actions] places. [fresh] were just made by the same plan. [apps] have a tab.
+     */
+    fun staying(actions: List<JSONObject>, apps: List<String>, fresh: Set<String> = emptySet()): List<JSONObject> {
+        if (apps.isEmpty() || !folderTabs()) return actions
+        val parents = items.associateTo(LinkedHashMap()) { it.id to it.parent }
+        val chats = items.associateTo(HashMap()) { it.id to it.chats }
+        fun chatsIn(top: String): Set<String> {
+            val seen = linkedSetOf(top)
+            var next = setOf(top)
+            while (next.isNotEmpty()) next = parents.filter { it.value in next }.keys.filterTo(mutableSetOf(), seen::add)
+            return seen.flatMapTo(hashSetOf()) { chats[it].orEmpty() }
+        }
+        val before = inside(null).associate { it.id to chatsIn(it.id) }
+        val placed = fresh.toMutableSet()
+        // Deleted, while the folders in it stay.
+        val left = mutableSetOf<String>()
+        actions.forEachIndexed { number, action ->
+            val id = action.string("folder_id")
+            val named = if (action.has("chat_ids")) action.strings("chat_ids").toSet() else emptySet()
+            when (action.string("op")) {
+                "create" -> "new $number".let { parents[it] = action.string("parent_id").ifEmpty { null }; chats[it] = named }
+                "place" -> if (id in parents) { parents[id] = action.string("parent_id").ifEmpty { null }; placed += id }
+                "add" -> chats[id]?.let { chats[id] = it + named }
+                "remove" -> chats[id]?.let { chats[id] = it - named }
+                "set" -> if (id in chats) chats[id] = named
+                "delete" -> if (id in parents) {
+                    val outer = parents.remove(id)
+                    chats -= id
+                    val inner = parents.filterValues { it == id }.keys.toList()
+                    if (outer == null && inner.isNotEmpty()) left += id
+                    inner.forEach { parents[it] = outer }
+                }
+            }
+        }
+        val stay = inside(null).mapIndexedNotNull { place, folder ->
+            if (folder.tab != null || folder.all.isEmpty() || folder.id in placed) return@mapIndexedNotNull null
+            val here = tabOf(folder.all, apps)
+            // The library may know of chats in it that this list doesn't name.
+            val goes = if (folder.id in parents) tabOf(folder.all - before[folder.id].orEmpty() + chatsIn(folder.id), apps) != here else folder.id in left
+            if (goes) placeFolder(folder.id, null, place, here ?: IN_CHATS) else null
+        }
+        // The library takes so many at once.
+        return stay.take((512 - actions.size).coerceAtLeast(0)) + actions
+    }
     fun request(actions: List<JSONObject>, agent: Boolean) = JSONObject()
         .put("revision", revision).put("actions", JSONArray(actions)).put("agent", agent)
 
@@ -239,8 +286,11 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
     }
 
     suspend fun load() = request("chat_folders", JSONObject())
-    suspend fun apply(base: Folders, actions: List<JSONObject>): Boolean =
-        request("chat_folders_apply", base.request(actions, agent = false))
+    /** The linked apps that have a tab. */
+    var apps: () -> List<String> = { emptyList() }
+    /** [fresh]: folders that the same plan has just made. They still go by their chats. */
+    suspend fun apply(base: Folders, actions: List<JSONObject>, fresh: Set<String> = emptySet()): Boolean =
+        request("chat_folders_apply", base.request(base.staying(actions, apps(), fresh), agent = false))
     /** Null [picture] takes it away. */
     suspend fun setPicture(folder: String, picture: JSONObject?) {
         dispatch("set_folder_picture", JSONObject().put("folder_id", folder).put("picture", picture ?: JSONObject().put("kind", "none")))

@@ -215,7 +215,9 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
     // Where these chats don't show while they are in the folder. Null: they show in their tab all the same.
     fun hiddenFrom(chats: Set<String>): String? {
         val top = (old ?: edit.parent)?.let { base.above(it).firstOrNull() ?: it }
-        val said = if (top != null) top.tab else edit.tab
+        // One with chats stays in its tab, whatever goes into it or out of it.
+        val stays = top?.takeIf { folderTabs() && plugins.tabs.isNotEmpty() && it.all.isNotEmpty() }?.let { base.tabOf(it, plugins.tabs) ?: IN_CHATS }
+        val said = if (top != null) top.tab ?: stays else edit.tab
         val id = if (said != null) said.takeIf { it in plugins.tabs } else tabOf(top?.all.orEmpty() - old?.chats.orEmpty() + chats, plugins.tabs)
         val app = plugins.apps.firstOrNull { it.id == id }
         val main = "in the main list"

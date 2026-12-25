@@ -230,8 +230,8 @@ private fun MessengerScreens() {
     val ready by FriendsHost.ready.collectAsState()
     WarmConversations(ready)
     val groupList = groups(ready, account)
-    val folders = remember(account) { FolderStore(account) }
     val plugins = remember(account) { PluginStore() }
+    val folders = remember(account) { FolderStore(account).apply { apps = { plugins.tabs } } }
     // While the library starts again there is no account for a moment. The Assistant's conversation goes on.
     var assistantOwner by remember { mutableStateOf(account) }
     if (account.isNotBlank() && account != assistantOwner) assistantOwner = account

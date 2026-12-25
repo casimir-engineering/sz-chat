@@ -318,7 +318,7 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
                         else -> "Calling…"
                     }, Modifier.padding(top = 6.dp), color = Color.White, style = Texts.callStatus)
                     if (group && !locked) {
-                        Text(if (incoming) "Hosted by ${call.hostName.ifBlank { "the group creator" }}" else people,
+                        Text(if (incoming) "${call.hostName.ifBlank { "Someone in the group" }} started this call." else people,
                             Modifier.padding(top = 6.dp), color = Color.White, style = Texts.callStatus,
                             maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                     }

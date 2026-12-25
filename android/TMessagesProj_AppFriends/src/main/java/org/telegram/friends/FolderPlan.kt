@@ -77,6 +77,8 @@ internal class FolderPlan(private val base: Folders, given: List<PlannedFolder>,
     }
 
     private val created = HashMap<String, String>()
+    /** What the plan has made so far. */
+    val fresh get() = created.values.toSet()
 
     /** Does it all through [apply], which gives the folders as they are afterwards. If a part fails, [back] takes back the parts before it. */
     suspend fun run(apply: suspend ((Folders) -> List<JSONObject>) -> Folders) {

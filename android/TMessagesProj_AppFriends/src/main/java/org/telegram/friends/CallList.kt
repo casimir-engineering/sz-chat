@@ -81,6 +81,12 @@ internal object CallHistory {
     var calls by mutableStateOf(emptyList<PastCall>())
         private set
     private var file: File? = null
+    /** Missed calls from before this aren't looked for in the chats: the list is from then, or was cleared. */
+    private var since = 0L
+    /** Calls that the person removed from the list. */
+    private var removed = emptyList<String>()
+    /** How new each chat was when it was last looked through. */
+    private val looked = HashMap<String, Long>()
 
     /** Another account on this phone starts with an empty list, and the old one's is gone. */
     fun open(context: Context, id: String) {
@@ -89,12 +95,20 @@ internal object CallHistory {
         val place = File(context.noBackupFilesDir, "calls.json").also { file = it }
         val saved = runCatching { JSONObject(place.readText()) }.getOrNull()?.takeIf { it.string("account") == id }
         calls = saved?.entries("calls").orEmpty().map(PastCall::of)
+        removed = saved?.strings("removed").orEmpty()
+        since = saved?.optLong("since") ?: 0
+        looked.clear()
         if (saved == null) place.delete()
+        if (since == 0L) {
+            since = System.currentTimeMillis()
+            save(calls)
+        }
     }
 
     private fun save(next: List<PastCall>) {
         calls = next.take(MOST)
-        val text = JSONObject().put("account", account).put("calls", JSONArray(calls.map { it.json() })).toString()
+        val text = JSONObject().put("account", account).put("calls", JSONArray(calls.map { it.json() }))
+            .put("since", since).put("removed", JSONArray(removed)).toString()
         val place = file ?: return
         runCatching {
             val fresh = File(place.path + ".new")
@@ -150,22 +164,52 @@ internal object CallHistory {
 
     fun knows(line: String) = calls.any { it.id == line || missedLine(it.id) == line }
 
-    /** Calls from [peer] that never reached this phone, while it was off for instance: [count] of them, up to [line] in the chat. */
-    suspend fun away(peer: String, name: String, line: String, count: Int) {
-        val owner = account
-        val lines = try { snapshotOf("conversation_preview", JSONObject().put("conversation_id", peer))?.entries("items").orEmpty() }
-            catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { return }
-        if (owner != account) return
-        val missed = lines.filter { it.optJSONObject("call")?.optBoolean("missed") == true }.sortedBy { it.optLong("timestamp_ms") }
-        val new = missed.take(missed.indexOfLast { it.string("item_id") == line } + 1).takeLast(count).filterNot { knows(it.string("item_id")) }.map {
+    private fun add(peer: String, name: String, lines: List<JSONObject>) {
+        val new = lines.filterNot { row -> row.string("item_id").let { line -> knows(line) || removed.any { it == line || missedLine(it) == line } } }.map {
             PastCall(it.string("item_id"), peer, name, group = false, outgoing = false, at = it.optLong("timestamp_ms"), missed = true,
                 video = it.optJSONObject("call")?.optBoolean("video") == true)
         }
         if (new.isNotEmpty()) save((calls + new).sortedByDescending { it.at })
     }
 
-    fun forget(id: String) = save(calls.filter { it.id != id })
-    fun clear() = save(emptyList())
+    private fun missedIn(lines: List<JSONObject>) = lines.filter { it.optJSONObject("call")?.optBoolean("missed") == true }.sortedBy { it.optLong("timestamp_ms") }
+
+    /** Missed calls that nothing told of here: their chat was open, or notifications are off. The chats have them. */
+    suspend fun catchUp(rows: Collection<JSONObject>) {
+        val owner = account
+        for (row in rows.filter {
+            callablePeer(it) && it.optLong("timestamp_ms").let { at -> at > since && at != looked[it.string("conversation_id")] }
+        }.sortedByDescending { it.optLong("timestamp_ms") }.take(30)) {
+            val peer = row.string("conversation_id")
+            val now = row.optLong("timestamp_ms")
+            val lines = try { snapshotOf("conversation_preview", JSONObject().put("conversation_id", peer))?.entries("items") ?: continue }
+                catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { continue }
+            if (owner != account) return
+            looked[peer] = now
+            add(peer, row.string("title"), missedIn(lines).filter { it.optLong("timestamp_ms") > since })
+        }
+    }
+
+    /** Calls from [peer] that never reached this phone, while it was off for instance: [count] of them, up to [line] in the chat. */
+    suspend fun away(peer: String, name: String, line: String, count: Int) {
+        val owner = account
+        val lines = try { snapshotOf("conversation_preview", JSONObject().put("conversation_id", peer))?.entries("items").orEmpty() }
+            catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { return }
+        if (owner != account) return
+        val missed = missedIn(lines)
+        add(peer, name, missed.take(missed.indexOfLast { it.string("item_id") == line } + 1).takeLast(count))
+    }
+
+    fun forget(id: String) {
+        removed = (removed + id).takeLast(MOST)
+        save(calls.filter { it.id != id })
+    }
+
+    fun clear() {
+        since = System.currentTimeMillis()
+        removed = emptyList()
+        save(emptyList())
+    }
 }
 
 /** Asks which kind of call. The camera is asked for before anybody's phone rings. */
@@ -214,6 +258,7 @@ internal fun CallList(back: () -> Unit, open: (PastCall) -> Unit) {
     // Each time one of these chats gets a new line, which may be the call that was taken on another device.
     val missed = calls.filter { it.missed && !it.group }.take(20)
     LaunchedEffect(missed.map { it.id }, missed.map { rows[it.peer]?.string("subtitle") }) { CallHistory.settle(context) }
+    LaunchedEffect(rows.values.map { it.optLong("timestamp_ms") }) { CallHistory.catchUp(rows.values) }
     Column(Modifier.fillMaxSize()) {
         Header("Calls", back = back) {
             if (calls.isNotEmpty()) TelegramButton(R.drawable.msg_delete, "Clear the list") { clearing = true }

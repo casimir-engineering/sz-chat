@@ -112,12 +112,16 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     val route = header?.optJSONObject("route")
     val here = presenceLine(data ?: firstRow, route)
     val request = data?.optJSONObject("request")
-    val composer = remember(data) {
-        data?.optJSONObject("composer")?.let { if (channel == null) it else JSONObject(it.toString()).put("max_characters", CHANNEL_CHARACTERS) }
+    // The copy goes as soon as the chat's row changes, but somebody may be writing by then. So the field stays until the chat is here.
+    val kept = remember(id, ownerId, ready) { arrayOfNulls<JSONObject>(1) }
+    if (cached != null) kept[0] = cached
+    val writing = data ?: kept[0]
+    val composer = remember(writing) {
+        writing?.optJSONObject("composer")?.let { if (channel == null) it else JSONObject(it.toString()).put("max_characters", CHANNEL_CHARACTERS) }
     }
     // The chat says what can be done in it. Writing, files and quotes always work in the person's own chats.
     val linked = isLinkedRef(id)
-    val features = remember(data) { data?.optJSONArray("features")?.let { data.strings("features").toSet() }.orEmpty() }
+    val features = remember(writing) { writing?.optJSONArray("features")?.let { writing.strings("features").toSet() }.orEmpty() }
     val showPerson = LocalShowPerson.current
     val tapCard = rememberCardTaps(id) { error = it }
     val files = rememberFileActions({ forward = listOf(it) }) { error = it }

@@ -87,7 +87,9 @@ internal class RecentChats {
         rows.asReversed().forEach { tail.put(it) }
         if (tail.length() == 0) chats.remove(id)
         else chats[id] = Tail(JSONObject().put("items", tail).put("group", data.optBoolean("group"))
-            .put("member_count", data.optInt("member_count")).putOpt("translate", data.optJSONObject("translate")), summary(current))
+            .put("member_count", data.optInt("member_count")).putOpt("translate", data.optJSONObject("translate"))
+            // The field to write in would push the messages up if it came after them.
+            .putOpt("composer", data.optJSONObject("composer")).putOpt("features", data.optJSONArray("features")), summary(current))
         if (chats.size > 6) chats.remove(chats.keys.first())
     }
 }

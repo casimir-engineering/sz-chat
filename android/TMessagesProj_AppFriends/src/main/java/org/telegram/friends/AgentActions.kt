@@ -275,12 +275,12 @@ internal class AgentHands(
         return row.last() <= most
     }
 
-    private suspend fun folders(actions: (Folders) -> List<JSONObject>) {
+    private suspend fun folders(fresh: Set<String> = emptySet(), actions: (Folders) -> List<JSONObject>) {
         val store = app.folders
         repeat(2) {
             while (store.busy) delay(50)
             val before = store.state ?: throw ToolFailure("Folders aren’t available right now.")
-            if (store.apply(before, actions(before))) return
+            if (store.apply(before, actions(before), fresh)) return
             // Another device was quicker. Anything else isn't tried twice.
             if (store.state?.revision == before.revision) throw ToolFailure(store.failure ?: "The folders couldn’t be changed.")
         }
@@ -713,9 +713,9 @@ internal class AgentHands(
         }
         return Prepared(title, detail, "Do it", always = false, rows = plan.rows(::title)) {
             fun way(now: Folders) = plan.back(now) { it in this.chats }
-            suspend fun back() { if (way(base).isNotEmpty()) folders { now -> way(now).ifEmpty { throw ToolFailure("The folders changed.") } } }
+            suspend fun back() { if (way(base).isNotEmpty()) folders(plan.fresh) { now -> way(now).ifEmpty { throw ToolFailure("The folders changed.") } } }
             if (app.folders.state?.revision != before.revision) throw ToolFailure("The folders changed meanwhile. Look at them again and make a new plan.")
-            try { plan.run { actions -> folders(actions); base } }
+            try { plan.run { actions -> folders(plan.fresh, actions); base } }
             catch (failure: Exception) {
                 val whole = runCatching { app.folders.load(); back() }.isSuccess
                 throw ToolFailure((failure as? ToolFailure)?.message.orEmpty() + if (whole) " Nothing was changed." else " A part of the plan was done and stays. Tell the person, and look at the folders again.")

@@ -109,7 +109,8 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     val combined = remember(data, groups?.data) { inboxWithGroups(data, groups?.data) }
     val guestsUnread = remember(guests, combined, index) {
         if (guests.values.all { it.isEmpty() }) return@remember emptyMap<String, Int>()
-        val chats = index.rows(combined, null, false).filter { !incomingRequest(it) && it.optInt("unread_count") > 0 && !isAppRef(it.string("conversation_id")) }
+        // As the library counts the app's own chats: without muted ones.
+        val chats = index.rows(combined, null, false).filter { !incomingRequest(it) && !it.optBoolean("muted") && it.optInt("unread_count") > 0 && !isAppRef(it.string("conversation_id")) }
         guests.mapValues { (_, refs) -> chats.filter { chatRef(it) in refs }.sumOf { it.optInt("unread_count") } }
     }
     // The folders come a moment after the chats. Until then the list doesn't show chats that are about to leave it.
