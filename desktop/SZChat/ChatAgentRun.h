@@ -12,12 +12,6 @@
 #include <optional>
 #include <utility>
 
-#ifdef Q_OS_WIN
-// Windows' header makes "leave" a word of its own. Included here, so that no later include brings it back.
-#include <excpt.h>
-#undef leave
-#endif
-
 // What the Assistant’s work is written with: steps that wait for an answer and then simply go on in the next line.
 namespace ChatAgent {
 

@@ -48,6 +48,18 @@ void ChatWindow::State::updateTabs() {
 		for (const auto row : plugin.rows) {
 			if (row[u"app"][u"id"].toString()==key && !row[u"muted"].toBool()) unread+=row[u"unread_count"].toInt();
 		}
+		// Other chats in the folders of this tab show nowhere else.
+		auto counted=QSet<QString>();
+		for (const auto value : folderState[u"folders"_q].toArray()) {
+			if (tabOf(value[u"id"].toString())!=key) continue;
+			for (const auto one : value[u"chat_ids"].toArray()) {
+				const auto ref=one.toString();
+				if (ref.startsWith(u"app:"_q) || counted.contains(ref) || muted(ref) || kept.archived.contains(ref)) continue;
+				counted.insert(ref);
+				const auto chat=row(ref);
+				unread+=std::max(chat[u"unread_count"].toInt(),int(flag(chat,"unread")));
+			}
+		}
 		const auto name=str(app,"name");
 		entries.append({u"app:"_q+key,QString(name).replace(u'&',u"&&"_q)+(unread ? u" · "_q+TelegramUi::unread(unread) : QString()),
 			str(app,"source"),name,str(linkOf(key),"state")});
@@ -86,6 +98,8 @@ void ChatWindow::State::refreshApps() {
 		const auto list=result["apps"].toArray();
 		if (list!=plugin.apps) {
 			plugin.apps=list;
+			// The library says it too when a folder’s app is no longer linked.
+			if (tabFolders && foldersKnown) loadFolders();
 			for (const auto value : list) {
 				// The chats carry the icon too, so a missing one here says nothing.
 				const auto icon=value[u"icon"].toString();

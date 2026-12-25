@@ -183,7 +183,7 @@ void ChatWindow::State::renderChats() {
 		const auto linked = linkedRef(ref);
 		const auto isChannel = linked && !ref.startsWith(u"app:"_q);
 		if (!app.isEmpty()) {
-			if (str(from, "id") != app) return;
+			if (str(from, "id") != app && (query.isEmpty() || !folderMembers.contains(ref))) return;
 		} else if (inArchive()) {
 			if (!kept.archived.contains(ref)) return;
 		} else if (!currentFolder.isEmpty()) {
@@ -227,7 +227,7 @@ void ChatWindow::State::renderChats() {
 		};
 		view.mentioned = flag(summary, "mentioned") && !invited;
 		if (linked) view.count = summary[u"unread_count"].toInt();
-		if (within.isEmpty()) {
+		if (within.isEmpty() || str(from, "id") != within) {
 			view.source = str(from, "source");
 			view.app = str(from, "name");
 		}

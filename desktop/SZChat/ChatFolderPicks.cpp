@@ -5,6 +5,7 @@
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QListWidget>
 #include <QtWidgets/QMenu>
+#include <QtWidgets/QStyledItemDelegate>
 
 // Putting a chat into folders, and what can be done with a folder in the chat list.
 using namespace ChatUi;
@@ -12,6 +13,8 @@ using namespace ChatUi;
 namespace {
 
 constexpr auto kNew = QLatin1StringView("new");
+constexpr auto kFolder = Qt::UserRole + 4; // The row is one of the person’s folders.
+const auto kTab = u"tab:"_q; // A place that is a tab, not a folder.
 
 QJsonArray chatsIn(const QJsonObject &folder) {
 	return folder[u"chat_ids"_q].toArray();
@@ -24,6 +27,43 @@ QJsonObject change(QStringView op, const QString &folder, const QStringList &cha
 QString folderRef(const QString &id) {
 	return u"folder:"_q + id;
 }
+
+// Draws the small folder in front of a folder’s name, as in the chat list. Other rows stay as they are.
+class FolderMark final : public QStyledItemDelegate {
+public:
+	FolderMark(QWidget *parent, QColor ink) : QStyledItemDelegate(parent), _ink(ink) {
+	}
+
+	void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+		QStyledItemDelegate::paint(p, option, index);
+		if (!marked(index)) return;
+		auto view = option;
+		initStyleOption(&view, index);
+		const auto style = view.widget->style();
+		const auto box = style->subElementRect(QStyle::SE_ItemViewItemText, &view, view.widget);
+		const auto line = view.fontMetrics.lineSpacing();
+		const auto lines = int(view.text.count(QChar::LineSeparator) + view.text.count(u'\n')) + 1;
+		const auto left = box.left() + style->pixelMetric(QStyle::PM_FocusFrameHMargin, &view, view.widget) + 1;
+		drawFolder(*p, { left, box.top() + (box.height() - lines * line) / 2 + line / 2 }, _ink);
+	}
+
+protected:
+	void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override {
+		QStyledItemDelegate::initStyleOption(option, index);
+		if (!marked(index)) return;
+		const auto space = QChar(QChar::Nbsp);
+		const auto wide = std::max(1, option->fontMetrics.horizontalAdvance(space));
+		option->text.prepend(QString((st::icon + wide - 1) / wide, space));
+	}
+
+private:
+	static bool marked(const QModelIndex &index) {
+		return index.data(kFolder).toBool();
+	}
+
+	QColor _ink;
+
+};
 
 }
 
@@ -59,7 +99,7 @@ void ChatWindow::State::foldersFailed(const QJsonObject &error, const QString &o
 
 QString ChatWindow::State::deletedNote(const QString &key) const {
 	for (const auto value : folderState[u"folders"_q].toArray()) {
-		if (nestedFolders && value[u"parent_id"].toString() == key) return tr("Its chats and the folders in it won’t be deleted.");
+		if (nestedFolders && value[u"parent_id"].toString() == key) return tr("Its chats and the folders inside won’t be deleted.");
 	}
 	return tr("Its chats won’t be deleted.");
 }
@@ -67,6 +107,7 @@ QString ChatWindow::State::deletedNote(const QString &key) const {
 // The folders in the person’s order, each with where it is.
 void ChatWindow::State::listFolders(QListWidget *list, const std::function<bool(const QString&)> &fits) {
 	list->setIconSize({ st::button, st::button });
+	list->setItemDelegate(new FolderMark(list, palette.muted));
 	for (const auto value : folderState[u"folders"_q].toArray()) {
 		const auto data = value.toObject();
 		const auto key = str(data, "id");
@@ -86,6 +127,8 @@ void ChatWindow::State::listFolders(QListWidget *list, const std::function<bool(
 		item->setText(str(data, "name") + u'\n' + (outer.isEmpty() ? chats : tr("In %1 · %2").arg(outer, chats)));
 		item->setData(Qt::UserRole, key);
 		item->setData(Qt::UserRole + 2, str(data, "name"));
+		item->setData(kFolder, true);
+		item->setData(Qt::AccessibleTextRole, tr("Folder %1").arg(QString(item->text()).replace(u'\n', u", "_q)));
 	}
 }
 
@@ -165,7 +208,9 @@ void ChatWindow::State::addToFolder(const QStringList &chats) {
 		}
 		if (!made.isEmpty()) {
 			added.append(made);
-			actions.append(QJsonObject{ { u"op"_q, u"create"_q }, { u"name"_q, made.left(80) }, { u"chat_ids"_q, QJsonArray::fromStringList(chats) } });
+			auto action = QJsonObject{ { u"op"_q, u"create"_q }, { u"name"_q, made.left(80) }, { u"chat_ids"_q, QJsonArray::fromStringList(chats) } };
+			if (const auto here = tabHere(); !here.isEmpty()) action.insert(u"tab"_q, here);
+			actions.append(action);
 		}
 		popup->accept();
 		if (chats.size() > 1) stopChoosing();
@@ -227,7 +272,7 @@ void ChatWindow::State::folderOptions(const QString &key, QPoint position) {
 	if (nestedFolders) {
 		menu->addSeparator();
 		menu->addAction(tr("New folder inside…"), this, [=, this] { manageFolders({}, {}, key); });
-		menu->addAction(tr("Move…"), this, [=, this] { moveFolder(key); });
+		menu->addAction(tr("Move to folder…"), this, [=, this] { moveFolder(key); });
 	}
 	menu->addSeparator();
 	menu->addAction(tr("Select"), this, [=, this] { choose(ref); });
@@ -255,13 +300,23 @@ void ChatWindow::State::moveFolder(const QString &key) {
 	box->addWidget(title);
 	const auto list = new QListWidget();
 	list->setObjectName(u"folderPlaces"_q);
-	// Out of its folder it goes where its own chats belong.
-	const auto app = linkedApp(chatsFrom(key));
-	const auto tab = str(app, "name");
-	if (!from.isEmpty()) {
-		const auto item = tab.isEmpty() ? new QListWidgetItem(TelegramUi::icon(u"feedback"_q, palette.accent), tr("Chat list"), list)
-			: new QListWidgetItem(appIcon(str(app, "source"), tab), tab, list);
-		item->setData(Qt::UserRole, QString());
+	const auto home = tabOf(key);
+	const auto add = [&](const QJsonObject &app, const QString &to) {
+		const auto name = str(app, "name");
+		const auto item = app.isEmpty() ? new QListWidgetItem(TelegramUi::icon(u"feedback"_q, palette.accent), tr("Chats"), list)
+			: new QListWidgetItem(appIcon(str(app, "source"), name), name, list);
+		item->setData(Qt::UserRole, to);
+	};
+	if (tabFolders && appTabs->count() > 1) {
+		if (!from.isEmpty() || !home.isEmpty()) add({}, kTab + kChats);
+		for (const auto value : plugin.apps) {
+			const auto app = value.toObject();
+			const auto key = str(app, "app_id");
+			if (flag(app, "linked") && (!from.isEmpty() || home != key)) add(app, kTab + key);
+		}
+	} else if (!from.isEmpty()) {
+		// Out of its folder it goes where its own chats belong.
+		add(linkedApp(chatsFrom(key)), QString());
 	}
 	listFolders(list, fits);
 	box->addWidget(list, 1);
@@ -289,7 +344,8 @@ void ChatWindow::State::moveFolder(const QString &key) {
 		const auto to = chosen.first()->data(Qt::UserRole).toString();
 		const auto where = [=](const QString &outer) {
 			auto action = QJsonObject{ { u"op"_q, u"place"_q }, { u"folder_id"_q, key } };
-			if (!outer.isEmpty()) action.insert(u"parent_id"_q, outer);
+			if (outer.startsWith(kTab)) action.insert(u"tab"_q, outer.mid(kTab.size()));
+			else if (!outer.isEmpty()) action.insert(u"parent_id"_q, outer);
 			return action;
 		};
 		// Where it was among the others there, for “Undo”.
@@ -299,10 +355,12 @@ void ChatWindow::State::moveFolder(const QString &key) {
 			if (other == key) break;
 			if (parentOf(other) == from) ++index;
 		}
-		auto back = where(from);
+		// Without a choice of the person before, it follows its chats again. After another tab the library needs the one it was in.
+		const auto was = str(folder(key), "tab");
+		auto back = where(!from.isEmpty() || !tabFolders ? from : !was.isEmpty() ? kTab + was
+			: !to.startsWith(kTab) ? QString() : kTab + (home.isEmpty() ? QString(kChats) : home));
 		back.insert(u"index"_q, index);
-		const auto place = to.isEmpty() && tab.isEmpty() ? tr("“%1” moved to the chat list").arg(name)
-			: tr("“%1” moved to “%2”").arg(name, to.isEmpty() ? tab : str(folder(to), "name"));
+		const auto place = tr("“%1” moved to “%2”").arg(name, folder(to).isEmpty() ? chosen.first()->text() : str(folder(to), "name"));
 		popup->accept();
 		applyFolders({ where(to) }, [=, this] { offer(place, tr("Undo"), [=, this] { applyFolders({ back }); }); });
 	};

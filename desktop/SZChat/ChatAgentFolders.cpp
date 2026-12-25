@@ -164,7 +164,7 @@ FolderPlan::FolderPlan(Folders base, const QList<PlannedFolder> &given, bool tak
 	if (!take) return;
 	for (const auto &folder : _base.items) {
 		for (const auto &chat : folder.chats) {
-			if (stays.contains(chat) && !stays.value(chat).contains(key(folder.name))) _leave[folder.id].append(chat);
+			if (stays.contains(chat) && !stays.value(chat).contains(key(folder.name))) _leaving[folder.id].append(chat);
 		}
 	}
 }
@@ -181,7 +181,7 @@ QStringList FolderPlan::chats() const {
 }
 
 bool FolderPlan::empty() const {
-	return _leave.isEmpty() && std::ranges::none_of(_steps, [](const Step &step) {
+	return _leaving.isEmpty() && std::ranges::none_of(_steps, [](const Step &step) {
 		return step.folder.isEmpty() || step.moves || !step.add.isEmpty();
 	});
 }
@@ -259,7 +259,7 @@ Task<> FolderPlan::run(ApplyFolders apply) {
 		if (step.moves) rest.append(placeFolder(step.folder, id(step.parent)));
 		if (!step.add.isEmpty()) rest.append(folderChats(u"add", step.folder, step.add));
 	}
-	for (auto i = _leave.cbegin(); i != _leave.cend(); ++i) rest.append(folderChats(u"remove", i.key(), i.value()));
+	for (auto i = _leaving.cbegin(); i != _leaving.cend(); ++i) rest.append(folderChats(u"remove", i.key(), i.value()));
 	while (!rest.isEmpty()) {
 		auto part = QJsonArray();
 		while (!rest.isEmpty() && part.size() < 500) part.append(rest.takeAt(0));
@@ -310,7 +310,7 @@ QJsonArray FolderPlan::back(const Folders &now, const std::function<bool(const Q
 		const auto less = among(i->add, live->chats, true);
 		if (!less.isEmpty()) result.append(folderChats(u"remove", live->id, less));
 	}
-	for (auto i = _leave.cbegin(); i != _leave.cend(); ++i) {
+	for (auto i = _leaving.cbegin(); i != _leaving.cend(); ++i) {
 		const auto live = now.with(i.key());
 		auto more = live ? among(i.value(), live->chats, false) : QStringList();
 		more.removeIf([&](const QString &chat) { return !there(chat); });
