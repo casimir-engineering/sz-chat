@@ -2,6 +2,7 @@
 //! No outbox, notifications, persistence, shared views or retry on a different route.
 mod conference;
 mod connect;
+pub(super) mod early;
 pub(super) mod history;
 mod links;
 mod media;
@@ -27,6 +28,9 @@ const AUDIO: u8 = 4;
 const PULSE: u8 = 5;
 const PATH: u8 = 6;
 
+/// As long as a caller looks for this person's devices.
+const DECLINED: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 pub(super) struct Calls {
     listener: Option<u64>,
@@ -40,6 +44,12 @@ pub(super) struct Calls {
     running: Option<history::Running>,
     /// The last call that ended because the other side's app is from before (`connect.rs`).
     outdated: Option<String>,
+    /// A call that came before the app did.
+    early: Option<early::Early>,
+    /// When a call was answered here.
+    answered: Option<Instant>,
+    /// The last call declined here: a late invitation to it doesn't ring.
+    declined: Option<([u8; 16], Instant)>,
 }
 #[derive(PartialEq)]
 enum Phase {
@@ -205,6 +215,11 @@ impl State {
             video: video::Video::default(),
         })
     }
+    /// An END counts as an answer only from a device that was heard, and the first PULSE comes later than a quick hand.
+    fn decline_on(&mut self, link: u64, id: [u8; 16]) {
+        self.call_send(link, &control(id, PULSE));
+        self.call_send(link, &control(id, END));
+    }
     fn end_call(&mut self) {
         if let Some(c) = self.calls.current.take() {
             if let Some(g) = &c.guest {
@@ -289,6 +304,9 @@ impl State {
         let Some(id) = f.get(tag::ID).and_then(|b| <[u8; 16]>::try_from(b).ok()) else { return };
         let Some(&[step]) = f.get(tag::STEP) else { return };
         let data = f.get(tag::DATA).unwrap_or_default();
+        if step == END && self.calls.early.as_ref().is_some_and(|e| e.id == id && e.link == link) {
+            self.calls.early = None;
+        }
         if self.early_control(link, id, step, f) {
             return;
         }
@@ -308,7 +326,10 @@ impl State {
                     .filter(|(_, c)| c.audience.capabilities.contains("calls.direct"));
                 let first = *clients.next()?.0;
                 clients.next().is_none().then_some(first)
-            }) else { return };
+            }) else {
+                self.call_before_app(link, id, f);
+                return;
+            };
             if self.removed_computer() {
                 return;
             }
@@ -322,6 +343,11 @@ impl State {
                 c.group_media = self.media_capable(owner, link);
                 c.guest = Some(guest);
             }
+            let declined = self.calls.declined.is_some_and(|(last, at)| last == id && at.elapsed() < DECLINED);
+            if step == INVITE && declined {
+                self.decline_on(link, id);
+                return;
+            }
             if self.calls.dial.is_some() {
                 // Both called each other. The same rule on both sides keeps one of the two calls: the lower device's.
                 let crossed = step == INVITE && self.calls.dialing_person(&c.conversation);
@@ -333,7 +359,7 @@ impl State {
                 if remote.is_none_or(|remote| self.identity.public_key() < remote) {
                     return;
                 }
-                self.cancel_dial();
+                self.cancel_dial(None);
             }
             if let Some(active) = &self.calls.current {
                 if active.id == id && active.link == link {
@@ -346,7 +372,11 @@ impl State {
                     && active.guest.is_none()
                     && active.conversation == c.conversation;
                 if !moved {
-                    self.call_send(link, &control(id, END));
+                    // The invitation to this very call, late on another connection: an END would end what was answered.
+                    let same = step == INVITE && active.id == id && active.device == c.device && active.guest.is_none();
+                    if !same || active.phase != Phase::Active {
+                        self.call_send(link, &control(id, END));
+                    }
                     return;
                 }
                 c.owner = active.owner;
@@ -508,6 +538,7 @@ impl State {
         match kind {
             "call_poll" => {
                 self.calls.listener = Some(client);
+                self.early_call();
                 if self.calls.current.is_none() {
                     return idle();
                 }
@@ -518,6 +549,7 @@ impl State {
                     return Err(denied());
                 }
                 c.activate()?;
+                self.calls.answered = Some(Instant::now());
                 if let Some(guest) = &mut c.guest {
                     guest.count = 2;
                 }
@@ -532,6 +564,13 @@ impl State {
             }
             "call_end" if supplied.is_some() => {
                 self.call_declined();
+                let rings = |c: &&Call| c.phase == Phase::Incoming && c.guest.is_none();
+                if let Some((link, id)) = self.calls.current.as_ref().filter(rings).map(|c| (c.link, c.id)) {
+                    self.calls.declined = Some((id, Instant::now()));
+                    self.decline_on(link, id);
+                    self.calls.current = None;
+                    return idle();
+                }
                 self.end_call();
                 return idle();
             }

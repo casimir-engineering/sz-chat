@@ -8,6 +8,8 @@ use szfriends_core::wire::RouteMethod;
 
 /// Two of the pulses that come every 0.8 s, and half a second.
 const SILENT: Duration = Duration::from_millis(2100);
+/// Until the caller has heard of the answer and let its other invitations go.
+const ANSWERED: Duration = Duration::from_secs(3);
 
 fn path(meta: &LinkMeta, declared: RouteMethod, anywhere: bool) -> Option<(Option<SocketAddr>, &'static str)> {
     use RouteMethod::*;
@@ -132,6 +134,11 @@ impl State {
         }
         let stays = self.on_its_link(c) && !Self::silent(c);
         if stays && step == super::PULSE {
+            return;
+        }
+        // The caller gave up another of the connections it rang on, not the call: that END comes on this one too.
+        let answered = self.calls.answered.is_some_and(|at| at.elapsed() < ANSWERED);
+        if stays && step == super::END && (c.phase == super::Phase::Incoming || c.phase == super::Phase::Active && answered) {
             return;
         }
         if stays && step == super::PATH && self.identity.public_key() < c.device {

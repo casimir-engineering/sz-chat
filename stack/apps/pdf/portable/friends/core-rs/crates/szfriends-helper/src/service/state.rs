@@ -204,6 +204,7 @@ impl State {
                     let id = connection.id();
                     self.auto_files_app(&audience);
                     self.clients.insert(id, Client { connection, audience, subscriptions: HashMap::new() });
+                    self.calls_app(id, &client.app_id);
                     self.schedule_reconsider();
                     if self.store.group_app(|name| client.capabilities.contains(name)).unwrap_or(false) {
                         self.pump_sync();
