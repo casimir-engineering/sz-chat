@@ -108,6 +108,9 @@ say("sizes:", {p.name: p.stat().st_size for d in (trial, trial / new) for p in d
 small, whole = update("small")
 if not small or whole:
     failed.append("small update took the whole package")
+# The installer refuses to go back to an earlier version, so the later one goes first.
+subprocess.run([str(home / "unins000.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES"])
+time.sleep(5)
 say("installed again", install(), "version", version())
 with open(home / "LICENSE", "ab") as file:
     file.write(b"\n")

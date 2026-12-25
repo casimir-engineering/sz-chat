@@ -170,9 +170,11 @@ def _():
     say("buttons here:", [(w.element_info.automation_id or "").split(".")[-1] for w in parts(control_type="Button") if w.is_visible() and "folder-" not in (w.element_info.automation_id or "")][-12:])
     buttons = [w for w in parts(control_type="Button") if w.is_visible() and "eedback" in ((w.element_info.name or "") + (w.element_info.automation_id or ""))]
     say("feedback:", [(w.element_info.name, str(w.element_info.rectangle)) for w in buttons])
-    buttons[-1].click_input()
+    # The one at the bottom belongs to the page, the other to the window behind it.
+    max(buttons, key=lambda w: w.element_info.rectangle.top).click_input()
     time.sleep(2)
     shot("feedback")
+    say("feedback asks:", [w.element_info.name for w in parts() if w.is_visible() and w.element_info.control_type in ("Button", "CheckBox", "Edit")][-14:])
 
 
 say("FAILED: " + ", ".join(failed) if failed else "all steps done")

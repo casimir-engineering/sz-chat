@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
   actions: read
-# Try 020615
+# Try 021938
 jobs:
   page:
     runs-on: windows-2022
@@ -17,9 +17,9 @@ jobs:
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 51825416618 -n installer -D out/release
-          gh run download 51825416618 -n helper -D out/helper
-          gh run download 51825416618 -n trial -D out/trial
+          gh run download 51826970231 -n installer -D out/release
+          gh run download 51826970231 -n helper -D out/helper
+          gh run download 51826970231 -n trial -D out/trial
           python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
       - shell: pwsh
         run: |
@@ -28,6 +28,28 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with: { name: shots-page, path: shots, retention-days: 3 }
+  imports:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51826970231 -n installer -D out/release
+          gh run download 51826970231 -n helper -D out/helper
+          gh run download 51826970231 -n trial -D out/trial
+          python -m pip install --quiet pefile==2024.8.26
+          gh release download v0.5.0-preview.182 -p SZChat-windows-x64.exe -O out/72.exe --clobber
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          python desktop/SZChat/windows/try/imports.py out/72.exe out/release/SZChat-windows-x64.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-imports, path: shots, retention-days: 3 }
   small:
     runs-on: windows-2022
     timeout-minutes: 30
@@ -37,9 +59,9 @@ jobs:
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 51825416618 -n installer -D out/release
-          gh run download 51825416618 -n helper -D out/helper
-          gh run download 51825416618 -n trial -D out/trial
+          gh run download 51826970231 -n installer -D out/release
+          gh run download 51826970231 -n helper -D out/helper
+          gh run download 51826970231 -n trial -D out/trial
           python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
       - shell: pwsh
         run: |
