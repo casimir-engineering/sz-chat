@@ -81,7 +81,7 @@ internal fun UpdateScreen(back: (() -> Unit)? = null) {
                 Text(state.message, color = colors.primary, fontSize = 17.sp, fontWeight = FontWeight.Medium)
             }
             state.release?.let { release ->
-                Text("Build ${release.build} · ${android.text.format.Formatter.formatShortFileSize(activity, release.size)}",
+                Text(if (state.ready) "Build ${release.build}" else "Build ${release.build} · ${android.text.format.Formatter.formatShortFileSize(activity, state.size ?: release.size)}",
                     fontSize = 15.sp, modifier = Modifier.padding(vertical = 6.dp))
                 if (release.notes.isNotBlank()) Text(release.notes, color = colors.onSurfaceVariant, fontSize = 15.sp)
             }
@@ -90,11 +90,11 @@ internal fun UpdateScreen(back: (() -> Unit)? = null) {
                 val bar = Modifier.fillMaxWidth().padding(vertical = 18.dp)
                 if (progress == null) LinearProgressIndicator(modifier = bar)
                 else LinearProgressIndicator(progress = { progress }, modifier = bar)
-                state.pace?.let { Text(downloading(it, state.release?.size ?: it.got), Modifier.padding(bottom = 18.dp),
+                state.pace?.let { Text(downloading(it, (state.size ?: state.release?.size) ?: it.got), Modifier.padding(bottom = 18.dp),
                     color = colors.onSurfaceVariant, fontSize = 15.sp) }
             } else {
                 val begun = state.pace?.takeIf { it.got > 0 && !state.ready }
-                val so = listOfNotNull(begun?.let { "${size(it.got)} of ${size(state.release?.size ?: it.got)} are here." },
+                val so = listOfNotNull(begun?.let { "${size(it.got)} of ${size((state.size ?: state.release?.size) ?: it.got)} are here." },
                     if (!state.resumes) null else if (begun != null) "The rest follows by itself." else "It starts again by itself.")
                 if (so.isNotEmpty()) Text(so.joinToString(" "), Modifier.padding(top = 10.dp), color = colors.onSurfaceVariant, fontSize = 15.sp)
                 val onCall = Updates.activeCall()

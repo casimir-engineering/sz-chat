@@ -558,7 +558,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                         items(matches) { hit ->
                             val group = hit.string("group_id")
                             val sender = hit.string("sender_label").takeIf { group.isNotEmpty() && it.isNotEmpty() }
-                            val excerpt = hit.entries("excerpt").joinToString("") { it.string("text") }
+                            val excerpt = veiled(hit.entries("excerpt").joinToString("") { it.string("text") })
                             val row = JSONObject().put("title", hit.string("conversation_title"))
                                 .put("subtitle", if (sender == null) excerpt else "$sender · $excerpt")
                                 .put("found", history.input.orEmpty()).put("found_after", if (sender == null) 0 else sender.length + 3)

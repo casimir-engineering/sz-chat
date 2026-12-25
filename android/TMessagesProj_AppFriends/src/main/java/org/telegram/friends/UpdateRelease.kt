@@ -18,7 +18,16 @@ import kotlin.coroutines.cancellation.CancellationException
 internal const val MAX_FEED = 16384
 private const val MAX_APK = 256L * 1024 * 1024
 internal class UntrustedUpdate : Exception()
-internal data class Release(val build: Int, val version: String, val size: Long, val sha256: String, val notes: String) {
+/** What changed from the build [from], whose package has the SHA-256 [base]. */
+internal data class Delta(val from: Int, val base: String, val size: Long, val sha256: String)
+/** A file to fetch: its name in the release [build], and what the signed manifest says of it. */
+internal class Parcel(val name: String, val build: Int, val size: Long, val sha256: String)
+
+internal data class Release(val build: Int, val version: String, val size: Long, val sha256: String, val notes: String,
+                            val deltas: List<Delta> = emptyList()) {
+    val parcel get() = Parcel("$ASSET.apk", build, size, sha256)
+    fun parcel(delta: Delta) = Parcel("$ASSET-from-${delta.from}.zst", build, delta.size, delta.sha256)
+
     companion object {
         fun parse(envelope: String, key: String): Release {
             try {
@@ -45,7 +54,7 @@ internal data class Release(val build: Int, val version: String, val size: Long,
                 require(hash.matches(Regex("[0-9a-f]{64}")))
                 require(version.isNotBlank() && version.codePointCount(0, version.length) <= 64 &&
                     version.none(Char::isISOControl) && notes.codePointCount(0, notes.length) <= 1000)
-                return Release(build, version, size, hash, notes)
+                return Release(build, version, size, hash, notes, deltas(data, build, size))
             } catch (_: Exception) {
                 throw UntrustedUpdate()
             }
@@ -56,16 +65,7 @@ internal data class Release(val build: Int, val version: String, val size: Long,
     // independently restricts replacements to this app's existing identity.
     fun verify(context: Context, file: File) {
         if (file.length() != size) throw UntrustedUpdate()
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().buffered().use { input ->
-            val buf = ByteArray(64 * 1024)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                digest.update(buf, 0, n)
-            }
-        }
-        if (digest.digest().joinToString("") { "%02x".format(it) } != sha256) throw UntrustedUpdate()
+        if (sha256(file) != sha256) throw UntrustedUpdate()
         val pm = context.packageManager
         val flags = PackageManager.GET_SIGNING_CERTIFICATES
         fun signers(info: PackageInfo) = info.signingInfo?.apkContentsSigners?.toSet().orEmpty()
@@ -80,6 +80,30 @@ internal data class Release(val build: Int, val version: String, val size: Long,
 }
 
 private const val ASSET = "SZChat-android-arm64"
+
+internal fun sha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            digest.update(buf, 0, n)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+// An entry that isn't understood is left out: the whole package is always there.
+private fun deltas(data: JSONObject, build: Int, whole: Long): List<Delta> {
+    val rows = data.optJSONArray("deltas") ?: return emptyList()
+    val hash = Regex("[0-9a-f]{64}")
+    return (0 until minOf(rows.length(), 32)).mapNotNull { i ->
+        val row = rows.optJSONObject(i)?.takeIf { it.optString("format") == "zstd-patch-1" } ?: return@mapNotNull null
+        Delta(row.optInt("from"), row.optString("from_sha256"), row.optLong("size"), row.optString("sha256"))
+            .takeIf { it.from in 1 until build && it.size in 1 until whole && it.base.matches(hash) && it.sha256.matches(hash) }
+    }
+}
 private const val TAGGED = "/casimir-engineering/sz-chat/releases/download/"
 
 internal fun releaseRedirect(url: URL, origin: URL, name: String, fixture: Boolean): Boolean {
@@ -112,22 +136,22 @@ internal class GitHubRelease(private val relay: String? = null, private val conn
     init { require(relay == null || relay in updateMirrors) }
     private val origin = URL(BuildConfig.UPDATE_BASE)
     @Volatile private var pinned: URL? = null
-    // Where the redirects of the package lead, for the pieces of this download.
-    @Volatile private var asset: URL? = null
+    // Where the redirects of a file lead, for the pieces of this download.
+    @Volatile private var asset: Pair<String, URL>? = null
 
-    /** An answer with exactly the bytes [from]..[last] of the package. [opened] gets every connection before it is used. */
-    fun piece(from: Long, last: Long, release: Release, opened: (HttpURLConnection) -> Unit): HttpURLConnection {
-        val known = asset
-        var http = try { open("$ASSET.apk", from, release.build, last, opened) }
+    /** An answer with exactly the bytes [from]..[last] of the file. [opened] gets every connection before it is used. */
+    fun piece(from: Long, last: Long, parcel: Parcel, opened: (HttpURLConnection) -> Unit): HttpURLConnection {
+        val known = asset?.takeIf { it.first == parcel.name }
+        var http = try { open(parcel.name, from, parcel.build, last, opened) }
             catch (e: IOException) { asset = null; throw e }
         if (known != null && http.responseCode != 206) {
             // The address found before holds for a while only.
             http.disconnect()
             asset = null
-            http = open("$ASSET.apk", from, release.build, last, opened)
+            http = open(parcel.name, from, parcel.build, last, opened)
         }
         when (http.responseCode) {
-            206 -> if (http.getHeaderField("Content-Range") != "bytes $from-$last/${release.size}" ||
+            206 -> if (http.getHeaderField("Content-Range") != "bytes $from-$last/${parcel.size}" ||
                 http.contentLengthLong >= 0 && http.contentLengthLong != last - from + 1) throw WrongAnswer()
             200, 416 -> throw WrongAnswer()
             404 -> throw java.io.FileNotFoundException()
@@ -138,8 +162,8 @@ internal class GitHubRelease(private val relay: String? = null, private val conn
 
     fun open(name: String, offset: Long = 0, build: Int? = null, last: Long? = null,
              opened: (HttpURLConnection) -> Unit = {}): HttpURLConnection {
-        var url = asset?.takeIf { last != null } ?: if (relay == null) URL(pinned ?: origin, name) else {
-            val path = if (build == null) "latest/$ASSET.json" else "builds/$build/$ASSET.apk"
+        var url = asset?.takeIf { last != null && it.first == name }?.second ?: if (relay == null) URL(pinned ?: origin, name) else {
+            val path = if (build == null) "latest/$ASSET.json" else "builds/$build/$name"
             URL(relay + path)
         }
         repeat(5) {
@@ -155,7 +179,7 @@ internal class GitHubRelease(private val relay: String? = null, private val conn
                 if (last != null) http.setRequestProperty("Range", "bytes=$offset-$last")
                 else if (offset > 0) http.setRequestProperty("Range", "bytes=$offset-")
                 if (http.responseCode !in listOf(301, 302, 303, 307, 308)) {
-                    if (last != null && http.responseCode == 206) asset = url
+                    if (last != null && http.responseCode == 206) asset = name to url
                     return http
                 }
                 if (relay != null) throw UntrustedUpdate()

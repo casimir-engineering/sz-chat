@@ -254,7 +254,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
     if (changing) AgentPicker(session, profile) { changing = false }
     if (settings) AssistantSettings(session, profile, { settings = false; agents = true }, { settings = false; changing = true },
         { settings = false; context = true }, { settings = false; asking = false }) { settings = false }
-    if (looking != null) SendPreview(session.draft, looking, edits, false, { looking = null }, if (enabled && reading == 0 && !waits) ({ looking = null; send() }) else null)
+    if (looking != null) SendPreview(session.draft, looking, edits, false, false, { looking = null }, if (enabled && reading == 0 && !waits) ({ looking = null; send() }) else null)
     AttachSheet(attaching, (MOST_FILES - session.draft.value.files.size).coerceAtLeast(1), { attaching = false }, ::attach, { session.notice = it },
         "What you attach goes to OpenRouter and the company that runs the model, also with your next questions.", videos = false, take = ::attach)
     asking?.let { goOn -> AskKey({ asking = null }) { if (goOn) again = true } }

@@ -44,6 +44,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     var editor by remember { mutableStateOf<EditText?>(null) }
     // Where the cursor is, or -1 while text is selected.
     var cursor by remember(id) { mutableIntStateOf(-1) }
+    val formats = !isAppRef(id) || features != null && "format" in features
     val attaches = features == null || "photo" in features || "file" in features
     // Pictures being read that were pasted or came from the keyboard. Send waits for them.
     var reading by remember(id) { mutableIntStateOf(0) }
@@ -133,7 +134,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     }
     if (attaches) AttachSheet(attaching, (most - draft.files.size).coerceAtLeast(1), { attaching = false },
         if (features == null || "file" in features) ::takeFiles else null, report, state.string("files_note")) { take(GivenPictures(it, Unit), look = true) }
-    if (looking != null) SendPreview(draftState, looking, edits, overLimit, { looking = null },
+    if (looking != null) SendPreview(draftState, looking, edits, overLimit, formats, { looking = null },
         if (enabled && reading == 0 && !paused) ({ looking = null; submit() }) else null)
     val voice = rememberVoiceInput(id, draftState, features == null || "voice" in features, enabled && reading == 0 && !paused,
         report, ::submit)
@@ -200,7 +201,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         Row(Modifier.weight(1f).underVoice(voice).padding(start = 2.dp, end = 6.dp), verticalAlignment = Alignment.Bottom) {
         Box(Modifier.size(Sizes.field)) { TelegramButton(if (emoji.open) R.drawable.input_keyboard else R.drawable.input_smile, if (emoji.open) "Keyboard" else "Emoji", Tones.fieldIcon.now, enabled) { emoji.toggle(editor) } }
         Spacer(Modifier.width(6.dp))
-        MessageEditor(draftState, state.string("placeholder"), enabled, least = Sizes.field, take = { take(it) }) { field ->
+        MessageEditor(draftState, state.string("placeholder"), enabled, least = Sizes.field, formats = formats, take = { take(it) }) { field ->
             editor = field
             (field as? MessageField)?.moved = { cursor = it }
         }
@@ -228,7 +229,7 @@ internal fun isPicture(file: java.io.File) = file.extension.lowercase() in setOf
 internal fun RowScope.MessageEditor(draftState: MutableState<Draft>, placeholder: String, enabled: Boolean,
                                     memoryOnly: Boolean = false, least: androidx.compose.ui.unit.Dp = 48.dp,
                                     ink: androidx.compose.ui.graphics.Color = Tones.fieldText.now, pale: androidx.compose.ui.graphics.Color = Tones.fieldHint.now,
-                                    take: ((GivenPictures) -> Unit)? = null, editor: (EditText) -> Unit = {}) {
+                                    formats: Boolean = false, take: ((GivenPictures) -> Unit)? = null, editor: (EditText) -> Unit = {}) {
     var draft by draftState
     val accent = Tones.accent.now.toArgb()
     // The name is in the header already.
@@ -253,6 +254,8 @@ internal fun RowScope.MessageEditor(draftState: MutableState<Draft>, placeholder
                 val text = it.toString()
                 if (text != draft.body) draft = draft.withBody(text)
             }
+            // Only where the signs for them are read as styles. A linked app shows them as they are.
+            if (formats) FieldStyles(this) { draft.mentions.filter { it.stands(draft.body) }.map { it.at until it.end } }
         }
     }, update = {
         it.textSize = messageSize.value

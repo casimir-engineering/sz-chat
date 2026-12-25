@@ -67,7 +67,7 @@ internal class Edits {
  * [send] is null while they can't be sent.
  */
 @Composable
-internal fun SendPreview(draftState: MutableState<Draft>, first: File?, edits: Edits, tooLong: Boolean, close: () -> Unit, send: (() -> Unit)?) {
+internal fun SendPreview(draftState: MutableState<Draft>, first: File?, edits: Edits, tooLong: Boolean, formats: Boolean, close: () -> Unit, send: (() -> Unit)?) {
     var draft by draftState
     val shown = draft.files.filter(::isSeen)
     if (shown.isEmpty()) { LaunchedEffect(Unit) { close() }; return }
@@ -158,7 +158,7 @@ internal fun SendPreview(draftState: MutableState<Draft>, first: File?, edits: E
                     }
                     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(start = 14.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        MessageEditor(draftState, "Add a message", !busy, ink = MaterialTheme.colorScheme.onSurface, pale = MaterialTheme.colorScheme.onSurfaceVariant)
+                        MessageEditor(draftState, "Add a message", !busy, ink = MaterialTheme.colorScheme.onSurface, pale = MaterialTheme.colorScheme.onSurfaceVariant, formats = formats)
                         val ready = send != null && !busy && !tooLong
                         Box(Modifier.padding(start = 6.dp).size(44.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = if (ready) 1f else .4f), CircleShape), Alignment.Center) {
                             TelegramButton(R.drawable.send_plane_24, "Send", Color.White, ready, sendOnRelease = true) { send?.invoke() }

@@ -35,8 +35,11 @@ sed '/<!-- home-only:begin -->/,/<!-- home-only:end -->/d' "$friends/tauri/andro
 sed -E '/^    id\("/s/ version "[^"]+"//' "$friends/android/package/build.gradle.kts" > "$stage/friends.gradle.kts"
 cp "$so" "$stage/jniLibs/arm64-v8a/"
 cp "$friends"/{LICENSE,NOTICE,ACKNOWLEDGEMENTS.txt} "$stage/assets/friends-licenses/"
+# The shared list ends with the library. What only this app adds follows here.
+{ printf '\n\n'; cat src/main/assets/emoji/LICENSE.txt; } >> "$stage/assets/friends-licenses/ACKNOWLEDGEMENTS.txt"
 cp "$friends"/../../../3d/licenses/Tauri-plugins-LICENSE-* "$stage/assets/friends-licenses/"
 cp ../LICENSE "$stage/assets/Telegram-LICENSE.txt"
+cp src/main/cpp/zstd/LICENSE "$stage/assets/zstd-LICENSE.txt"
 licenses="$stage/assets/friends-licenses"
 CRATE_LICENCES_PACKAGE=szfriends-android PATH="$(rustup run stable rustc --print sysroot)/bin:$PATH" \
   python3 "$friends/core-rs/tools/crate-licences.py" "$friends/core-rs/Cargo.toml" aarch64-linux-android "$licenses/CRATE-NOTICES.txt"

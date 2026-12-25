@@ -28,6 +28,8 @@ internal data class UpdateState(
     val ready: Boolean = false,
     val busy: Boolean = false,
     val progress: Float? = null,
+    /** What the download weighs: less than the package if what changed is enough. */
+    val size: Long? = null,
     /** How far the download is, also while it is paused. */
     val pace: Pace? = null,
     /** A paused download goes on without the person. */
@@ -48,6 +50,7 @@ internal object Updates {
     val auto = MutableStateFlow(true)
     private val build get() = BuildConfig.VERSION_CODE
     private fun apk(release: Release) = File(folder, "${release.build}.apk")
+    private fun small(next: Release) = if (prefs.getInt("whole", 0) == next.build) null else UpdateDelta.of(app, next)
     private fun saved() = prefs.getString("manifest", null)?.let { Release.parse(it, BuildConfig.UPDATE_KEY) }
         ?.takeIf { it.build > build }
 
@@ -68,7 +71,7 @@ internal object Updates {
                     notices.cancel(NOTICE)
                     prefs.edit().remove("notified").apply()
                     val queued = prefs.getInt("requested", 0) == cached.build
-                    state.value = UpdateState(if (queued) "Download queued" else "Update available", cached)
+                    state.value = UpdateState(if (queued) "Download queued" else "Update available", cached, size = small(cached)?.size)
                 }
             } else {
                 notices.cancel(NOTICE)
@@ -134,7 +137,7 @@ internal object Updates {
 
     private fun prune(keep: Release?) {
         folder.listFiles()?.forEach { f ->
-            if (f.name.matches(Regex("[0-9]+[.](part|pieces|got|got[.]new|apk)")) && f.name.substringBefore('.').toIntOrNull() != keep?.build) f.delete()
+            if (f.name.matches(Regex("[0-9]+[.](part|pieces|got|got[.]new|delta|delta[.]got|delta[.]got[.]new|apk)")) && f.name.substringBefore('.').toIntOrNull() != keep?.build) f.delete()
         }
     }
 
@@ -178,9 +181,10 @@ internal object Updates {
         val prior = state.value
         var candidate: Release? = null
         var pace: Pace? = null
+        var load: Long? = null
         val context = currentCoroutineContext()
         fun paused(full: Boolean = false) = UpdateState(if (full) "Not enough free space" else "Download paused", candidate,
-            pace = pace?.copy(speed = null, still = false), resumes = !full && candidate != null && (auto.value || prefs.getInt("requested", 0) == candidate?.build))
+            size = load, pace = pace?.copy(speed = null, still = false), resumes = !full && candidate != null && (auto.value || prefs.getInt("requested", 0) == candidate?.build))
         return try {
             state.value = UpdateState("Checking…", busy = true)
             val sources = updateSources()
@@ -209,20 +213,54 @@ internal object Updates {
                 .putLong("checked", System.currentTimeMillis()).commit()
             prune(next)
             val file = apk(next)
+            val part = File(folder, "${next.build}.part")
+            // Once it has come to fetching the whole package one source after another, it stays with that.
+            val delta = if (file.exists() || part.exists()) null else small(next)
+            load = delta?.size
             if (!file.exists() && !download && !auto.value) {
-                state.value = UpdateState("Update available", next)
+                state.value = UpdateState("Update available", next, size = load)
                 return false
             }
             if (!file.exists()) {
-                val part = File(folder, "${next.build}.part")
                 val pieces = File(folder, "${next.build}.pieces")
                 val list = File(folder, "${next.build}.got")
-                state.value = UpdateState("Downloading…", next, busy = true, progress = 0f)
+                state.value = UpdateState("Downloading…", next, busy = true, progress = 0f, size = load)
                 val downloads = listOf(selected) + sources.drop(1).filter { it !== selected }
                 val active = { context.isActive && (download || auto.value) }
                 fun report(at: Pace) {
                     pace = at
-                    state.value = UpdateState("Downloading…", next, busy = true, progress = at.got.toFloat() / next.size, pace = at)
+                    state.value = UpdateState("Downloading…", next, busy = true, progress = at.got.toFloat() / (load ?: next.size), size = load, pace = at)
+                }
+                // Only what changed, if that goes. Whatever fails here, the whole package is fetched instead.
+                val rebuilt = delta != null && run {
+                    val changes = File(folder, "${next.build}.delta")
+                    val listed = File(folder, "${next.build}.delta.got")
+                    val fetch = PieceDownload(next.parcel(delta), changes, listed)
+                    try {
+                        if (folder.usableSpace < next.size + delta.size - fetch.here() + MARGIN) throw NoSpaceLeft()
+                        fetch.run(downloads, active, ::report)
+                        context.ensureActive()
+                        state.value = UpdateState("Verifying…", next, busy = true, size = load)
+                        // Noted before: should the app die in there, it must not come here again.
+                        if (!prefs.edit().putInt("whole", next.build).commit()) throw IllegalStateException()
+                        UpdateDelta.rebuild(app, delta, changes, staging, next.size)
+                        next.verify(app, staging)
+                        true
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Throwable) {
+                        // It is on its way and only broke off: the rest of it later, not everything now.
+                        if (e is IOException && e !is WrongAnswer && e !is NoSpaceLeft && fetch.came) throw e
+                        if (e is NoSpaceLeft || e !is IOException) {
+                            // Without room for both, the whole package may still fit.
+                            if (e !is NoSpaceLeft) prefs.edit().putInt("whole", next.build).apply()
+                            changes.delete()
+                            listed.delete()
+                        }
+                        staging.delete()
+                        load = null
+                        pace = null
+                        false
+                    }
                 }
                 fun check(whole: File) {
                     context.ensureActive()
@@ -237,8 +275,8 @@ internal object Updates {
                     staging.delete()
                     if (!part.createNewFile()) throw IOException()
                 }
-                val whole = !part.exists() && try {
-                    PieceDownload(next, pieces, list).run(downloads, active, ::report)
+                val whole = rebuilt || !part.exists() && try {
+                    PieceDownload(next.parcel, pieces, list).run(downloads, active, ::report)
                     check(pieces)
                     true
                 } catch (_: UntrustedUpdate) { false }
@@ -257,9 +295,8 @@ internal object Updates {
                         }
                     }
                 }
-                part.delete()
-                list.delete()
                 if (!staging.renameTo(file)) throw IOException()
+                folder.listFiles()?.forEach { if (it.name.startsWith("${next.build}.") && it != file) it.delete() }
             } else {
                 state.value = UpdateState("Verifying…", next, busy = true)
                 next.verify(app, file)
@@ -279,10 +316,7 @@ internal object Updates {
             true
         } catch (_: Exception) {
             candidate?.let {
-                apk(it).delete()
-                File(folder, "${it.build}.part").delete()
-                File(folder, "${it.build}.pieces").delete()
-                File(folder, "${it.build}.got").delete()
+                folder.listFiles()?.forEach { f -> if (f.name.startsWith("${it.build}.")) f.delete() }
                 notices.cancel(NOTICE)
                 prefs.edit().remove("requested").remove("notified").apply()
             }

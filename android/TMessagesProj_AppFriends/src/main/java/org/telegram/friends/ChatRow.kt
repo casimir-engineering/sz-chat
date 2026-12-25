@@ -67,7 +67,7 @@ internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: B
             Text(typing, style = Texts.chatMessage, color = Tones.chatAction.now, maxLines = 1, overflow = TextOverflow.Ellipsis)
         } else if (draft != null && row.isNull("waiting")) {
             Text("Draft: ", style = Texts.chatMessage, color = Tones.chatDraft.now)
-            Text(draft.body.ifBlank { draft.files.firstOrNull()?.let(::fileLabel) ?: if (draft.pending.isNotEmpty()) "Pending message" else "Reply" },
+            Text(remember(draft.body) { previewWords(draft.body.take(300)) }.ifBlank { draft.files.firstOrNull()?.let(::fileLabel) ?: if (draft.pending.isNotEmpty()) "Pending message" else "Reply" },
                 style = Texts.chatMessage, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Tones.chatMessage.now)
         } else Text(MaterialTheme.colorScheme.primary.let { blue -> remember(row, blue) {
             withFound(previewWords(row.string("subtitle")), row.string("found"), row.optInt("found_after"), blue)

@@ -519,8 +519,8 @@ internal class AgentHands(
         val reply = splitReply(raw)
         return JSONObject().put("message", refs.message(chat, item.string("item_id"))).apply {
             put("from", from(chat, item))
-            (reply?.body ?: raw).ifBlank { item.string("caption") }.takeIf { it.isNotBlank() }?.let { put("text", it.take(4000)) }
-            reply?.let { put("answers", short(it.quote, 200)) }
+            told(item, (reply?.body ?: raw).ifBlank { item.string("caption") }).takeIf { it.isNotBlank() }?.let { put("text", it.take(4000)) }
+            reply?.let { put("answers", short(untold(it.quote), 200)) }
             item.optJSONObject("file")?.string("name")?.takeIf { it.isNotBlank() }?.let { put("file", it) }
             mediaName(item).takeIf { it.isNotBlank() }?.let { put("kind", it) }
             voiceWords(item).takeIf { it.isNotBlank() }?.let { put("spoken", it.take(4000)) }
@@ -528,6 +528,11 @@ internal class AgentHands(
             commands(item).map { it.string("action") }.takeIf { it.isNotEmpty() }?.let { put("actions", JSONArray(it)) }
         }
     }
+
+    /** For the person, and for the result, which the Assistant reads too. */
+    private fun covered(item: JSONObject) = previewWords(copyText(item))
+
+    private fun told(item: JSONObject, words: String) = if (wordsShown(item.string("item_id"))) words else untold(words, whole = true)
 
     /** A chat of a linked app that has brought no message so far. */
     private fun bare(chat: String) = isAppRef(chat) && chats[chat]?.optLong("timestamp_ms") == 0L
@@ -563,7 +568,7 @@ internal class AgentHands(
         return JSONObject().put("chats", JSONArray(now.map { chat ->
             JSONObject().put("chat", refs.chat(chat)).put("name", title(chat)).put("messages_oldest_first", JSONArray(
                 items(chat).filter { it.string("kind") in setOf("message", "transfer") }.takeLast(count).map { item ->
-                    "${from(chat, item)}: " + short(copyText(item).ifBlank { voiceWords(item) }.ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }.ifBlank { mediaName(item) }, 240)
+                    "${from(chat, item)}: " + short(told(item, copyText(item)).ifBlank { voiceWords(item) }.ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }.ifBlank { mediaName(item) }, 240)
                 }))
         })).apply { 
             if (open.size > now.size) put("not_read", JSONArray(open.drop(25).map(refs::chat))).put("note", "Read those of not_read with another call.")
@@ -586,7 +591,7 @@ internal class AgentHands(
             val ref = hit.string("conversation_id")
             JSONObject().put("chat", refs.chat(ref)).put("name", title(ref)).put("message", refs.message(ref, hit.string("message_id")))
                 .put("from", senders[ref to hit.string("message_id")] ?: hit.string("sender_label")).put("time", hit.string("time_label"))
-                .put("text", hit.entries("excerpt").joinToString("") { it.string("text") })
+                .put("text", untold(hit.entries("excerpt").joinToString("") { it.string("text") }, piece = true))
         })).put("searched", JSONArray(looked.filterNot(::bare).take(30).map(refs::chat))).put("searched_count", looked.count { !bare(it) }).gaps(looked)
             .apply { if (chat == null && closed > 0) put("not_searched", "$closed chats you may not read. Use ask_access if the task needs them.") }
     }
@@ -1024,16 +1029,16 @@ internal class AgentHands(
         val text = copyText(item)
         if (text.isBlank()) throw ToolFailure("Only messages with text can be forwarded from here. Offer to open the chat.")
         sendable(text)
-        return Prepared("Forward to ${title(to)}?", text, "Forward", always = lasting(to), to = listOf(to)) {
+        return Prepared("Forward to ${title(to)}?", covered(item), "Forward", always = lasting(to), to = listOf(to)) {
             send(to, Draft(text))
-            done("Forwarded to ${quoted(to)}: ${short(text)}")
+            done("Forwarded to ${quoted(to)}: ${short(covered(item))}")
         }
     }
 
     private suspend fun react(given: Map<String, Any>): Prepared {
         val (chat, item) = item(given.text("message")!!)
         val emoji = given.text("emoji").orEmpty()
-        val said = short(copyText(item).ifBlank { "a file" })
+        val said = short(covered(item).ifBlank { "a file" })
         return Prepared(if (emoji.isEmpty()) "Take back your reaction?" else "React with $emoji?", "${title(chat)}: $said", if (emoji.isEmpty()) "Take back" else "React", always = lasting(chat), to = listOf(chat)) {
             FriendsHost.call("react", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")).put("emoji", emoji))
             done(if (emoji.isEmpty()) "Took back your reaction in ${quoted(chat)}" else "$emoji on “$said” in ${quoted(chat)}")
@@ -1045,7 +1050,8 @@ internal class AgentHands(
         val text = given.text("text")!!
         sendable(text)
         if (item.entries("actions").none { it.string("action") == "edit_message" && messageCommand(item, it) != null }) throw ToolFailure("This message can’t be changed any more.")
-        return Prepared("Change this message to ${title(chat)}?", "Now: ${short(copyText(item), 300)}\n\nNew: $text", "Change", always = lasting(chat), to = listOf(chat)) {
+        if (copyText(item).let { told(item, it) != it }) throw ToolFailure("This message has hidden words that you don’t see, so you can’t change it. Offer to open the chat.")
+        return Prepared("Change this message to ${title(chat)}?", "Now: ${short(covered(item), 300)}\n\nNew: $text", "Change", always = lasting(chat), to = listOf(chat)) {
             FriendsHost.call("edit_message", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")).put("text", text))
             done("Changed a message to ${quoted(chat)}: ${short(text)}")
         }
@@ -1055,7 +1061,7 @@ internal class AgentHands(
         val (chat, item) = item(given.text("message")!!)
         if (group(chat)) throw ToolFailure("In a group a message can only be taken back, where read_chat lists it.")
         if (!canDeleteHere(item)) throw ToolFailure("This message can’t be deleted now.")
-        return Prepared("Delete this message for you?", "${title(chat)}: ${short(copyText(item).ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, 300)}\n\nOthers in the chat keep it.", "Delete", always = lasting(chat)) {
+        return Prepared("Delete this message for you?", "${title(chat)}: ${short(covered(item).ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, 300)}\n\nOthers in the chat keep it.", "Delete", always = lasting(chat)) {
             FriendsHost.call("delete_message_here", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")))
             done("Deleted a message from ${quoted(chat)} for you")
         }
@@ -1069,7 +1075,7 @@ internal class AgentHands(
         val command = messageCommand(item, action)!!
         val everybody = command.name == "recall_message"
         val label = if (everybody) "Delete for everyone" else action.string("label")
-        val about = short(copyText(item).ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, 300)
+        val about = short(covered(item).ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, 300)
         return Prepared("$label?", "${title(chat)}: $about", if (everybody) "Delete" else label, always = !everybody && lasting(chat), to = listOf(chat)) {
             val live = items(chat).firstOrNull { it.string("item_id") == item.string("item_id") }
             if (live == null || commands(live).none { messageCommand(live, it) == command }) throw ToolFailure("This isn’t possible any more.")

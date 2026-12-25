@@ -95,7 +95,7 @@ android {
         minSdk = 29
         targetSdk = 36
         testInstrumentationRunner = "org.telegram.friends.RoutePreviewTest"
-        versionCode = 90
+        versionCode = 91
         buildConfigField("boolean", "UPDATE_TEST", "false")
         buildConfigField("boolean", "UPDATE_ENABLED", "false")
         buildConfigField("String", "UPDATE_BASE", "\"https://github.com/casimir-engineering/sz-chat/releases/latest/download/\"")
@@ -145,6 +145,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true; buildConfig = true }
+    // Only the decoder for updates that hold just what changed.
+    ndkVersion = "28.2.13676358"
+    externalNativeBuild { cmake { path("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     // Cargo already stripped it. Ship the very file that was built and checked.
     packaging { jniLibs { keepDebugSymbols += "**/libszfriends_android.so" } }
 }

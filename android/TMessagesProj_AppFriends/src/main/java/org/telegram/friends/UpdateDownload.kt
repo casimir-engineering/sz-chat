@@ -15,7 +15,7 @@ import kotlin.coroutines.cancellation.CancellationException
 private const val PIECE = 4L * 1024 * 1024
 private const val CONNECTIONS = 2
 private const val FAILURES = 2
-private const val MARGIN = 8L * 1024 * 1024
+internal const val MARGIN = 8L * 1024 * 1024
 
 internal class NoSpaceLeft : IOException("Storage")
 /** Every source is out, and one of them doesn't answer ranges as it should. */
@@ -40,8 +40,8 @@ internal class Meter {
     companion object { fun now() = System.nanoTime() / 1_000_000 }
 }
 
-/** Fetches [release] into [part]. [list] holds how much of every piece is there, so that a break costs nothing. */
-internal class PieceDownload(private val release: Release, private val part: File, private val list: File) {
+/** Fetches [parcel] into [part]. [list] holds how much of every piece is there, so that a break costs nothing. */
+internal class PieceDownload(private val parcel: Parcel, private val part: File, private val list: File) {
     private class Lane(val source: GitHubRelease) {
         var failures = 0
         var failed = Long.MIN_VALUE
@@ -59,20 +59,23 @@ internal class PieceDownload(private val release: Release, private val part: Fil
         fun speed() = (at - from) * 1000.0 / (Meter.now() - began).coerceAtLeast(1)
     }
 
-    private val got = LongArray(((release.size + PIECE - 1) / PIECE).toInt())
+    private val got = LongArray(((parcel.size + PIECE - 1) / PIECE).toInt())
     private val fetches = mutableListOf<Fetch>()
     private val file by lazy { RandomAccessFile(part, "rw") }
+    /** Something has arrived in this run. */
+    @Volatile var came = false
+        private set
     private var broken: IOException? = null
     private var over = false
 
-    private fun length(piece: Int) = minOf(PIECE, release.size - piece * PIECE)
+    private fun length(piece: Int) = minOf(PIECE, parcel.size - piece * PIECE)
     private fun complete() = got.indices.all { got[it] == length(it) }
 
     private fun load() {
         val saved = runCatching {
             val (name, sizes) = list.readLines()
             sizes.split(' ').map(String::toLong).takeIf { row ->
-                name == "${release.sha256} $PIECE" && part.length() == release.size && row.size == got.size &&
+                name == "${parcel.sha256} $PIECE" && part.length() == parcel.size && row.size == got.size &&
                     row.indices.all { row[it] in 0..length(it) }
             }
         }.getOrNull()
@@ -80,25 +83,28 @@ internal class PieceDownload(private val release: Release, private val part: Fil
         else if (part.exists() && !part.delete()) throw IOException("Cannot reset partial download")
     }
 
+    /** How much of it is here from before. */
+    fun here(): Long = runCatching { load(); got.sum() }.getOrDefault(0)
+
     private fun save() {
         val row = synchronized(this) { got.joinToString(" ") }
         // The bytes first: the list must never name some that aren't there.
         file.channel.force(false)
         val next = File(list.path + ".new")
-        next.writeText("${release.sha256} $PIECE\n$row")
+        next.writeText("${parcel.sha256} $PIECE\n$row")
         if (!next.renameTo(list)) throw IOException()
     }
 
     suspend fun run(sources: List<GitHubRelease>, active: () -> Boolean, report: (Pace) -> Unit) {
         load()
         val had = got.sum()
-        if (part.parentFile!!.usableSpace < release.size - had + MARGIN) throw NoSpaceLeft()
+        if (part.parentFile!!.usableSpace < parcel.size - had + MARGIN) throw NoSpaceLeft()
         val lanes = sources.map(::Lane)
         val meter = Meter()
         // Nobody waits for these: one can hang in a name lookup when all the pieces are long there.
         val work = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            if (file.length() != release.size) file.setLength(release.size)
+            if (file.length() != parcel.size) file.setLength(parcel.size)
             lanes.forEach { lane -> work.launch { work(lane, work) } }
             var saved = Meter.now()
             while (true) {
@@ -107,7 +113,7 @@ internal class PieceDownload(private val release: Release, private val part: Fil
                 val sum = synchronized(this) {
                     broken?.let { throw it }
                     if (complete()) return
-                    if (lanes.all { it.out }) throw if (got.sum() == had && lanes.any { it.wrong }) WrongAnswer() else IOException("Interrupted")
+                    if (lanes.all { it.out }) throw if (!came && lanes.any { it.wrong }) WrongAnswer() else IOException("Interrupted")
                     got.sum()
                 }
                 report(meter.at(sum))
@@ -183,7 +189,7 @@ internal class PieceDownload(private val release: Release, private val part: Fil
     private fun receive(fetch: Fetch) {
         val start = fetch.piece * PIECE
         val last = start + length(fetch.piece) - 1
-        val http = fetch.lane.source.piece(start + fetch.from, last, release) { http ->
+        val http = fetch.lane.source.piece(start + fetch.from, last, parcel) { http ->
             synchronized(this) {
                 if (over || fetch.ended) throw IOException("Ended")
                 fetch.http = http
@@ -205,6 +211,7 @@ internal class PieceDownload(private val release: Release, private val part: Fil
                         throw e
                     }
                     fetch.at += n
+                    came = true
                     got[fetch.piece] = maxOf(got[fetch.piece], fetch.at)
                     if (fetch.at < length(fetch.piece)) emptyList()
                     else fetches.filter { it !== fetch && it.piece == fetch.piece }.onEach { it.ended = true }.mapNotNull { it.http }

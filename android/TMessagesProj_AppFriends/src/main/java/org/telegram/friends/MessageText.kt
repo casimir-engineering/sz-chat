@@ -57,7 +57,11 @@ internal class WordsPart(val text: String, val marks: List<Marked>, val links: L
     fun hides(link: MessageLink) = hidden.any { link.start < it.end && it.start < link.end }
     /** With other signs for what is hidden. */
     val masked: String get() = if (hidden.isEmpty()) text else StringBuilder(text).apply {
-        for (part in hidden) for (at in part.start until part.end) if (!text[at].isWhitespace()) setCharAt(at, '▒')
+        for (part in hidden) for (at in part.start until part.end) if (!text[at].isWhitespace()) setCharAt(at, '•')
+    }.toString()
+    /** For a screen reader. */
+    val spoken: String get() = StringBuilder(text).apply {
+        for (part in hidden.sortedByDescending { it.start }) replace(part.start, part.end, "hidden text")
     }.toString()
 }
 
@@ -66,21 +70,51 @@ private val read = LruCache<String, List<WordsPart>>(400)
 /** The words of a message without the marks in it, and what those say. */
 internal fun messageParts(raw: String): List<WordsPart> = read.get(raw) ?: WordsReader(clean(raw)).parts().also { read.put(raw, it) }
 
+/** A style as it is written: its sign from [start], the words from [from] to [to], and the sign again up to [end]. */
+internal class Written(val mark: Mark, val start: Int, val from: Int, val to: Int, val end: Int)
+
+/** Where the styles of a text are written. Null if it has letters that are left out when it is read. */
+internal fun writtenMarks(raw: String): List<Written>? = if (raw.any(::turns)) null
+    else if (Mark.entries.none { it.sign in raw }) emptyList() else WordsReader(raw).run { parts(); written }
+
 /** As it can be copied. */
 internal fun plainWords(raw: String) = messageParts(raw).joinToString("\n") { it.text }
 
 /** For one line elsewhere, such as a quote or the chat list. What is hidden stays hidden, also where the end was cut off. */
 internal fun previewWords(raw: String): String {
     if (Mark.entries.none { it.sign in raw } && raw.none(::turns)) return raw
-    val cut = raw.endsWith("…")
-    return WordsReader(clean(raw), cut).parts().joinToString("\n") { it.masked }
+    return WordsReader(clean(raw), endless(raw)).parts().joinToString("\n") { it.masked }
 }
 
-private val hiddenForm = Regex("""(?s)\|\|(?=\S)(.+?)(?:\|\||…$|$)""")
+/** Whether the end of [raw] may be missing. Lines of groups come cut off at 140 letters, without a sign for it. */
+private fun endless(raw: String) = raw.endsWith("…") || raw.length >= 130
+
+/** Where words are hidden in [raw], with their signs. A [piece] from a search can begin and end anywhere, so code in it proves nothing. */
+private fun hiddenIn(raw: String, cut: Boolean, piece: Boolean = false): List<Written> = if ("||" !in raw) emptyList() else
+    WordsReader(if (piece) raw.replace('`', '\'') else raw, cut).run { parts(); written }.filter { it.mark == Mark.HIDDEN }
 
 /** The same text, just as long, with other signs for what is hidden in it. For a piece of a message, which may end anywhere. */
-internal fun veiled(raw: String) = if ("||" !in raw) raw else hiddenForm.replace(raw) { found ->
-    found.value.map { if (it.isWhitespace() || it == '|' || it == '…') it else '▒' }.joinToString("")
+internal fun veiled(raw: String) = hiddenIn(raw, cut = true, piece = true).let { found ->
+    if (loose(raw)) raw.map { if (it.isWhitespace()) it else '•' }.joinToString("") else if (found.isEmpty()) raw else StringBuilder(raw).apply {
+        for (one in found) for (at in one.from until one.to) if (!raw[at].isWhitespace() && raw[at] != '|' && raw[at] != '…') setCharAt(at, '•')
+    }.toString()
+}
+
+/** How many hidden parts [raw] has. In a [quote] the last one may be cut off. */
+internal fun hiddenParts(raw: String, quote: Boolean) = hiddenIn(clean(raw), quote && endless(raw)).size
+
+/** Whether [piece] can begin in the middle of what is hidden, so that its first sign closes that. Then nothing in it is sure. */
+private fun loose(piece: String) = '|' in piece && piece.any(::turns) ||
+    piece.startsWith("…") && ("|||" in piece || piece.indexOf("||").let { it > 0 && !piece[it - 1].isWhitespace() })
+
+/** What the Assistant is told of a message whose hidden words the person hasn't opened. Only a [whole] one surely has its end, and a [piece] can begin in the middle of them. */
+internal fun untold(raw: String, whole: Boolean = false, piece: Boolean = false): String {
+    val words = clean(raw)
+    if (piece && loose(raw)) return "[hidden words]"
+    val found = hiddenIn(words, piece || !whole && endless(raw), piece)
+    return if (found.isEmpty()) raw else StringBuilder(words).apply {
+        for (one in found.sortedByDescending { it.start }) replace(one.start, one.end, "[hidden words]")
+    }.toString()
 }
 
 // They change the order in which the letters around them are drawn, so that an address could look like another one.
@@ -102,6 +136,7 @@ private class WordsReader(private val raw: String, private val cut: Boolean = fa
         link.start until end
     }
     private var next = 0
+    val written = mutableListOf<Written>()
 
     fun parts(): List<WordsPart> {
         walk(0, raw.length, emptySet())
@@ -130,7 +165,8 @@ private class WordsReader(private val raw: String, private val cut: Boolean = fa
             if (mark == null) { words.append(raw[at++]); continue }
             val start = at + mark.sign.length
             var end = close(mark, start, to)
-            if (end < 0 && cut) end = to
+            // Code whose end is missing may be none, and what is hidden behind it must not show.
+            if (end < 0 && cut && mark != Mark.CODE && mark != Mark.BLOCK) end = to
             if (end < 0) { endless += mark; words.append(raw[at++]); continue }
             when (mark) {
                 Mark.BLOCK -> {
@@ -143,7 +179,9 @@ private class WordsReader(private val raw: String, private val cut: Boolean = fa
                 Mark.CODE -> { val begin = words.length; words.append(raw, start, end); marks += Marked(mark, begin, words.length) }
                 else -> { val begin = words.length; walk(start, end, open + mark); if (words.length > begin) marks += Marked(mark, begin, words.length) }
             }
+            val begin = at
             at = minOf(end + mark.sign.length, to)
+            written += Written(mark, begin, start, end, at)
         }
     }
 
@@ -253,6 +291,9 @@ internal fun doubtful(address: String): String? {
 /** The messages whose hidden words were shown, until the app is closed. */
 private val unhidden = mutableStateMapOf<String, Unit>()
 
+/** With more hidden parts than this the whole text is covered. To find the place of each took half a minute for 5,000. */
+private const val MANY = 100
+
 internal fun wordsShown(item: String) = item in unhidden
 
 /** What a tap on a part of a text does. */
@@ -321,19 +362,24 @@ private fun PlainPart(part: WordsPart, item: String, size: Int, outgoing: Boolea
     val showMenu by rememberUpdatedState(menu)
     val spots = remember(part, covered, open) {
         // First what covers a link.
-        (if (covered) part.hidden.map { Spot(it.start, it.end) { unhidden[item] = Unit } } else emptyList()) +
+        val shows = { unhidden[item] = Unit }
+        (if (!covered) emptyList() else if (part.hidden.size > MANY) listOf(Spot(0, part.text.length, shows)) else part.hidden.map { Spot(it.start, it.end, shows) }) +
             part.links.filter { !covered || !part.hides(it) }.map { link -> Spot(link.start, link.end) { open(link.address) } }
     }
     val taps = if (spots.isEmpty()) Modifier else Modifier.pointerInput(spots) {
         awaitEachGesture {
             val down = awaitFirstDown()
             val at = down.position
-            val spot = layout?.let { shown -> spots.firstOrNull { spot ->
-                (spot.start until minOf(spot.end, shown.layoutInput.text.length)).any { shown.getBoundingBox(it).inflate(3f).contains(at) }
-            } } ?: return@awaitEachGesture
+            val spot = layout?.let { shown ->
+                // Only the letters around the finger, an emoji being several: to measure all takes so long that a finger that scrolls seems to tap.
+                val near = shown.getOffsetForPosition(at).let { it - 16..it + 16 }.filter { it in shown.layoutInput.text.indices && shown.getBoundingBox(it).inflate(3f).contains(at) }
+                spots.firstOrNull { spot -> near.any { it >= spot.start && it < spot.end } }
+            } ?: return@awaitEachGesture
             down.consume()
             try {
-                withTimeout(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation() }?.let { it.consume(); spot.run() }
+                // Under load a quick scroll can come as no more than a finger that goes down here and up there.
+                withTimeout(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation() }
+                    ?.takeIf { (it.position - at).getDistance() < viewConfiguration.touchSlop }?.let { it.consume(); spot.run() }
             } catch (_: PointerEventTimeoutCancellationException) {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 showMenu()
@@ -343,11 +389,13 @@ private fun PlainPart(part: WordsPart, item: String, size: Int, outgoing: Boolea
     }
     val cover = if (!covered) Modifier else Modifier.clearAndSetSemantics {
         this[CoverKey] = Unit
-        text = AnnotatedString(part.masked)
+        text = AnnotatedString(part.spoken)
         onClick("Show hidden text") { unhidden[item] = Unit; true }
     }.drawWithCache {
         val shape = layout?.takeIf { it.layoutInput.text == words }?.let { shown ->
-            androidx.compose.ui.graphics.Path().apply { for (one in part.hidden) addPath(shown.getPathForRange(one.start, one.end)) }
+            androidx.compose.ui.graphics.Path().apply {
+                if (part.hidden.size > MANY) addRect(Rect(Offset.Zero, this@drawWithCache.size)) else for (one in part.hidden) addPath(shown.getPathForRange(one.start, one.end))
+            }
         }
         val bounds = shape?.getBounds() ?: Rect.Zero
         val dice = java.util.Random(part.text.length.toLong())
