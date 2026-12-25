@@ -18,8 +18,13 @@ internal class ToolField(val name: String, val optional: Boolean, spec: String) 
     val range = if (type == "int") detail.split('-').let { it[0].toInt()..it[1].toInt() } else null
 
     fun schema(): JSONObject = JSONObject().apply {
-        put("type", when (type) { "chats" -> "array"; "int" -> "integer"; "on" -> "boolean"; else -> "string" })
-        if (type == "chats") put("items", JSONObject().put("type", "string"))
+        put("type", when (type) { "chats", "lines", "plan" -> "array"; "int" -> "integer"; "on" -> "boolean"; else -> "string" })
+        if (type == "chats" || type == "lines") put("items", JSONObject().put("type", "string"))
+        if (type == "plan") put("items", JSONObject().put("type", "object").put("properties", JSONObject()
+            .put("name", JSONObject().put("type", "string").put("description", "Name of the folder"))
+            .put("in", JSONObject().put("type", "string").put("description", "Name of the folder it goes into, from this plan or already there. Leave out for the top level"))
+            .put("chats", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put("description", "Chats that go into it (references such as c3)")))
+            .put("required", JSONArray().put("name")).put("additionalProperties", false))
         if (choices.isNotEmpty()) put("enum", JSONArray(choices))
         range?.let { put("minimum", it.first).put("maximum", it.last) }
         val form = when (type) {
@@ -37,6 +42,8 @@ internal class ToolField(val name: String, val optional: Boolean, spec: String) 
         "int" -> (raw as? Number)?.toDouble()?.takeIf { it % 1.0 == 0.0 }?.toInt() ?: (raw as? String)?.trim()?.toIntOrNull()
         "on" -> raw as? Boolean ?: when ((raw as? String)?.trim()?.lowercase()) { "true", "on", "yes" -> true; "false", "off", "no" -> false; else -> null }
         "one" -> (raw as? String)?.trim()?.let { text -> choices.firstOrNull { it.equals(text, true) } }
+        "plan" -> planned(raw)
+        "lines" -> (raw as? JSONArray)?.let { list -> List(list.length()) { list.opt(it).toString().replace(Regex("\\s+"), " ").trim().take(200) }.filter { it.isNotEmpty() }.distinct() }
         "chats" -> (raw as? JSONArray)?.let { list -> List(list.length()) { list.opt(it) as? String ?: throw ToolFailure("$name must hold references.") }.distinct() }
             ?: (raw as? String)?.split(',', ' ')?.filter { it.isNotBlank() }
         else -> (raw as? String)?.takeIf { '\u0000' !in it && it.length <= if (type == "text") 32_000 else 2000 }
@@ -49,6 +56,21 @@ internal class ToolField(val name: String, val optional: Boolean, spec: String) 
             else -> "given as text."
         })
         value
+    }
+}
+
+/** The folders of a plan, with the references of the chats as they are. Null if it isn't one. */
+private fun planned(raw: Any): List<PlannedFolder>? {
+    val list = raw as? JSONArray ?: (raw as? String)?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return null
+    return List(list.length()) { index ->
+        val row = list.optJSONObject(index) ?: throw ToolFailure("Each folder of the plan is an object with name, in and chats.")
+        row.keys().asSequence().firstOrNull { it !in setOf("name", "in", "chats") }?.let { throw ToolFailure("A folder of the plan has no field $it. It has: name, in, chats.") }
+        fun word(field: String) = (row.opt(field) as? String)?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+        if (word("name").isEmpty()) throw ToolFailure("A folder of the plan has no name.")
+        val chats = row.opt("chats").takeIf { it != null && it != JSONObject.NULL }
+        if (chats != null && chats !is JSONArray) throw ToolFailure("chats must be a list of references.")
+        PlannedFolder(word("name"), word("in").ifEmpty { null },
+            (chats as JSONArray?)?.let { all -> List(all.length()) { all.opt(it) as? String ?: throw ToolFailure("chats must hold references.") } }.orEmpty())
     }
 }
 
@@ -70,7 +92,7 @@ internal class ToolSpec(row: JSONObject) {
             .put("required", JSONArray(fields.filterNot { it.optional }.map { it.name })).put("additionalProperties", false)))
 
     fun read(arguments: String): Map<String, Any> {
-        val given = try { JSONObject(arguments.ifBlank { "{}" }) } catch (_: Exception) { throw ToolFailure("The arguments aren’t valid JSON.") }
+        val given = try { JSONObject(arguments.ifBlank { "{}" }) } catch (_: Exception) { throw ToolFailure("The arguments aren’t valid JSON." + if (arguments.length > 4000) " They may have been cut off. Do it in smaller parts." else "") }
         given.keys().asSequence().firstOrNull { key -> fields.none { it.name == key } }
             ?.let { throw ToolFailure("$name has no field $it. It has: ${fields.joinToString { it.name }}.") }
         return buildMap {

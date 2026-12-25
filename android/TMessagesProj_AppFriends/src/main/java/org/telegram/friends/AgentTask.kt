@@ -30,13 +30,26 @@ internal sealed class Pause<T> {
     val answer = CompletableDeferred<T>()
 
     /** [title] and [detail] say exactly what will happen. [always]: what "Always allow this" would allow, if it can be offered. [again]: it was allowed, but this task read what others wrote. */
-    class Card(val title: String, val detail: String, val action: String, val always: String = "", val again: Boolean = false) : Pause<Card.Reply>() {
+    class Card(val title: String, val detail: String, val action: String, val always: String = "", val again: Boolean = false,
+               /** Folders and the chats that come into them. */
+               val rows: List<PlanRow> = emptyList()) : Pause<Card.Reply>() {
         enum class Reply { NO, ONCE, ALWAYS }
     }
 
     /** [chat]: the one it is about, or null for the names and messages of all. */
-    class Reading(val chat: String?, val title: String) : Pause<Reading.Reply>() {
+    class Reading(val chat: String?, val title: String,
+                  /** "All chats" would also mean those of linked apps. */
+                  val linked: Boolean = false) : Pause<Reading.Reply>() {
         enum class Reply { NO, CHAT, ALL }
+    }
+
+    /** An access from before linked apps were part of it. [folders]: it is for folders, not for all chats. */
+    class Linked(val folders: Boolean) : Pause<Boolean>()
+
+    /** A question the model has. Null: no answer. */
+    class Asking(val question: String, val choices: List<String>) : Pause<Asking.Reply?>() {
+        /** [choice]: the place of a tapped one. */
+        class Reply(val text: String, val choice: Int? = null)
     }
 }
 
@@ -48,7 +61,9 @@ internal class Prepared(val title: String, val detail: String = "", val button: 
                         /** The names and texts that must all stand in the person's own words for it to count as asked for. */
                         val named: List<String> = emptyList(), val always: Boolean = true,
                         /** Can be undone, but lets others in meanwhile. Asked for once the task read what others wrote. */
-                        val opens: Boolean = false, val run: suspend () -> Outcome)
+                        val opens: Boolean = false,
+                        /** Asked for each time, although it can be undone. */
+                        val must: Boolean = false, val rows: List<PlanRow> = emptyList(), val run: suspend () -> Outcome)
 
 /** The tools whose card the person doesn't want to see again, for each agent. */
 internal class Allowed(context: Context, private val account: String, private val agent: String) {
@@ -57,6 +72,13 @@ internal class Allowed(context: Context, private val account: String, private va
     var reads: Boolean
         get() = prefs.getBoolean("$key.reads", false)
         set(value) = prefs.edit { putBoolean("$key.reads", value) }
+    var linked: LinkedReach
+        get() = prefs.getString("$key.linked", null)?.let(LinkedReach::valueOf) ?: LinkedReach.UNASKED
+        set(value) = prefs.edit { putString("$key.linked", value.name) }
+    /** Chats of linked apps that were chosen one by one. */
+    var linkedChats: Set<String>
+        get() = prefs.getStringSet("$key.linked_chats", emptySet()).orEmpty().toSet()
+        set(value) = prefs.edit { putStringSet("$key.linked_chats", value) }
     private val key get() = noticeTag(account, agent)
     fun all(): Set<String> = prefs.getStringSet(key, emptySet()).orEmpty().toSet()
     operator fun contains(tool: String) = tool in all()
@@ -118,6 +140,10 @@ internal class AgentTask(
     /** The person said no to something, so there is nothing more to look for. */
     private var declined = false
     private var reminded = false
+    /** The person left the linked apps out in this task, so they aren’t asked about them again. */
+    private var apart = false
+    /** Lists of names, which a long task needs until its end. */
+    private val lists = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<JSONObject, Boolean>())
 
     /** Shows the page the model chose, once everything is done. */
     fun finish() { after?.invoke() }
@@ -167,7 +193,9 @@ internal class AgentTask(
             for ((index, call) in calls.withIndex()) {
                 val told = if (index >= CALLS) failure("Too many calls at once. Make this one in the next step.")
                     else call.optJSONObject("function").let { perform(it?.string("name").orEmpty(), it?.string("arguments").orEmpty()) }
-                messages += JSONObject().put("role", "tool").put("tool_call_id", call.string("id")).put("content", told.toString().take(RESULT))
+                messages += JSONObject().put("role", "tool").put("tool_call_id", call.string("id")).put("content", told.toString().take(RESULT)).also {
+                    if (call.optJSONObject("function")?.string("name") in setOf("find_chats", "list_folders", "ask_person")) lists += it
+                }
             }
         }
         throw ModelFailure("This took too many steps. What was done so far is shown above.")
@@ -178,7 +206,8 @@ internal class AgentTask(
     /** Old results go first when a task grows long. */
     private fun shorten(messages: List<JSONObject>) {
         var size = messages.sumOf { it.string("content").length }
-        for (message in messages.dropLast(6)) {
+        // What was read goes before the names of the chats.
+        for (message in messages.dropLast(6).sortedBy { it in lists }) {
             if (size <= ROOM) return
             if (message.string("role") != "tool" || message.string("content").length < 400) continue
             size -= message.string("content").length
@@ -198,8 +227,22 @@ internal class AgentTask(
                 }
                 "ask_access" -> {
                     val chat = (given["chat"] as String?)?.let(refs::chatOf)
+                    if (hands.unasked(name, given)) linked()
                     if (!hands.reads(chat)) read(chat)
-                    JSONObject().put("allowed", true)
+                    JSONObject().put("allowed", true).apply { if (chat == null && hands.apart) put("except", "Chats with a tab. The person doesn’t want you to read those.") }
+                }
+                "ask_person" -> {
+                    val question = refs.shown(given.getValue("question") as String, hands::title)
+                    @Suppress("UNCHECKED_CAST")
+                    val choices = (given["choices"] as List<String>?).orEmpty().take(6)
+                    val shown = choices.map { refs.shown(it, hands::title) }
+                    val answer = hold(Pause.Asking(question, shown))
+                    if (answer == null) JSONObject().put("answer", "The person skipped this question. Decide yourself where that is safe, and say what you decided.")
+                    else {
+                        line(name, Outcome(JSONObject(), "$question\n${answer.text}"))
+                        // A tapped answer as the model wrote it: the name in the button may be one that it may not know.
+                        JSONObject().put("answer", answer.choice?.let(choices::get) ?: answer.text)
+                    }
                 }
                 else -> act(tool, given)
             }
@@ -214,6 +257,7 @@ internal class AgentTask(
     }
 
     private suspend fun act(tool: ToolSpec, given: Map<String, Any>): JSONObject {
+        if (hands.unasked(tool.name, given)) linked()
         // Reading asks for access where it is missing, and then simply goes on.
         for (chat in hands.needs(tool.name, given)) if (!hands.reads(chat)) read(chat)
         web(tool.name, given)
@@ -222,14 +266,14 @@ internal class AgentTask(
             val asked = foreign && askedFor(words, tool, action.named)
             if (!action.always || tool.name !in allowed || foreign && !asked) {
                 when (hold(Pause.Card(action.title, action.detail, action.button,
-                    if (action.always && tool.name !in allowed) tool.always else "", action.always && tool.name in allowed))) {
+                    if (action.always && tool.name !in allowed) tool.always else "", action.always && tool.name in allowed, action.rows))) {
                     Pause.Card.Reply.NO -> { declined = true; return failure("The person doesn’t want this. Don’t try it another way.") }
                     Pause.Card.Reply.ALWAYS -> allowed.add(tool.name)
                     Pause.Card.Reply.ONCE -> Unit
                 }
             }
         }
-        if (action.opens && foreign && hold(Pause.Card(action.title, action.detail, action.button, again = true)) == Pause.Card.Reply.NO) {
+        if ((action.must || action.opens && foreign) && hold(Pause.Card(action.title, action.detail, action.button, again = !action.must)) == Pause.Card.Reply.NO) {
             declined = true
             return failure("The person doesn’t want this. Don’t try it another way.")
         }
@@ -240,7 +284,7 @@ internal class AgentTask(
         outcome.open?.let { after = it }
         if (hands.revealed) refs.private = true
         when (tool.name) {
-            "read_chat", "search_messages" -> foreign = true
+            "read_chat", "read_last", "search_messages" -> foreign = true
             "web_page", "web_search" -> { foreign = true; hands.found.forEach { known += it } }
         }
         return outcome.told
@@ -265,12 +309,20 @@ internal class AgentTask(
     }
 
     private suspend fun read(chat: String?) {
-        when (hold(Pause.Reading(chat, chat?.let(hands::title).orEmpty()))) {
+        if (apart && chat != null && isAppRef(chat)) throw ToolFailure("The person doesn’t want you to read chats with a tab. Go on without them.")
+        when (hold(Pause.Reading(chat, chat?.let(hands::title).orEmpty(), !apart && hasLinkedChats()))) {
             Pause.Reading.Reply.NO -> { declined = true; throw ToolFailure("The person doesn’t want you to read this. Go on without it, or say what is missing.") }
             Pause.Reading.Reply.CHAT -> hands.allow(chat)
-            Pause.Reading.Reply.ALL -> hands.allow(null)
+            Pause.Reading.Reply.ALL -> hands.allow(null, !apart)
         }
         if (!hands.reads(chat)) throw ToolFailure("The access couldn’t be saved.")
+    }
+
+    /** Once: whether an access from before also means the chats of linked apps. */
+    private suspend fun linked() {
+        val more = hold(Pause.Linked(!hands.all))
+        hands.include(more)
+        if (!more) { declined = true; apart = true }
     }
 
     private suspend fun <T> hold(question: Pause<T>): T {
@@ -279,7 +331,7 @@ internal class AgentTask(
     }
 
     companion object {
-        const val STEPS = 30
+        const val STEPS = 60
         private const val CALLS = 16
         private const val RESULT = 40_000
         private const val ROOM = 200_000

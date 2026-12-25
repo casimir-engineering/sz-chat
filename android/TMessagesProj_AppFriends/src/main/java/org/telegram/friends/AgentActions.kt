@@ -24,7 +24,7 @@ internal class AgentPage(val name: String, val chat: String? = null, val folder:
 /** What the app has open for the account in use. The screens keep it up to date. */
 internal class AgentApp(
     val context: Context, val style: Appearance, val folders: FolderStore, val library: ChatLibrary,
-    /** All chats but those of linked apps and feedback channels, also groups the person is invited to. */
+    /** The chats in the list, also those of linked apps and groups the person is invited to. Not feedback channels. */
     val chats: Map<String, JSONObject>, val open: (AgentPage) -> Unit, val feedback: (String) -> Unit,
 )
 
@@ -79,6 +79,14 @@ internal class AgentHands(
     private val app get() = session.app ?: throw ToolFailure("The app isn’t ready.")
     private val agent get() = session.active ?: throw ToolFailure("The app isn’t ready.")
     private val base get() = app.folders.state ?: Folders(0, emptyList(), false)
+    private var merged: Triple<Map<String, JSONObject>, Map<String, JSONObject>, Map<String, JSONObject>>? = null
+    /** Every chat, also the older ones of linked apps that the list leaves out. */
+    private val chats: Map<String, JSONObject> get() {
+        val listed = app.chats
+        val older = session.older
+        merged?.let { if (it.first === listed && it.second === older) return it.third }
+        return session.chats(listed).also { merged = Triple(listed, older, it) }
+    }
     private var made = 0
     /** Names or messages were given to the model. */
     var revealed = false
@@ -89,12 +97,12 @@ internal class AgentHands(
 
     fun situation(): String {
         val now = LocalDateTime.now()
-        val attached = once.scope(base, app.chats.keys)
+        val attached = once.scope(base, chats.keys)
         return "It is ${now.format(DateTimeFormatter.ofPattern("EEEE, yyyy-MM-dd HH:mm", Locale.ENGLISH))}, time zone ${ZoneId.systemDefault()}." +
             " The phone’s language is ${Locale.getDefault().getDisplayLanguage(Locale.ENGLISH)}." +
             (if (attached.isEmpty()) "" else " The person attached these chats to this request, and you may read them: " +
                 attached.take(200).joinToString { refs.chat(it) } + ".") +
-            (if (reads(null)) " You may read all chats." else "")
+            (if (apart) " You may read all chats except those with a tab." else if (own) " You may read all chats." else "")
     }
 
     fun usable(tool: ToolSpec): Boolean {
@@ -115,42 +123,75 @@ internal class AgentHands(
 
     // What may be read
 
-    private fun covers(access: Access, chat: String) = access.titles && access.excerpts && chat in access.scope(base, app.chats.keys)
-    fun reads(chat: String?): Boolean {
-        val grant = agent.grant
-        if (chat == null) return rights.reads && grant.all && grant.titles && grant.excerpts
-        return rights.reads && covers(grant, chat) || covers(once, chat)
-    }
-    private fun named(chat: String) = reads(chat) || agent.grant.titles && chat in agent.grant.scope(base, app.chats.keys)
+    private fun covers(access: Access, chat: String) = access.titles && access.excerpts && chat in chats &&
+        (access.all || chat in access.chats || base.items.any { it.id in access.folders && chat in it.chats })
+    /** Whether the lasting access was given with this chat in mind. */
+    private fun meant(chat: String) = !isAppRef(chat) || rights.linked == LinkedReach.YES || chat in rights.linkedChats
+    val all get() = agent.grant.all
+    /** All chats but those of linked apps. */
+    private val own get() = agent.grant.let { rights.reads && it.all && it.titles && it.excerpts }
+    fun reads(chat: String?): Boolean =
+        if (chat == null) own && (rights.linked != LinkedReach.UNASKED || chats.keys.none(::isAppRef))
+        else covers(once, chat) || rights.reads && meant(chat) && covers(rights.whole(agent.grant), chat)
+    private fun named(chat: String) = reads(chat) || agent.grant.titles && meant(chat) && chat in chats && chat in agent.grant.scope(base, chats.keys)
 
-    suspend fun allow(chat: String?) {
-        val before = agent
+    /** This call needs chats of linked apps that an access from before would cover now, and the person wasn't asked about them yet. */
+    fun unasked(tool: String, given: Map<String, Any>): Boolean {
+        if (!rights.reads || rights.linked != LinkedReach.UNASKED) return false
+        fun open(chat: String) = isAppRef(chat) && !reads(chat) && covers(agent.grant, chat)
+        return when (tool) {
+            // Words of the person are looked for everywhere anyway.
+            "find_chats" -> !said(given.text("words")) && matching(given).any { open(chatRef(it)) }
+            "read_last" -> given.chats("chats")!!.any(::open)
+            "read_chat" -> open(given.chat())
+            "search_messages", "ask_access" -> given.text("chat")?.let { open(refs.chatOf(it)) } ?: chats.keys.any(::open)
+            else -> false
+        }
+    }
+    /** All chats may be read but those of linked apps. */
+    val apart get() = own && rights.linked != LinkedReach.YES && chats.keys.any(::isAppRef)
+    fun include(linked: Boolean) { rights.linked = if (linked) LinkedReach.YES else LinkedReach.NO }
+
+    /** [linked]: all chats also means those of linked apps. */
+    suspend fun allow(chat: String?, linked: Boolean = true) {
         // An earlier choice covered names only, or the start of the newest message. It doesn't grow by itself.
-        val now = if (rights.reads) before.grant else Access()
+        val now = if (rights.reads) rights.whole(agent.grant) else Access()
         val next = if (chat == null) Access(all = true, titles = true, excerpts = true)
             else now.copy(chats = now.chats + chat, titles = true, excerpts = true)
-        if (session.save(before, before.name, before.model, next)) rights.reads = true
+        if (session.allow(agent, rights, next, wider = chat == null && linked) && chat == null && !linked) rights.linked = LinkedReach.NO
     }
+
+    /** Chats that the agent could read for good once they are in [folder], and can't now. */
+    private fun opened(folder: ChatFolder, add: List<String>) =
+        if (rights.reads && !all && folder.id in agent.grant.folders && agent.grant.excerpts) add.filterNot(::reads).filter { !isAppRef(it) || rights.linked == LinkedReach.YES } else emptyList()
 
     /** The chats that a call can only be done with access to. Null: all. */
     fun needs(tool: String, given: Map<String, Any>): List<String?> = when (tool) {
         "read_chat" -> listOf(refs.chatOf(given["chat"] as String))
+        "read_last" -> given.chats("chats")!!.let { asked ->
+            // Those the person left out are left out here too. Only a single one is asked for.
+            asked.filterNot(::reads).filter { asked.size == 1 || !isAppRef(it) || rights.linked != LinkedReach.NO }.let { if (it.size > 1) listOf(null) else it }
+        }
         "search_messages" -> when {
             given["chat"] != null -> listOf(refs.chatOf(given["chat"] as String))
-            app.chats.keys.none(::reads) -> listOf(null)
+            chats.keys.none(::reads) -> listOf(null)
             else -> emptyList()
         }
-        "friend_requests" -> listOf(null)
+        "friend_requests" -> if (own) emptyList() else listOf(null)
         else -> emptyList()
     }
 
     // Looking things up
 
-    fun title(chat: String): String = app.chats[chat]?.string("title").orEmpty()
+    fun title(chat: String): String = chats[chat]?.string("title").orEmpty()
         .ifBlank { session.requests[chat].orEmpty() }.ifBlank { "Unnamed chat" }
     private fun quoted(chat: String) = "“${title(chat)}”"
-    private fun row(chat: String) = app.chats[chat] ?: throw ToolFailure("This chat isn’t there any more.")
+    private fun row(chat: String) = chats[chat] ?: throw ToolFailure("This chat isn’t there any more.")
     private fun group(chat: String) = chat.startsWith("group:")
+    /** Also groups of linked apps, which are chats like any other everywhere else. */
+    private fun together(chat: String) = group(chat) || isAppRef(chat) && chats[chat]?.optBoolean("group") == true
+    /** Into a linked app nothing goes without the person's own tap on it. */
+    private fun lasting(chat: String) = !isAppRef(chat)
     private fun several(chats: Collection<String>) = if (chats.size == 1) quoted(chats.single()) else "${chats.size} chats"
 
     private fun Map<String, Any>.text(name: String) = get(name) as String?
@@ -292,6 +333,7 @@ internal class AgentHands(
     suspend fun prepare(tool: String, given: Map<String, Any>): Prepared = when (tool) {
         "find_chats" -> look { chats(given) }
         "read_chat" -> look { messages(given.chat(), given["count"] as Int? ?: 20) }
+        "read_last" -> look { last(given.chats("chats")!!, given["count"] as Int? ?: 3) }
         "search_messages" -> look { search(given) }
         "list_folders" -> look { folderList() }
         "web_search" -> look { webSearch(given.text("words")!!) }
@@ -309,13 +351,27 @@ internal class AgentHands(
         }
         "change_setting" -> plan { setting(given.text("name")!!, given.text("value")!!) }
         "folder_picture" -> plan { folderPicture(given) }
-        "folder_create" -> plan { folderCreate(given.text("name")!!, given.chats("chats").orEmpty()) }
+        "folder_plan" -> folderPlan(given)
+        "folder_create" -> plan { folderCreate(given.text("name")!!, given.chats("chats").orEmpty(), given.text("in")?.let(::folder)) }
         "folder_rename" -> plan { folderRename(folder(given.text("folder")!!), given.text("name")!!) }
-        "folder_chats" -> plan { folderChats(folder(given.text("folder")!!), given.chats("add").orEmpty(), given.chats("remove").orEmpty()) }
-        "folder_move" -> plan { folderMove(folder(given.text("folder")!!), given["place"] as Int - 1) }
+        "folder_chats" -> {
+            val folder = folder(given.text("folder")!!)
+            val add = given.chats("add").orEmpty()
+            val more = opened(folder, add.filterNot { it in folder.chats })
+            Prepared("Put ${several(more)} into “${folder.name}”?", "I may read the chats in this folder, so I could read ${if (more.size == 1) "it" else "them"} too.", "Put in", must = more.isNotEmpty()) {
+                folderChats(folder, add, given.chats("remove").orEmpty())
+            }
+        }
+        "folder_move" -> plan { folderMove(given) }
         "folder_delete" -> plan { folderDelete(folder(given.text("folder")!!)) }
-        "chat_change" -> Prepared("Save files from ${several(given.chats("chats")!!)} without asking you?", button = "Allow",
-            opens = given["accept_files"] == true) { chatChange(given) }
+        "chat_change" -> {
+            // The other side of a linked app may learn that a message was read.
+            val seen = if (given["unread"] != false) emptyList() else given.chats("chats")!!.filter { isAppRef(it) && row(it).optInt("unread_count") > 0 }
+            if (seen.isNotEmpty() && given["accept_files"] == true) throw ToolFailure("Mark as read and accept_files are two questions for the person. Do them in two calls.")
+            if (seen.isNotEmpty()) Prepared("Mark ${several(seen)} as read?", "People there may see that you’ve read their messages.", "Mark as read", must = true) { chatChange(given) }
+            else Prepared("Save files from ${several(given.chats("chats")!!)} without asking you?", button = "Allow",
+                opens = given["accept_files"] == true) { chatChange(given) }
+        }
         "write_draft" -> plan { draft(given.chat(), given.text("text")!!) }
         "visible_nearby" -> Prepared("Let people nearby find you for 5 minutes?", button = "Allow", opens = given["on"] == true) { visible(given["on"] as Boolean) }
         "device_name" -> plan { deviceName(given.text("name")!!) }
@@ -337,14 +393,14 @@ internal class AgentHands(
         else -> throw ToolFailure("There is no tool $tool here.")
     }
 
-    private fun chats(given: Map<String, Any>): JSONObject {
+    // What the person wrote may be looked for everywhere: it is no secret from the model.
+    private fun said(query: String?) = query != null && plain(query).trim().let { it.length > 1 && it in plain(words) }
+
+    /** The chats that a call of find_chats is about, whatever their names. */
+    private fun matching(given: Map<String, Any>): List<JSONObject> {
         val index = app.library.state
         val folder = given.text("folder")?.let(::folder)
-        val query = given.text("words")
-        // What the person wrote may be looked for everywhere: it is no secret from the model.
-        val said = query != null && plain(query).trim().let { it.length > 1 && it in plain(words) }
-        var hidden = 0
-        val rows = newestFirst(app.chats.values.toList(), index.pins).filter { row ->
+        return newestFirst(chats.values.toList(), index.pins).filter { row ->
             val ref = chatRef(row)
             val id = row.string("conversation_id")
             when (given.text("only")) {
@@ -352,23 +408,33 @@ internal class AgentHands(
                 "pinned" -> id in index.pins
                 "archived" -> id in index.archived
                 "muted" -> row.optBoolean("muted")
-                "groups" -> group(ref)
-                "friends" -> !group(ref)
+                "groups" -> together(ref)
+                "friends" -> !group(ref) && !isAppRef(ref)
+                "no folder" -> base.items.none { ref in it.chats }
                 else -> true
-            } && (folder == null || ref in folder.chats) && (query == null || when {
-                named(ref) || said -> found(query, row.string("title"))
-                else -> { hidden++; false }
-            })
+            } && (folder == null || ref in folder.chats)
         }
+    }
+
+    private fun chats(given: Map<String, Any>): JSONObject {
+        val index = app.library.state
+        val query = given.text("words")
+        val said = said(query)
+        var hidden = 0
+        val rows = matching(given).filter { row -> query == null || when {
+            said || named(chatRef(row)) -> found(query, row.string("title"))
+            else -> { hidden++; false }
+        } }
         val from = given["from"] as Int? ?: 0
-        val shown = rows.drop(from).take(40)
+        val shown = rows.drop(from).take(100)
         var unnamed = 0
         val list = shown.map { row ->
             val ref = chatRef(row)
             val id = row.string("conversation_id")
             JSONObject().put("chat", refs.chat(ref)).apply {
                 if (named(ref)) { put("name", row.string("title")); revealed = true } else unnamed++
-                put("type", if (!group(ref)) "friend" else if (row.string("group_state") == "invited") "group invitation" else "group")
+                tabOf(row).takeIf { it.isNotBlank() }?.let { put("tab", it) }
+                put("type", if (!together(ref)) (if (isAppRef(ref)) "chat" else "friend") else if (row.string("group_state") == "invited") "group invitation" else "group")
                 if (row.optInt("unread_count") > 0) put("unread", row.optInt("unread_count")) else if (row.optBoolean("unread") || id in index.reminders) put("unread", true)
                 if (id in index.pins) put("pinned", true)
                 if (id in index.archived) put("archived", true)
@@ -415,14 +481,31 @@ internal class AgentHands(
         return JSONObject().put("name", title(chat)).put("messages_oldest_first", JSONArray(rows.takeLast(count)))
     }
 
+    /** A few messages of many chats at once, short. */
+    private suspend fun last(asked: List<String>, count: Int): JSONObject {
+        revealed = true
+        val open = asked.filter(::reads)
+        val now = open.take(25)
+        return JSONObject().put("chats", JSONArray(now.map { chat ->
+            JSONObject().put("chat", refs.chat(chat)).put("name", title(chat)).put("messages_oldest_first", JSONArray(
+                items(chat).filter { it.string("kind") in setOf("message", "transfer") }.takeLast(count).map { item ->
+                    val from = if (item.string("direction") == "out") "the person" else item.string("sender").ifBlank { title(chat) }
+                    "$from: " + short(copyText(item).ifBlank { voiceWords(item) }.ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }.ifBlank { mediaName(item) }, 240)
+                }))
+        })).apply { 
+            if (open.size > now.size) put("not_read", JSONArray(open.drop(25).map(refs::chat))).put("note", "Read those of not_read with another call.")
+            if (asked.size > open.size) put("not_allowed", JSONArray((asked - open.toSet()).map(refs::chat)))
+        }
+    }
+
     private suspend fun search(given: Map<String, Any>): JSONObject {
         val query = given.text("words")!!.take(200)
         val chat = given.text("chat")?.let(refs::chatOf)
         val scope = HistoryScope(chat?.takeUnless(::group), chat?.takeIf(::group)?.removePrefix("group:"))
         val answer = FriendsHost.call("search_messages", scope.request(query, 0, "groups.search" in FriendsHost.helperCapabilities()))
-        val hits = answer.entries("results").filter(scope::accepts).filter { it.string("conversation_id").let { ref -> ref in app.chats && reads(ref) } }
+        val hits = answer.entries("results").filter(scope::accepts).filter { it.string("conversation_id").let { ref -> ref in chats && reads(ref) } }
         revealed = true
-        val closed = app.chats.keys.count { !reads(it) }
+        val closed = chats.keys.count { !reads(it) }
         return JSONObject().put("found", JSONArray(hits.map { hit ->
             val ref = hit.string("conversation_id")
             JSONObject().put("chat", refs.chat(ref)).put("name", title(ref)).put("message", refs.message(ref, hit.string("message_id")))
@@ -432,8 +515,9 @@ internal class AgentHands(
     }
 
     private fun folderList() = JSONObject().put("folders", JSONArray(base.items.mapIndexed { place, folder ->
-        val here = folder.chats.filter { it in app.chats }
-        JSONObject().put("name", folder.name).put("place", place + 1).put("has_picture", folder.picture.isNotEmpty())
+        val here = folder.chats.filter { it in chats }
+        JSONObject().put("name", folder.name).put("place", (if (nestedFolders()) base.inside(folder.parent).indexOfFirst { it.id == folder.id } else place) + 1)
+            .apply { base.named(folder.parent)?.let { put("in", it.name) } }.put("has_picture", folder.picture.isNotEmpty())
             .put("chats", JSONArray(here.take(60).map(refs::chat))).put("chat_count", folder.chats.size)
     }))
 
@@ -493,17 +577,20 @@ internal class AgentHands(
 
     private fun validName(name: String) { if (!validGroupTitle(name)) throw ToolFailure("A name has 1 to 80 letters.") }
 
-    private suspend fun create(name: String, chats: Collection<String>): String {
+    private suspend fun create(name: String, chats: Collection<String>, parent: String? = null): String {
         val before = base.items.map { it.id }.toSet()
-        folders { listOf(folderAction("create", name = name, chats = chats)) }
+        folders { listOf(folderAction("create", name = name, chats = chats, parent = parent)) }
         return base.items.first { it.id !in before }.id
     }
 
-    private suspend fun folderCreate(name: String, chats: List<String>): Outcome {
+    private fun nested() { if (!nestedFolders()) throw ToolFailure("Folders can’t be inside folders here yet.") }
+
+    private suspend fun folderCreate(name: String, chats: List<String>, into: ChatFolder?): Outcome {
         validName(name)
-        if (base.items.any { it.name.equals(name, true) }) throw ToolFailure("There is a folder $name already.")
-        val id = create(name, chats)
-        return done("Created the folder “$name”" + if (chats.isEmpty()) "" else " with ${several(chats)}") { folders { listOf(folderAction("delete", id)) } }
+        if (into != null) nested()
+        if (base.items.any { it.name.equals(name, true) }) throw ToolFailure("There is a folder $name already. Every name can be there only once, also in different folders.")
+        val id = create(name, chats, into?.id)
+        return done("Created the folder “$name”" + (if (into == null) "" else " in “${into.name}”") + if (chats.isEmpty()) "" else " with ${several(chats)}") { folders { listOf(folderAction("delete", id)) } }
     }
 
     private suspend fun folderRename(folder: ChatFolder, name: String): Outcome {
@@ -525,6 +612,60 @@ internal class AgentHands(
         return done(line) { folders { edit(less, more) } }
     }
 
+    /** Many folders and chats at once: one card with all of it, one Undo. */
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun folderPlan(given: Map<String, Any>): Prepared {
+        val before = app.folders.state ?: throw ToolFailure("Folders aren’t available right now.")
+        val asked = (given.getValue("folders") as List<PlannedFolder>).map { one -> PlannedFolder(one.name, one.parent, one.chats.map(refs::chatOf).onEach(::row)) }
+        val plan = FolderPlan(before, asked, given["move"] == true, ::folder)
+        if (plan.empty) throw ToolFailure("Nothing would change: all of this is so already.")
+        val chats = plan.chats
+        val sorted = if (chats.isEmpty()) "" else if (chats.size == 1) "1 chat" else "${chats.size} chats"
+        val made = when (plan.made) { 0 -> ""; 1 -> "1 new folder"; else -> "${plan.made} new folders" }
+        val left = plan.leave.values.flatten().toSet()
+        val widened = plan.steps.filter { it.folder != null }.flatMap { opened(it.folder!!, it.add) }.distinct()
+        val detail = listOfNotNull(
+            left.takeIf { it.isNotEmpty() }?.let { gone -> (if (gone.size == 1) "1 chat leaves" else "${gone.size} chats leave") + " the folders they are in now: " +
+                plan.leave.keys.mapNotNull { before.named(it)?.name }.joinToString() + "." },
+            widened.takeIf { it.isNotEmpty() }?.let { "I may read some of these folders, so I could then also read: ${it.joinToString(transform = ::title)}." },
+        ).joinToString("\n")
+        val title = when {
+            sorted.isEmpty() -> "Arrange your folders like this?"
+            made.isEmpty() -> "Sort $sorted like this?"
+            else -> "Sort $sorted, with $made?"
+        }
+        return Prepared(title, detail, "Do it", always = false, rows = plan.rows(::title)) {
+            fun way(now: Folders) = plan.back(now) { it in this.chats }
+            suspend fun back() { if (way(base).isNotEmpty()) folders { now -> way(now).ifEmpty { throw ToolFailure("The folders changed.") } } }
+            if (app.folders.state?.revision != before.revision) throw ToolFailure("The folders changed meanwhile. Look at them again and make a new plan.")
+            try { plan.run { actions -> folders(actions); base } }
+            catch (failure: Exception) {
+                val whole = runCatching { app.folders.load(); back() }.isSuccess
+                throw ToolFailure((failure as? ToolFailure)?.message.orEmpty() + if (whole) " Nothing was changed." else " A part of the plan was done and stays. Tell the person, and look at the folders again.")
+            }
+            done(if (sorted.isEmpty()) "Arranged your folders" + (if (made.isEmpty()) "" else ", with $made") else "Sorted $sorted" + (if (made.isEmpty()) "" else " and made $made")) { back() }
+        }
+    }
+
+    private suspend fun folderMove(given: Map<String, Any>): Outcome {
+        val folder = folder(given.text("folder")!!)
+        val place = (given["place"] as Int?)?.minus(1)
+        val into = given.text("in")?.let(::folder)
+        if (into == null && given["top"] != true && place == null) throw ToolFailure("Give in, top or place.")
+        if (!nestedFolders()) { if (into != null) nested(); return folderMove(folder, place ?: throw ToolFailure("Give place.")) }
+        val parent = into?.id ?: if (given["top"] == true) null else folder.parent
+        if (parent != null && parent in base.within(folder.id)) throw ToolFailure("A folder can’t go into itself or a folder inside it.")
+        val old = base.inside(folder.parent).indexOfFirst { it.id == folder.id }
+        if (parent == folder.parent && (place == null || place == old)) return done(told = JSONObject().put("done", true).put("note", "It is there already."))
+        folders { listOf(placeFolder(folder.id, parent, place)) }
+        val line = when {
+            parent == folder.parent -> "Moved “${folder.name}” to place ${base.inside(parent).indexOfFirst { it.id == folder.id } + 1}"
+            into != null -> "Moved “${folder.name}” into “${into.name}”"
+            else -> "Moved “${folder.name}” out of “${base.named(folder.parent)?.name.orEmpty()}”"
+        }
+        return done(line) { folders { listOf(placeFolder(folder.id, folder.parent, old)) } }
+    }
+
     private suspend fun folderMove(folder: ChatFolder, place: Int): Outcome {
         val before = base.items.indexOfFirst { it.id == folder.id }
         val to = place.coerceIn(0, base.items.lastIndex)
@@ -537,6 +678,7 @@ internal class AgentHands(
         val place = base.items.indexOfFirst { it.id == folder.id }
         val picture = kept(folder)
         folders { listOf(folderAction("delete", folder.id)) }
+        if (nestedFolders()) return done("Deleted the folder “${folder.name}”. What was in it is still here.") { folders { listOf(folderAction("restore", folder.id)) } }
         return done("Deleted the folder “${folder.name}”. Its chats are still here.") {
             val id = create(folder.name, folder.chats)
             if (place in 0..<base.items.lastIndex) folders { listOf(folderAction("move", id, index = place)) }
@@ -548,7 +690,7 @@ internal class AgentHands(
 
     private suspend fun chatChange(given: Map<String, Any>): Outcome {
         val chats = given.chats("chats")!!
-        if (chats.isEmpty() || chats.size > 200) throw ToolFailure("Give 1 to 200 chats.")
+        if (chats.isEmpty() || chats.size > 500) throw ToolFailure("Give 1 to 500 chats.")
         val lines = mutableListOf<String>()
         val back = mutableListOf<suspend () -> Unit>()
         val skipped = mutableListOf<String>()
@@ -627,8 +769,9 @@ internal class AgentHands(
             val changed = mutableListOf<Triple<String, Boolean, Long?>>()
             for (chat in chats) {
                 val row = row(chat)
-                val was = row.optBoolean("muted")
-                if (!row.has("muted")) skipped += "${refs.chat(chat)} is a group, and groups can’t be muted here yet"
+                // The older chats of linked apps come without it.
+                val was = if (!row.has("muted") && isAppRef(chat)) looked(chat).optBoolean("muted") else row.optBoolean("muted")
+                if (!row.has("muted") && !isAppRef(chat)) skipped += "${refs.chat(chat)} is a group, and groups can’t be muted here yet"
                 else if (was != on || on && MuteTimes.until(chat) != until) {
                     changed += Triple(chat, was, MuteTimes.until(chat))
                     if (on) MuteTimes.mute(chat, until) else MuteTimes.unmute(chat)
@@ -644,7 +787,7 @@ internal class AgentHands(
             if (group(chat) || !Translation.offered) null
             else snapshotOf("conversation_preview", JSONObject().put("conversation_id", chat))?.optJSONObject("translate")?.optBoolean("on") }) { chat, on -> Translation.chat(chat, on) }
         switch("accept_files", "Files from % wait for your OK", "Saving files from % without asking", { chat ->
-            if (group(chat)) null else details(chat).optJSONObject("auto_accept")?.takeIf { it.optBoolean("available") }?.optBoolean("enabled") }) { chat, on ->
+            if (group(chat) || isAppRef(chat)) null else details(chat).optJSONObject("auto_accept")?.takeIf { it.optBoolean("available") }?.optBoolean("enabled") }) { chat, on ->
             FriendsHost.call("set_auto_accept", JSONObject().put("conversation_id", chat).put("enabled", on)) }
         val told = JSONObject().put("done", lines.isNotEmpty()).apply {
             if (lines.isEmpty() && skipped.isEmpty()) put("note", "Nothing had to change.")
@@ -656,11 +799,24 @@ internal class AgentHands(
     private suspend fun details(chat: String) = snapshotOf("details", JSONObject().put("conversation_id", chat))
         ?: throw ToolFailure("The details of this chat aren’t available.")
 
+    private suspend fun looked(chat: String) = snapshotOf("conversation_preview", JSONObject().put("conversation_id", chat))
+        ?: throw ToolFailure("This chat isn’t available now.")
+
+    private suspend fun linkedFacts(chat: String): JSONObject {
+        val data = looked(chat)
+        val id = localChatId(chat)
+        return JSONObject().put("type", if (together(chat)) "group" else "chat").put("tab", tabOf(row(chat)))
+            .put("muted", data.optBoolean("muted")).put("pinned", id in app.library.state.pins).put("archived", id in app.library.state.archived)
+            .apply { if (data.optInt("member_count") > 0) put("member_count", data.optInt("member_count")) }
+            .put("actions", JSONArray(listOf("delete_history")))
+    }
+
     private val offered = setOf("delete_history", "remove_friend", "block", "unblock", "cancel_request")
     private fun actions(details: JSONObject) = details.entries("actions").filter { it.string("action") in offered }
 
     private suspend fun facts(chat: String): JSONObject {
         if (group(chat)) throw ToolFailure("This is a group. Use group_facts.")
+        if (isAppRef(chat)) return linkedFacts(chat)
         val data = details(chat)
         val row = row(chat)
         val id = localChatId(chat)
@@ -673,6 +829,15 @@ internal class AgentHands(
 
     private suspend fun chatAction(chat: String, name: String): Prepared {
         if (group(chat)) throw ToolFailure("This is a group. Use group_facts.")
+        if (isAppRef(chat)) {
+            if (name != "delete_history") throw ToolFailure("There is no action $name. There are: delete_history.")
+            return Prepared("Delete the chat ${quoted(chat)}?", "Its messages will be deleted here. The chat comes back when someone writes in it again.", "Delete", listOf(title(chat)), always = false) {
+                val line = "Deleted the chat ${quoted(chat)}"
+                FriendsHost.call("delete_history", JSONObject().put("conversation_id", chat))
+                MessageNotifications.withdraw(app.context, chat)
+                done(line)
+            }
+        }
         val data = details(chat)
         val action = actions(data).firstOrNull { it.string("action") == name || it.string("label").equals(name, true) }
             ?: throw ToolFailure("There is no action $name. There are: ${actions(data).joinToString { it.string("action") }}.")
@@ -752,6 +917,7 @@ internal class AgentHands(
 
     private suspend fun send(chat: String, draft: Draft) {
         row(chat)
+        if (isAppRef(chat) && !row(chat).optBoolean("can_send")) throw ToolFailure("Nothing can be sent to this chat now.")
         if (!group(chat)) { FriendsHost.call("send_message", draft.fields(chat)); return }
         val id = chat.removePrefix("group:")
         if (!canSendGroup(snapshotOf("group_conversation", JSONObject().put("group_id", id)))) throw ToolFailure("Nothing can be sent to this group now.")
@@ -765,7 +931,7 @@ internal class AgentHands(
         val answers = given.text("answers")?.let { item(it) }
         if (answers != null && answers.first != chat) throw ToolFailure("This message is in another chat.")
         val draft = Draft(text).let { answers?.second?.let { item -> it.replyingTo(replyExcerpt(item), item.string("item_id")) } ?: it }
-        return Prepared("Send to ${title(chat)}?", text, "Send", listOf(title(chat), text)) {
+        return Prepared("Send to ${title(chat)}?", text, "Send", listOf(title(chat), text), always = lasting(chat)) {
             send(chat, draft)
             done("Sent to ${quoted(chat)}: ${short(text)}")
         }
@@ -777,7 +943,7 @@ internal class AgentHands(
         val text = copyText(item)
         if (text.isBlank()) throw ToolFailure("Only messages with text can be forwarded from here. Offer to open the chat.")
         sendable(text)
-        return Prepared("Forward to ${title(to)}?", text, "Forward", listOf(title(to), text)) {
+        return Prepared("Forward to ${title(to)}?", text, "Forward", listOf(title(to), text), always = lasting(to)) {
             send(to, Draft(text))
             done("Forwarded to ${quoted(to)}: ${short(text)}")
         }
@@ -787,7 +953,7 @@ internal class AgentHands(
         val (chat, item) = item(given.text("message")!!)
         val emoji = given.text("emoji").orEmpty()
         val said = short(copyText(item).ifBlank { "a file" })
-        return Prepared(if (emoji.isEmpty()) "Take back your reaction?" else "React with $emoji?", "${title(chat)}: $said", if (emoji.isEmpty()) "Take back" else "React", listOf(title(chat), emoji)) {
+        return Prepared(if (emoji.isEmpty()) "Take back your reaction?" else "React with $emoji?", "${title(chat)}: $said", if (emoji.isEmpty()) "Take back" else "React", listOf(title(chat), emoji), always = lasting(chat)) {
             FriendsHost.call("react", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")).put("emoji", emoji))
             done(if (emoji.isEmpty()) "Took back your reaction in ${quoted(chat)}" else "$emoji on “$said” in ${quoted(chat)}")
         }
@@ -798,7 +964,7 @@ internal class AgentHands(
         val text = given.text("text")!!
         sendable(text)
         if (item.entries("actions").none { it.string("action") == "edit_message" && messageCommand(item, it) != null }) throw ToolFailure("This message can’t be changed any more.")
-        return Prepared("Change this message to ${title(chat)}?", "Now: ${short(copyText(item), 300)}\n\nNew: $text", "Change", listOf(title(chat), text)) {
+        return Prepared("Change this message to ${title(chat)}?", "Now: ${short(copyText(item), 300)}\n\nNew: $text", "Change", listOf(title(chat), text), always = lasting(chat)) {
             FriendsHost.call("edit_message", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")).put("text", text))
             done("Changed a message to ${quoted(chat)}: ${short(text)}")
         }
@@ -808,7 +974,7 @@ internal class AgentHands(
         val (chat, item) = item(given.text("message")!!)
         if (group(chat)) throw ToolFailure("In a group a message can only be taken back, where read_chat lists it.")
         if (!canDeleteHere(item)) throw ToolFailure("This message can’t be deleted now.")
-        return Prepared("Delete this message for you?", "${title(chat)}: ${short(copyText(item).ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, 300)}\n\nOthers in the chat keep it.", "Delete", listOf(title(chat))) {
+        return Prepared("Delete this message for you?", "${title(chat)}: ${short(copyText(item).ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, 300)}\n\nOthers in the chat keep it.", "Delete", listOf(title(chat)), always = lasting(chat)) {
             FriendsHost.call("delete_message_here", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")))
             done("Deleted a message from ${quoted(chat)} for you")
         }
@@ -823,7 +989,7 @@ internal class AgentHands(
         val everybody = command.name == "recall_message"
         val label = if (everybody) "Delete for everyone" else action.string("label")
         val about = short(copyText(item).ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, 300)
-        return Prepared("$label?", "${title(chat)}: $about", if (everybody) "Delete" else label, listOf(title(chat), about), always = !everybody) {
+        return Prepared("$label?", "${title(chat)}: $about", if (everybody) "Delete" else label, listOf(title(chat), about), always = !everybody && lasting(chat)) {
             val live = items(chat).firstOrNull { it.string("item_id") == item.string("item_id") }
             if (live == null || commands(live).none { messageCommand(live, it) == command }) throw ToolFailure("This isn’t possible any more.")
             FriendsHost.call(command.name, command.arguments().apply { if (everybody || group(chat)) put("conversation_id", chat) })
@@ -837,7 +1003,7 @@ internal class AgentHands(
 
     private fun groupCreate(name: String, chats: List<String>): Prepared {
         validName(name)
-        if (chats.size < 2 || chats.any { !callablePeer(app.chats[it]) }) throw ToolFailure("A group needs at least two friends. Groups can’t be invited.")
+        if (chats.size < 2 || chats.any { !callablePeer(row(it)) }) throw ToolFailure("A group needs at least two friends. Groups can’t be invited.")
         return Prepared("Create the group “$name”?", "Invites ${friendly(chats)}", "Create", listOf(name) + chats.map(::title)) {
             val fields = withContext(Dispatchers.Default) { groupCreation(name, chats, FriendsHost.list.value, UUID.randomUUID().toString()) }
             FriendsHost.call("create_group", fields)
@@ -846,6 +1012,7 @@ internal class AgentHands(
     }
 
     private suspend fun groupView(chat: String): JSONObject {
+        if (isAppRef(chat)) throw ToolFailure("Use chat_facts for this chat. Its name, picture and people can’t be changed here.")
         if (!group(chat)) throw ToolFailure("This is a chat with one friend, not a group.")
         return snapshotOf("group_conversation", JSONObject().put("group_id", chat.removePrefix("group:"))) ?: throw ToolFailure("This group isn’t available.")
     }

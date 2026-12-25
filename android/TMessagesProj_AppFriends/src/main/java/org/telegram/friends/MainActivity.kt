@@ -314,7 +314,7 @@ private fun MessengerScreens() {
     /** Where the Assistant leads once it is done, unless the person has gone elsewhere meanwhile. */
     fun show(target: AgentPage) {
         if (page !is Page.Assistant) return
-        val chat = target.chat?.takeIf { it in directory && !isLinkedRef(it) }
+        val chat = target.chat?.takeIf { (it in directory || it in assistant.older) && !isChannelRef(it) }
         val group = chat?.takeIf { it.startsWith("group:") }?.removePrefix("group:")
         page = when (target.name) {
             "chats", "archived", "search", "folder" -> {
@@ -324,7 +324,7 @@ private fun MessengerScreens() {
                 Page.Chats
             }
             "chat" -> if (group != null) Page.Group(account, group) else Page.Chat(chat ?: return)
-            "chat info" -> if (group != null) Page.GroupInfo(account, group, page) else Page.Details(Page.Chat(chat ?: return), account, null, page)
+            "chat info" -> if (chat != null && chat !in directory) Page.Chat(chat) else if (group != null) Page.GroupInfo(account, group, page) else Page.Details(Page.Chat(chat ?: return), account, null, page)
             "folders" -> Page.Folders(account, page)
             "settings" -> Page.Settings
             "appearance" -> Page.Appearance

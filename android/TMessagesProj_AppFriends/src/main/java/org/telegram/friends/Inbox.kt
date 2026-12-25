@@ -245,8 +245,8 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                     if (base != null) TelegramButton(R.drawable.msg_addfolder, "Add to folder") {
                         filing = refs to (selectedRows.singleOrNull()?.string("title") ?: "${refs.size} chats")
                     }
-                    // Conversations of linked apps and channels never go to Assistant.
-                    if (base != null && refs.none(::isLinkedRef)) TelegramButton(R.drawable.msg_bot, "Ask Assistant") { assistant(refs) }
+                    // Feedback channels never go to Assistant.
+                    if (base != null && refs.none(::isChannelRef)) TelegramButton(R.drawable.msg_bot, "Ask Assistant") { assistant(refs) }
                     if (localIds.size == 1) {
                         TelegramButton(R.drawable.msg_settings, "Chat options") { selected = localIds.first() }
                     } else {

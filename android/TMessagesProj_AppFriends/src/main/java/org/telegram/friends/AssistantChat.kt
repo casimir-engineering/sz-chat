@@ -118,7 +118,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
     val prefs = remember { app.getSharedPreferences("assistant", android.content.Context.MODE_PRIVATE) }
     var told by remember { mutableStateOf(prefs.getBoolean("told", false)) }
     var agents by remember { mutableStateOf(false) }
-    val reads = remember(profile, session.saving) { reading(app, session.account, profile) }
+    val reads = remember(profile, session.saving, session.pause) { reading(app, session.account, profile) }
     fun closePicker() { context = null; session.initial = emptySet() }
     val thinking = session.thinking
     var again by remember { mutableStateOf(false) }
@@ -165,6 +165,8 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
             } finally { busy = false }
         }
     }
+    val linkedNow = FriendsHost.list.collectAsState().value?.opt("plugins_revision")
+    LaunchedEffect(session, linkedNow) { session.loadOlder() }
     if (agents) AgentPicker(session) { agents = false }
     if (settings) AssistantSettings(session, profile, { settings = false; agents = true },
         { settings = false; context = true }, { settings = false; asking = false }) { settings = false }
@@ -185,6 +187,11 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
         val field = editor ?: return@LaunchedEffect
         if (context != null) field.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(field.windowToken, 0)
     }
+    // So does a card that waits for an answer.
+    LaunchedEffect(session.pause) {
+        val field = editor ?: return@LaunchedEffect
+        if (session.pause != null) field.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(field.windowToken, 0)
+    }
     LaunchedEffect(session) {
         snapshotFlow { session.draft.value.body }.drop(1).collectLatest { delay(400); session.keep() }
     }
@@ -194,7 +201,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
         dismissButton = { TextButton({ undo = false }) { Text("Cancel") } })
     BackHandler(context != null || busy || session.saving) { if (!busy && !session.saving) closePicker() }
     PageChange(context, { _, to -> to == null }, "Assistant context") { choosing ->
-        if (choosing != null && base != null) ContextPicker(session, profile, base, directory, choosing, ::closePicker)
+        if (choosing != null && base != null) ContextPicker(session, profile, base, remember(directory, session.older) { session.chats(directory) }, choosing, ::closePicker)
         else Column(Modifier.fillMaxSize()) {
             Header(profile.name, status, { if (!busy) back() }) {
                 TelegramButton(R.drawable.msg_bot, "Choose agent", enabled = !thinking && !busy) { agents = true }
@@ -254,7 +261,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
                                     "conversation, the names of your folders and the chats you attach or let me read. We ask them not to keep it.",
                                     Modifier.padding(top = 8.dp), color = colors.onSurfaceVariant, fontSize = 14.sp, lineHeight = 19.sp)
                                 if (Translation.secret.isEmpty() && !Translation.closed) TextButton({ asking = false }) { Text("Set up OpenRouter") }
-                                if (!profile.grant.granted) TextButton({ context = true }) { Text("Choose chats I can read") }
+                                if (reads.startsWith("Can’t")) TextButton({ context = true }) { Text("Choose chats I can read") }
                             }
                         }
                     }

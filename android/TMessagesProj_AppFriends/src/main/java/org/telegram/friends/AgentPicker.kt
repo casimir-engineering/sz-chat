@@ -103,7 +103,7 @@ internal fun ContextPicker(session: AssistantSession, agent: Agent, base: Folder
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     var once by remember { mutableStateOf(session.once.copy(chats = (session.once.chats + session.initial).intersect(directory.keys))) }
     val rights = remember { Allowed(context, session.account, agent.id) }
-    var saved by remember { mutableStateOf(agent.grant.copy(titles = true, excerpts = true, shareFolders = false)) }
+    var saved by remember { mutableStateOf(rights.whole(agent.grant).copy(titles = true, excerpts = true, shareFolders = false)) }
     val access = if (permanent) saved else once
     var query by remember { mutableStateOf("") }
     var tab by remember { mutableIntStateOf(if (access.chats.isEmpty() && access.folders.isNotEmpty()) 1 else 0) }
@@ -114,7 +114,11 @@ internal fun ContextPicker(session: AssistantSession, agent: Agent, base: Folder
     val colors = MaterialTheme.colorScheme
     val tooMany = !access.all && (access.chats.size > 2000 || access.folders.size > 512)
     Column(Modifier.fillMaxSize()) {
-        fun allow(next: Access) { scope.launch { if (session.save(agent, agent.name, agent.model, next)) { rights.reads = true; back() } } }
+        fun allow(next: Access, all: Boolean = false) { scope.launch { 
+            // Only a tap on All chats, or one more folder, says something about the chats of linked apps. The check mark alone doesn't.
+            val wider = all || (next.folders - agent.grant.folders).isNotEmpty()
+            if (session.allow(agent, rights, next, wider)) back()
+         } }
         Header(if (permanent) "Can read" else "Attach chats",
             if (permanent) "${agent.name} · Until you change it" else "For your next message · " + if (count == 1) "1 chat" else "$count chats", back) {
             TelegramButton(R.drawable.input_done, if (permanent) "Allow" else "Attach", enabled = !session.saving && !tooMany) {
@@ -132,12 +136,15 @@ internal fun ContextPicker(session: AssistantSession, agent: Agent, base: Folder
         }
         if (permanent) {
             // One tap for the two that need nothing more.
-            Choice("All chats", access.all, "Names and messages, also of chats you start later", true) { allow(Access(all = true, titles = true, excerpts = true)) }
+            val partly = access.all && rights.linked != LinkedReach.YES && directory.keys.any(::isAppRef)
+            Choice("All chats", access.all, if (partly) "Without your linked apps now. Tap to include them" else "Names and messages, also in linked apps and in chats you start later", true) { allow(Access(all = true, titles = true, excerpts = true), all = true) }
             Choice("Chosen chats", !access.all && picking, if (access.all || !picking) "" else if (count == 0) "Choose them below, then tap the check mark" else if (count == 1) "1 chat" else "$count chats", true) {
                 picking = true
                 if (access.all) change(access.copy(all = false))
             }
             Choice("None of your chats", !access.all && !picking, "It can still do everything else", true) { allow(Access()) }
+            Text("What it reads goes to OpenRouter and the company that runs the model.", Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 17.sp)
             HorizontalDivider(Modifier.padding(top = 6.dp), thickness = .5.dp)
         }
         if (tooMany || count > 2000) Text("Choose up to 2,000 chats and 512 folders per request.",
@@ -155,14 +162,14 @@ internal fun ContextPicker(session: AssistantSession, agent: Agent, base: Folder
             tab == 0 -> ChatPicker(directory, access.chats, Modifier.weight(1f)) { change(access.copy(chats = it)) }
             else -> LazyColumn {
                 item {
-                    Text(if (base.items.isEmpty()) "No folders yet." else "Access follows each folder as its chats change.",
+                    Text(if (base.items.isEmpty()) "No folders yet." else "Access follows each folder as its chats change" + (if (permanent && directory.keys.any(::isAppRef)) ", also with chats of your linked apps." else "."),
                         Modifier.padding(16.dp), color = colors.onSurfaceVariant, fontSize = 14.sp)
                 }
                 item { ListSearch(query, base.items.size, Modifier.padding(horizontal = 16.dp)) { query = it } }
                 val shown = base.items.filter { found(query, it.name) }
                 if (shown.isEmpty() && base.items.isNotEmpty()) item { NothingFound(Modifier.padding(horizontal = 16.dp)) }
                 items(shown, key = { it.id }) { folder ->
-                    Choice(folder.name, folder.id in access.folders) { change(access.copy(folders = access.folders.toggleChat(folder.id))) }
+                    Choice(folder.name, folder.id in access.folders, base.path(folder)) { change(access.copy(folders = access.folders.toggleChat(folder.id))) }
                 }
             }
         }

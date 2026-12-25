@@ -43,19 +43,25 @@ internal data class Agent(val id: String, val name: String, val model: String, v
 }
 
 /** What an agent can read, for the person. */
-internal fun reading(context: Context, account: String, agent: Agent): String = when {
-    !agent.grant.granted -> "Can’t read your chats"
-    Allowed(context, account, agent.id).reads -> "Can read: ${agent.grant.summary()}"
-    agent.grant.titles -> "Can see the names of: ${agent.grant.summary()}"
-    else -> "Can’t read your chats"
+internal fun reading(context: Context, account: String, agent: Agent): String {
+    val rights = Allowed(context, account, agent.id)
+    val grant = rights.whole(agent.grant)
+    val chats = if (grant.all && rights.linked != LinkedReach.YES && hasLinkedChats()) "all chats except your linked apps" else grant.summary()
+    return when {
+        !grant.granted -> "Can’t read your chats"
+        rights.reads -> "Can read: $chats"
+        grant.titles -> "Can see the names of: $chats"
+        else -> "Can’t read your chats"
+    }
 }
 
-/** Every chat the Assistant can act on. Linked apps and channels stay outside it. */
+/** Every chat the Assistant can act on, also those of linked apps. Feedback channels stay outside it. */
 internal fun assistantChats(directory: Map<String, JSONObject>) = directory.filterValues {
     val id = it.string("conversation_id")
-    !isLinkedRef(id) && if (it.string("kind") == "group") it.string("group_state") in setOf("active", "invited") else id != "you" && it.string("kind") != "you"
+    !isChannelRef(id) && if (it.string("kind") == "group") it.string("group_state") in setOf("active", "invited") else id != "you" && it.string("kind") != "you"
 }
 
+/** What agents from outside can get at. */
 internal fun accessibleChats(directory: Map<String, JSONObject>) = directory.filterValues {
     if (isLinkedRef(it.string("conversation_id"))) false
     else if (it.string("kind") == "group") it.string("group_state") == "active" else callablePeer(it)
@@ -120,6 +126,11 @@ internal class AssistantSession(val account: String, private val context: Contex
         private set
     /** The names behind friend requests that were listed. */
     val requests = mutableMapOf<String, String>()
+    /** Older chats of linked apps, which the list leaves out. */
+    var older by mutableStateOf(emptyMap<String, JSONObject>())
+    var olderAt: Long? = null
+    /** Every chat the Assistant can act on. */
+    fun chats(listed: Map<String, JSONObject>) = if (older.isEmpty()) listed else listed + older.filterKeys { it !in listed }
     /** What the app has open. The screens keep it up to date. */
     var app: AgentApp? = null
     var notice by mutableStateOf<String?>(null)

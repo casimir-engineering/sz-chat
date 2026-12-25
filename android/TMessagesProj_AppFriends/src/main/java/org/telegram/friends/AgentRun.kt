@@ -7,7 +7,7 @@ internal fun AssistantSession.ask(prompt: String) {
     val context = app?.context ?: return
     val agent = active ?: return
     val account = account
-    val attached = once.scope(app?.folders?.state ?: Folders(0, emptyList(), false), app?.chats?.keys.orEmpty())
+    val attached = once.scope(app?.folders?.state ?: Folders(0, emptyList(), false), chats(app?.chats.orEmpty()).keys)
     val given = once
     thinking = true
     notice = null
@@ -20,6 +20,7 @@ internal fun AssistantSession.ask(prompt: String) {
         val before = lines.size
         fun same() = active?.id == agent.id && app?.folders?.account == account
         try {
+            loadOlder()
             val box = ToolBox.of(context)
             val rights = Allowed(context, account, agent.id)
             val hands = AgentHands(this@ask, box, rights, refs, prompt, given)

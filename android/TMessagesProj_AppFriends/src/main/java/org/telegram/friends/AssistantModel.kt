@@ -69,7 +69,8 @@ internal suspend fun openRouterAnswer(key: String, body: JSONObject): JSONObject
         connection.instanceFollowRedirects = false
         connection.useCaches = false
         connection.connectTimeout = 15_000
-        connection.readTimeout = 60_000
+        // Long answers, such as a plan for hundreds of chats, take a while.
+        connection.readTimeout = 180_000
         connection.setRequestProperty("Content-Type", "application/json")
         connection.setRequestProperty("Cache-Control", "no-store")
         connection.setRequestProperty("Authorization", "Bearer $key")

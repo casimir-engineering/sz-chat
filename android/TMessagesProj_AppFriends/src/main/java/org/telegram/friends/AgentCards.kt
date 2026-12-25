@@ -4,6 +4,8 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -14,10 +16,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -54,6 +60,8 @@ internal fun PauseCard(pause: Pause<*>) = Surface(shape = bubbleShape(false), co
         when (pause) {
             is Pause.Card -> Question(pause)
             is Pause.Reading -> Question(pause)
+            is Pause.Linked -> Question(pause)
+            is Pause.Asking -> Question(pause)
         }
     }
 }
@@ -64,6 +72,7 @@ private fun Question(card: Pause.Card) {
     val colors = MaterialTheme.colorScheme
     Text(card.title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
     if (card.detail.isNotBlank()) Text(card.detail, Modifier.padding(top = 6.dp).heightIn(max = 220.dp).verticalScroll(rememberScrollState()), fontSize = 15.sp, lineHeight = 20.sp)
+    if (card.rows.isNotEmpty()) PlanTree(card.rows)
     val note = when {
         card.again -> "I ask because I read text by other people for this."
         card.always.isNotEmpty() -> "“Always allow this” lets me ${card.always} without asking. You can take it back in the Assistant settings."
@@ -82,11 +91,55 @@ private fun Question(card: Pause.Card) {
 private fun Question(reading: Pause.Reading) {
     val one = reading.chat != null
     Text(if (one) "May I read the chat “${reading.title}”?" else "May I read your chats?", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-    Text("Names and messages I read go to OpenRouter and the company that runs the model. You can change this at any time below the conversation.",
+    Text((if (reading.linked) "“All chats” includes your linked apps. " else "") + "Names and messages I read go to OpenRouter and the company that runs the model. You can change this at any time below the conversation.",
         Modifier.padding(top = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, lineHeight = 19.sp)
     FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
         TextButton({ reading.answer.complete(Pause.Reading.Reply.NO) }) { Text("No") }
         TextButton({ reading.answer.complete(Pause.Reading.Reply.ALL) }) { Text("All chats") }
         if (one) Button({ reading.answer.complete(Pause.Reading.Reply.CHAT) }) { Text("This chat") }
+    }
+}
+
+/** The folders of a plan and who comes into them, all of it. */
+@Composable
+private fun PlanTree(rows: List<PlanRow>) {
+    val colors = MaterialTheme.colorScheme
+    LazyColumn(Modifier.padding(top = 8.dp).fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .45f).dp)) {
+        items(rows) { row ->
+            Column(Modifier.padding(start = (row.depth.coerceAtMost(6) * 16).dp, bottom = 8.dp)) {
+                Text(buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(row.name) }
+                    if (row.new) withStyle(SpanStyle(color = colors.primary, fontSize = 13.sp)) { append("  New") }
+                }, fontSize = 15.sp, lineHeight = 20.sp)
+                if (row.chats.isNotEmpty()) Text(row.chats.joinToString(", "), color = colors.onSurfaceVariant, fontSize = 14.sp, lineHeight = 19.sp)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Question(linked: Pause.Linked) {
+    Text(if (linked.folders) "Your chosen folders now include chats of your linked apps." else "All chats now includes your linked apps.",
+        fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 21.sp)
+    Text("Names and messages I read there also go to OpenRouter and the company that runs the model.",
+        Modifier.padding(top = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, lineHeight = 19.sp)
+    FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
+        TextButton({ linked.answer.complete(false) }) { Text("Not these") }
+        Button({ linked.answer.complete(true) }) { Text("Continue") }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Question(asking: Pause.Asking) {
+    var text by remember(asking) { mutableStateOf("") }
+    Text(asking.question, Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()), fontSize = 16.sp, lineHeight = 21.sp)
+    asking.choices.forEachIndexed { place, choice -> OutlinedButton({ asking.answer.complete(Pause.Asking.Reply(choice, place)) }, Modifier.fillMaxWidth().padding(top = 4.dp)) { Text(choice) } }
+    OutlinedTextField(text, { text = it.take(2000) }, Modifier.fillMaxWidth().padding(top = 8.dp),
+        placeholder = { Text(if (asking.choices.isEmpty()) "Your answer" else "Or write your answer") }, maxLines = 5)
+    FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
+        TextButton({ asking.answer.complete(null) }) { Text("Skip") }
+        Button({ asking.answer.complete(Pause.Asking.Reply(text.trim())) }, enabled = text.isNotBlank()) { Text("Answer") }
     }
 }
