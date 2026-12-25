@@ -330,7 +330,7 @@ internal fun MeshSettings(settings: JSONObject?, back: () -> Unit) {
         Header("Mesh relay", back = back)
         if (mesh == null) return@Column
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text("Forward encrypted packets for nearby devices.", Modifier.padding(18.dp),
+            Text("Forward encrypted packets for nearby devices while SZ Chat is open, or all the time if it stays connected in the background.", Modifier.padding(18.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
             Preference("SZ Chat", mesh.friends) { set("friends", it) }
             Preference("BitChat", mesh.bitChat, "Bluetooth only") { set("bitchat", it) }

@@ -1,0 +1,273 @@
+package org.telegram.friends
+
+import android.annotation.SuppressLint
+import android.app.AppOpsManager
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.ComponentName
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Build
+import android.os.PowerManager
+import android.os.Process
+import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.edit
+import app.shenzhen.friends.plugin.FriendsHost
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.time.Instant
+import java.util.UUID
+
+private const val CAPABILITY = "push.rest.v1"
+private const val MINUTE = 60_000L
+private const val DAY = 24 * 60 * MINUTE
+
+/**
+ * The app stops between pushes, like Telegram and Signal: no service, and no notification that it runs. A push starts
+ * it for a message or a call. [ConnectionCheck] looks now and then for what a push may have missed.
+ *
+ * Only where no push has ever reached this phone does it stay connected with its service. Main thread only.
+ */
+internal object Quiet {
+    class State(val moving: Boolean, val rests: Boolean)
+
+    /** Asked for a push that did not come, the app asks again, rarer each time. */
+    private val AGAIN = longArrayOf(2 * MINUTE, 15 * MINUTE, 60 * MINUTE, 6 * 60 * MINUTE, DAY)
+
+    private fun prefs(context: Context) = context.getSharedPreferences("quiet", Context.MODE_PRIVATE)
+    private fun now() = System.currentTimeMillis()
+    // A clock that was set back must not keep a state for years.
+    private fun since(at: Long) = (now() - at).let { if (it < 0) Long.MAX_VALUE else it }
+
+    /** The person wants the app connected all the time. */
+    fun always(context: Context) = prefs(context).getBoolean("always", false)
+    fun setAlways(context: Context, value: Boolean) = prefs(context).edit { putBoolean("always", value) }
+
+    /** This phone has an address for pushes, and the library can rest. */
+    fun possible(context: Context): Boolean {
+        if (!PushWake.active(context)) return false
+        val known = FriendsHost.helperCapabilities()
+        if (known.isNotEmpty()) (CAPABILITY in known).let {
+            if (it != prefs(context).getBoolean("able", false)) prefs(context).edit { putBoolean("able", it) }
+        }
+        return prefs(context).getBoolean("able", false)
+    }
+
+    /** A push has reached this phone, now or with an earlier version. */
+    fun proven(context: Context) = prefs(context).getLong("came", 0) > 0 || PushWake.reached(context)
+
+    /** Off screen, the app stops between pushes. Otherwise it stays connected with its service. */
+    fun rests(context: Context) = possible(context) && !always(context) && proven(context)
+
+    /** Time to ask the host for a push, to learn whether one arrives here. */
+    fun askDue(context: Context) = possible(context) && !proven(context) && prefs(context).run {
+        since(getLong("asked", 0)) >= getInt("asks", 0).let { if (it == 0) 0 else AGAIN[minOf(it, AGAIN.size) - 1] }
+    }
+
+    /** What still goes on in the library. [rest]: if nothing does, it lets go of its connections. */
+    suspend fun ask(context: Context, rest: Boolean, push: Boolean = false): State {
+        val reply = FriendsHost.call("push_rest", JSONObject().put("rest", rest).put("ask", push), 3_000)
+        if (reply.optBoolean("asked")) {
+            prefs(context).edit { putLong("asked", now()); putInt("asks", prefs(context).getInt("asks", 0) + 1) }
+            log("asked for a push")
+        }
+        return State(reply.optBoolean("moving"), reply.optBoolean("rests"))
+    }
+
+    fun came(context: Context) {
+        prefs(context).edit { putLong("came", now()); putLong("ran", now()); remove("waited") }
+        log("push came")
+    }
+
+    /** Fetch what waits, as after a push. */
+    suspend fun fetch() {
+        FriendsHost.call("push_refresh", JSONObject().put("event", UUID.randomUUID().toString()).put("from", JSONObject.NULL), 10_000)
+    }
+
+    fun ran(context: Context) = prefs(context).edit { putLong("ran", now()) }
+
+    fun rested(context: Context) {
+        prefs(context).edit { putLong("rested", now()); putLong("ran", now()); putBoolean("known", true) }
+        log("at rest")
+    }
+
+    /** The person opened the app. What waited is there within a minute; anything later came by itself. */
+    fun opened(context: Context, scope: CoroutineScope) = scope.launch {
+        judge(context)
+        launch {
+            delay(MINUTE)
+            if (BackgroundCalls.visible) prefs(context).edit { remove("rested") }
+        }
+        // Known before the person leaves, so that no notification comes and goes then.
+        while (BackgroundCalls.visible && !proven(context)) {
+            if (askDue(context)) try { ask(context, rest = false, push = true) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { }
+            delay(2_000)
+        }
+    }
+
+    /** A new message is announced. Did it wait until the person opened the app, without a push? */
+    fun found(context: Context, time: String?, scope: CoroutineScope) {
+        val at = runCatching { Instant.parse(time).toEpochMilli() }.getOrNull() ?: return
+        val prefs = prefs(context)
+        val rested = prefs.getLong("rested", 0)
+        // The app ran since then, but without the Internet: that was not this phone's doing.
+        if (!BackgroundCalls.visible || rested == 0L || at < rested || now() - at < 3 * MINUTE ||
+            maxOf(prefs.getLong("came", 0), prefs.getLong("ran", 0)) > at || prefs.getLong("waited", 0) > 0) return
+        prefs.edit { putLong("waited", now()) }
+        log("waited until the app was opened")
+        // Back on the Internet just now, its push is only seconds behind.
+        scope.launch {
+            delay(MINUTE)
+            judge(context)
+        }
+    }
+
+    private fun judge(context: Context) {
+        val waited = prefs(context).getLong("waited", 0)
+        if (waited == 0L || since(waited) < MINUTE) return
+        prefs(context).edit { remove("waited") }
+        val lack = lack(context) ?: return // Nothing to change on this phone.
+        if (!prefs(context).getBoolean("told_$lack", false)) tell = lack
+    }
+
+    /** Messages waited, and this can change it. Said once. */
+    var tell by mutableStateOf<Lack?>(null)
+        private set
+    fun told(context: Context) {
+        tell?.let { prefs(context).edit { putBoolean("told_$it", true) } }
+        tell = null
+    }
+
+    /** What helps pushes on this phone and may be missing. */
+    enum class Lack { Start, Battery }
+    fun lack(context: Context) = when {
+        maker != null && autostart(context) != true -> Lack.Start
+        !exempt(context) -> Lack.Battery
+        else -> null
+    }
+
+    /** Not on the first visit: the app has been used and has rested before. */
+    fun offers(context: Context) = rests(context) && prefs(context).getBoolean("known", false)
+
+    fun exempt(context: Context) =
+        context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
+
+    /** The phone's maker, where a setting of its own decides whether a push may start an app. Null on other phones. */
+    val maker = listOf("Xiaomi", "Oppo", "realme", "OnePlus", "vivo", "Honor", "Huawei", "Meizu", "Tecno", "Infinix",
+        "itel", "Asus").firstOrNull { Build.MANUFACTURER.startsWith(it, ignoreCase = true) }
+
+    /**
+     * That setting, or null where the phone does not say. Only Xiaomi does. HyperOS 3 no longer answers the older
+     * question, so its number among Android's app operations comes first.
+     */
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    fun autostart(context: Context): Boolean? {
+        if (maker != "Xiaomi") return null
+        return allowed {
+            AppOpsManager::class.java.getMethod("checkOpNoThrow", Int::class.java, Int::class.java, String::class.java)
+                .invoke(context.getSystemService(AppOpsManager::class.java), 10008, Process.myUid(), context.packageName)
+        } ?: allowed {
+            Class.forName("android.miui.AppOpsUtils").getMethod("getApplicationAutoStart", Context::class.java, String::class.java)
+                .invoke(null, context, context.packageName)
+        }
+    }
+
+    private fun allowed(ask: () -> Any?): Boolean? = try {
+        when (ask() as? Int) { AppOpsManager.MODE_ALLOWED -> true; AppOpsManager.MODE_IGNORED -> false; else -> null }
+    } catch (_: ReflectiveOperationException) {
+        null
+    }
+
+    /** With a VPN or without, or null without the Internet. */
+    private fun vpn(context: Context): Boolean? {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
+        val network = manager.getNetworkCapabilities(manager.activeNetwork) ?: return null
+        if (!network.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return null
+        return network.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    }
+
+    /** At rest: look again once a VPN goes or comes, or the Internet is back. */
+    fun watch(context: Context) = Errand.whenNetworkTurns(context, vpn(context))
+
+    private fun log(text: String) { if (BuildConfig.DEBUG) Log.i("SZChat.Quiet", text) }
+}
+
+/** Keeps the app running for a moment without a notification: a job, from Android 12 on an expedited one. */
+internal class Errand(private val app: Context) {
+    private var running: Pair<ErrandJob, JobParameters>? = null
+    private var asked = false
+
+    fun start() {
+        if (asked) return
+        asked = schedule(app, JOB, any())
+    }
+
+    fun started(service: ErrandJob, params: JobParameters): Boolean {
+        if (!asked) return false
+        running = service to params
+        return true
+    }
+
+    fun stopped() {
+        running = null
+        asked = false
+    }
+
+    fun end() {
+        if (!asked) return
+        val job = running
+        stopped()
+        if (job != null) job.first.jobFinished(job.second, false)
+        else app.getSystemService(JobScheduler::class.java)?.cancel(JOB)
+    }
+
+    companion object {
+        private const val JOB = 5390
+        const val NETWORK = 5391
+
+        private fun any() = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+
+        private fun schedule(context: Context, id: Int, network: NetworkRequest.Builder) = try {
+            context.getSystemService(JobScheduler::class.java)?.schedule(
+                JobInfo.Builder(id, ComponentName(context, ErrandJob::class.java)).setRequiredNetwork(network.build())
+                    .apply { if (Build.VERSION.SDK_INT >= 31) setExpedited(true) }.build()) == JobScheduler.RESULT_SUCCESS
+        } catch (_: IllegalStateException) {
+            false // Too many at once. The next check looks too.
+        }
+
+        /** Android starts the app again, even asleep and stopped, once a VPN goes or comes, or the Internet is back. */
+        fun whenNetworkTurns(context: Context, vpn: Boolean?) {
+            schedule(context, NETWORK, when (vpn) {
+                null -> any()
+                false -> any().addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                // A request stands for "not a VPN" unless told otherwise.
+                true -> NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            })
+        }
+    }
+}
+
+class ErrandJob : JobService() {
+    override fun onStartJob(params: JobParameters): Boolean {
+        if (params.jobId != Errand.NETWORK) return BackgroundCalls.errandStarted(this, params)
+        BackgroundCalls.networkTurned(applicationContext) { jobFinished(params, false) }
+        return true
+    }
+
+    override fun onStopJob(params: JobParameters): Boolean {
+        if (params.jobId != Errand.NETWORK) BackgroundCalls.errandStopped()
+        return false
+    }
+}

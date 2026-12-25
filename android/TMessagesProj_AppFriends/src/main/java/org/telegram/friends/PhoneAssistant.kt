@@ -239,6 +239,10 @@ abstract class BasePhoneAssistantService : AppFunctionService() {
     private suspend fun begin(reading: Boolean = false): String {
         if (getSystemService(KeyguardManager::class.java).isDeviceLocked)
             throw AppFunctionPermissionRequiredException("The phone is locked. Unlock it first.")
+        // What it sends is still on its way when this call is over.
+        withContext(Dispatchers.Main) {
+            if (Quiet.rests(applicationContext)) BackgroundCalls.work(applicationContext)
+        }
         val account = withTimeoutOrNull(10_000) {
             FriendsHost.startForCallService()
             FriendsHost.ready.first { it }

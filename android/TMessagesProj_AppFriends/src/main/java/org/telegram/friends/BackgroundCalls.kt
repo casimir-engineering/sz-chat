@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.os.UserManager
 import android.util.Log
 import androidx.compose.runtime.getValue
@@ -23,6 +24,7 @@ import app.shenzhen.friends.notify.Notifications
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -58,6 +60,10 @@ class CallListenerReceiver : BroadcastReceiver() {
         if (BuildConfig.UPDATE_TEST || context.getSystemService(UserManager::class.java)?.isUserUnlocked != true) return
         if (BackgroundCalls.visible) return // onPause will handle the next handoff.
         if (!shouldRestoreListener(intent.action, hasProfile(context))) return
+        if (Quiet.rests(context)) {
+            BackgroundCalls.work(context) { Quiet.fetch() }
+            return
+        }
         try {
             context.startForegroundService(Intent(context, CallService::class.java).setAction(RESTORE_LISTENER))
         } catch (e: IllegalStateException) {
@@ -85,6 +91,13 @@ internal object BackgroundCalls {
     }
     private var microphone = false
     private var starting = false
+    /** Off screen, the service is wanted: to stay connected, or while something is on its way. */
+    private var serves = false
+    private var settling: Job? = null
+    /** Not before: moving to another app and back lets go of nothing. */
+    private var settleAt = 0L
+    private var tasks = 0
+    private lateinit var errand: Errand
     private var reconnect: Job? = null
     private var service: CallService? = null
     private var key: CallKey? = null
@@ -97,6 +110,7 @@ internal object BackgroundCalls {
     fun attach(context: Context) {
         if (::app.isInitialized) return
         app = context.applicationContext as Application
+        errand = Errand(app)
         Notifications.preferences(app).registerOnSharedPreferenceChangeListener(preferences)
         IncomingNotifications.cancel(app) // Retire any notification left by a killed process.
         scope.launch {
@@ -145,12 +159,20 @@ internal object BackgroundCalls {
         if (value) {
             resumed.add(owner)
             IncomingNotifications.cancelStopped(owner)
+            settling?.cancel()
+            Quiet.opened(app, scope)
         }
         // onPause is the last visible handoff. Keep a pending incoming
         // invitation alive until the service accepts responsibility.
-        if (leaving) refresh(leaving = true)
+        if (leaving) {
+            // Decided now: a moment later Android would refuse the service.
+            serves = !Quiet.rests(app)
+            if (!serves) errand.start()
+            settleAt = SystemClock.elapsedRealtime() + 20_000
+            refresh(leaving = true)
+        }
         client?.setForeground(resumed.isNotEmpty())
-        if (!leaving) refresh()
+        if (!leaving) refresh() else settle()
     }
 
     fun reconcile(context: Context) {
@@ -190,7 +212,7 @@ internal object BackgroundCalls {
             // A phone that has just started can take a minute to open the account.
             delay(90_000)
             reconnect = null
-            if (client == null && resumed.isEmpty()) IncomingNotifications.stopped(app)
+            if (client == null && resumed.isEmpty() && !Quiet.rests(app)) IncomingNotifications.stopped(app)
             refresh()
         }
     }
@@ -216,7 +238,7 @@ internal object BackgroundCalls {
             awake = null
         }
         PushWake.update(app, calls?.account)
-        ConnectionCheck.update(app, listensAsleep)
+        ConnectionCheck.update(app, checks)
         if (key != call?.key) {
             key = call?.key
             token = key?.let { UUID.randomUUID().toString() }
@@ -237,6 +259,7 @@ internal object BackgroundCalls {
         // direct reachability off screen or a real call.
         if (!needsService) {
             current?.let { detach(it); it.finish() }
+            if (leaving || resumed.isEmpty() && settling?.isActive == true) calls?.setListening(receiveCalls)
         } else if (current != null) {
             if (!current.promote(listening, microphone, alertToken.takeIf { ongoing != null },
                     ongoing, calls?.startedAt, receiveCalls)) {
@@ -266,14 +289,148 @@ internal object BackgroundCalls {
     /** A push arrived. Android lets the app start this service for a moment after it. */
     fun wake(context: Context) {
         if (visible || service != null || starting) return
+        if (Quiet.rests(context)) work(context) else startService(context)
+    }
+
+    private fun startService(context: Context): Boolean {
         starting = true
-        try {
+        serves = true
+        return try {
             context.startForegroundService(Intent(context, CallService::class.java).setAction(RESTORE_LISTENER))
+            true
         } catch (e: Exception) {
             starting = false
-            if (BuildConfig.DEBUG) Log.w("SZChat.Calls", "Android refused the listener after a push", e)
+            serves = false
+            if (BuildConfig.DEBUG) Log.w("SZChat.Calls", "Android refused the listener", e)
+            false
         }
     }
+
+    /** Off screen, the app has something to do: it runs until that is done and nothing else goes on. */
+    fun work(context: Context, task: (suspend () -> Unit)? = null) {
+        attach(context)
+        if (visible) return
+        if (service == null && !starting) {
+            serves = false
+            errand.start()
+            receiveCalls = IncomingNotifications.canNotify(app)
+            if (client == null) FriendsHost.startForCallService()
+        }
+        if (task != null) {
+            tasks++
+            val lock = PushWake.awake(app, 30_000)
+            scope.launch {
+                try {
+                    withTimeoutOrNull(28_000) {
+                        FriendsHost.ready.first { it }
+                        task()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (BuildConfig.DEBUG) Log.w("SZChat.Calls", "Background work failed", e)
+                } finally {
+                    tasks--
+                    if (lock.isHeld) lock.release()
+                }
+            }
+        }
+        settle()
+        refresh()
+    }
+
+    /** A VPN went or came while the app was at rest, or the Internet is back. */
+    fun networkTurned(context: Context, done: () -> Unit) {
+        work(context) { Quiet.fetch() }
+        scope.launch {
+            delay(5_000) // Until the errand has taken over.
+            done()
+            Quiet.watch(context)
+        }
+    }
+
+    /** A push is being handled: the app stays until it is. */
+    fun hold() { tasks++ }
+    fun release() { tasks-- }
+
+    /**
+     * Off screen: until everything that goes on is done and the app can rest. Then neither the service nor a job runs,
+     * and Android may stop the app until the next push.
+     */
+    private fun settle() {
+        if (settling?.isActive == true || resumed.isNotEmpty()) return
+        val began = SystemClock.elapsedRealtime()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            var tried = false
+            var done = false
+            while (resumed.isEmpty() && !done) {
+                val age = SystemClock.elapsedRealtime() - began
+                val calls = client
+                if (!Quiet.rests(app)) {
+                    // Refused when nothing but a check started the app: what it was started for still gets done.
+                    if (service == null && !starting && !startService(app) && tasks == 0 && calls?.call == null &&
+                        (calls != null || age > 30_000)) break
+                    refresh()
+                    if (calls != null && Quiet.askDue(app)) ask(rest = false, push = true)
+                    delay(if (age < 180_000) 5_000 else 60_000)
+                    continue
+                }
+                val free = tasks == 0 && calls != null && calls.call == null && !calls.busy && !microphone
+                val state = if (calls == null) null else ask(rest = free && SystemClock.elapsedRealtime() >= settleAt)
+                when {
+                    state?.rests == true -> done = true
+                    // What it ran for is done, or a push came at last.
+                    service != null && state?.moving == false && calls?.call == null && !microphone -> {
+                        errand.start()
+                        serves = false
+                        refresh()
+                    }
+                    // Android allows it only this soon after leaving, or after a push.
+                    service == null && !starting && !tried && state?.moving == true && calls?.call == null && age > 2_500 -> {
+                        tried = true
+                        startService(app)
+                    }
+                    // Nothing more can be done from here, as without the Internet. The next check tries again.
+                    service == null && free && state?.moving != true && age > 60_000 -> break
+                }
+                if (!done) delay(when {
+                    age < 30_000 -> 1_000
+                    age < 180_000 || service == null -> 5_000
+                    else -> 30_000
+                })
+            }
+            if (Quiet.rests(app) && resumed.isEmpty()) {
+                serves = false
+                Quiet.watch(app)
+                if (done) Quiet.rested(app)
+            }
+        }
+        settling = job
+        job.invokeOnCompletion { scope.launch { settled(job) } }
+        job.start()
+    }
+
+    private suspend fun ask(rest: Boolean, push: Boolean = false): Quiet.State? = try {
+        Quiet.ask(app, rest, push)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun settled(job: Job) {
+        if (settling !== job) return
+        settling = null
+        errand.end()
+        if (service == null && resumed.isEmpty() && client?.call == null) client?.setListening(false)
+        refresh()
+        // Left again while the last round was ending.
+        if (resumed.isEmpty() && service != null) settle()
+    }
+
+    internal fun errandStarted(job: ErrandJob, params: android.app.job.JobParameters) =
+        ::errand.isInitialized && errand.started(job, params)
+    internal fun errandStopped() { if (::errand.isInitialized) errand.stopped() }
 
     /** A service that could not come to the foreground is gone. The next start must not wait for it. */
     fun refused(context: Context) {
@@ -281,11 +438,15 @@ internal object BackgroundCalls {
         if (resumed.isEmpty()) IncomingNotifications.stopped(context)
     }
 
-    private val needsService get() = microphone ||
-        (listening && (resumed.isEmpty() || client?.call != null || client?.busy == true))
+    // A call needs none while it rings: it has its own notification, and answering opens a window.
+    private val needsService get() = microphone || (listening && (resumed.isEmpty() && serves ||
+        client?.call?.let { it.phase != Phase.Incoming } == true ||
+        client?.busy == true))
 
-    /** Nothing but the library's own connection can wake this phone. */
-    val listensAsleep get() = service != null && resumed.isEmpty() && listening && !PushWake.active(app)
+    /** Off screen, where no push may wake this phone or one may have been missed. */
+    val checks get() = resumed.isEmpty() && if (Quiet.rests(app)) service == null else service != null && listening &&
+        !(PushWake.active(app) && Quiet.proven(app))
+    val serving get() = service != null
 
     fun command(sender: CallService, intent: Intent?): Boolean {
         val action = intent?.action.orEmpty()
@@ -301,6 +462,7 @@ internal object BackgroundCalls {
         starting = false
         val restore = intent == null || action == RESTORE_LISTENER
         if (restore) {
+            if (!Quiet.rests(sender)) serves = true
             // Android can deliver the restart while the launcher is attaching.
             // Recheck the permission after the receiver returns.
             if (BuildConfig.UPDATE_TEST) return service === sender
@@ -309,7 +471,7 @@ internal object BackgroundCalls {
             attach(sender)
         }
         if (!::app.isInitialized || !needsService) {
-            client?.setListening(false)
+            stopListening()
             return false
         }
         service = sender
@@ -320,18 +482,24 @@ internal object BackgroundCalls {
         Notifications.hostService(sender, true)
         HomeService.Presence.callService(true)
         if (restore && reconnect != null) FriendsHost.startForCallService()
+        settle()
         return true
     }
 
     fun detach(sender: CallService) {
         if (service !== sender) return
         service = null
-        ConnectionCheck.update(app, false)
+        ConnectionCheck.update(app, checks)
         updateMesh()
         Notifications.hostService(sender, false)
         HomeService.Presence.callService(false)
-        client?.setListening(false)
+        stopListening()
         client?.setMicrophoneService(false)
+    }
+
+    /** A call that rings goes on without the service, also when its screen is left. Then [settled] does this. */
+    private fun stopListening() {
+        if (client?.call?.phase != Phase.Incoming) client?.setListening(false)
     }
 }
 
@@ -379,7 +547,7 @@ class CallService : Service() {
         if (previous == next) return true
         val types = callServiceTypes(Build.VERSION.SDK_INT, listening, microphone)
         return try {
-            val notification = if (token == null || call == null) IncomingNotifications.ongoing(this, connecting, calls)
+            val notification = if (token == null || call == null) IncomingNotifications.ongoing(this, connecting, calls, transfer = Quiet.rests(this))
                 else IncomingNotifications.active(this, token, call, startedAt)
             if (previous == null || previous.listening != listening || previous.microphone != microphone) {
                 startForeground(IncomingNotifications.SERVICE_ID, notification, types)

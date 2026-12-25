@@ -145,6 +145,8 @@ private class Registration(private val prefs: SharedPreferences) {
 
     fun setToken(token: String) = prefs.edit(commit = true) { putString("token", token) }
 
+    val reached: Boolean get() = !prefs.getString("seen", null).isNullOrEmpty()
+
     /** False for an event this phone acted on before, also in an earlier process. */
     fun first(event: String): Boolean {
         val seen = prefs.getString("seen", null).orEmpty().split(',').filter { it.isNotEmpty() }
@@ -176,6 +178,9 @@ internal object PushWake {
 
     /** A call reaches this phone even when Android has stopped the app. */
     fun active(context: Context) = supported(context) && registration(context).run { known && token != null }
+
+    /** One arrived here, also with an earlier version. */
+    fun reached(context: Context) = registration(context).reached
 
     /** Known not to work here: no Google Play services, or they gave this phone no address. */
     var missing by mutableStateOf(false)
@@ -294,9 +299,11 @@ internal object PushWake {
             null
         } ?: return
         if (!local.first(hint.event)) return
+        Quiet.came(context)
         if (hint.call && !IncomingNotifications.canNotify(context)) return
         // Longer than the caller waits. Released early once the app has what it was woken for.
         val lock = awake(context, if (hint.call) 40_000 else 32_000)
+        BackgroundCalls.hold()
         BackgroundCalls.wake(context)
         scope.launch {
             try {
@@ -315,6 +322,7 @@ internal object PushWake {
             } catch (e: Exception) {
                 if (hint.call) delay(20_000)
             } finally {
+                BackgroundCalls.release()
                 if (lock.isHeld) lock.release()
             }
         }

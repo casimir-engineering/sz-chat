@@ -69,6 +69,7 @@
             </intent-filter>
         </service>
         <activity android:name=".UpdateActivity" android:exported="false" />
+        <service android:name=".ErrandJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
         <service android:name=".UpdateJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.updates"
             android:grantUriPermissions="true" android:exported="false">
