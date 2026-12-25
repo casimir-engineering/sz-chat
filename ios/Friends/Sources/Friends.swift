@@ -376,7 +376,7 @@ final class Friends: ObservableObject {
                                 "app_version": "0.5.0", "toolkit": "ios", "reveal_in": "Files",
                                 "pid": ProcessInfo.processInfo.processIdentifier, "url_scheme": "szmessenger"]
             write(["type": "hello", "id": "1", "protocol": ["major": 1, "minor": 0, "min_major": 1],
-                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "needs_you", "link_state", "send.files", "groups", "groups.files", "groups.members", "groups.search", "chat.folders", "chat.plugins", "chat.plugins2", "chats.linked", "chats.channels", "feedback.v1", "mesh.relay", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"] + Translation.capabilities + VoiceText.capabilities,
+                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "needs_you", "link_state", "send.files", "groups", "groups.files", "groups.members", "groups.search", "chat.folders", "chat.plugins", "chat.plugins2", "chats.linked", "chats.channels", "feedback.v1", "files.auto", "mesh.relay", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"] + Translation.capabilities + VoiceText.capabilities,
                    "open_formats": PrivateMedia.formats, "locale": "en"])
         case "welcome":
             frameLimit = frame.object("limits")["max_frame_bytes"] as? Int ?? 8 * 1024 * 1024

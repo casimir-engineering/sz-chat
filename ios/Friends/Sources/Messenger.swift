@@ -744,6 +744,9 @@ struct Profile: View {
                     NavigationLink { TranslationSettings() } label: { Label("Translation", systemImage: "character.bubble").shown() }
                 }
                 NavigationLink { NotificationsSettings() } label: { Label("Notifications and sounds", systemImage: "bell.badge").shown() }
+                if let label = core.settings.object("auto_files").text("label").nonempty {
+                    NavigationLink { ArrivingFiles() } label: { Label { Text(verbatim:label) } icon: { Image(systemName:"photo.badge.arrow.down").shown() } }
+                }
                 if core.supportsMesh, !core.settings.object("mesh").isEmpty {
                     NavigationLink { RelaySettings() } label: {
                         Label("Bluetooth relays", systemImage: "antenna.radiowaves.left.and.right").shown()

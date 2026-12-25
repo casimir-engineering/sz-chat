@@ -7,11 +7,12 @@ struct Actions: View {
     @EnvironmentObject var core: Friends
     let item: JSON
     let key: String
+    var without: Set<String> = []
 
     var body: some View {
         let allowed = ["retry_item", "cancel_message", "accept_offer", "decline_offer", "cancel_transfer", "fetch_from_device", "fetch_from_friend",
                        "accept_request", "decline_request", "cancel_request", "approve_join", "deny_join"]
-        let actions = item.rows("actions").filter { allowed.contains($0.text("action")) }
+        let actions = item.rows("actions").filter { allowed.contains($0.text("action")) && !without.contains($0.text("action")) }
         HStack {
             ForEach(actions.indices, id: \.self) { i in
                 let action = actions[i]
@@ -370,6 +371,8 @@ struct Chat: View {
         case .edit: editing = (key,message.body); focused = true
         case .recall: goes = beginning(item); recalling = item
         case .delete: goes = beginning(item); deleting = [key]
+        case .decline: core.call("decline_offer",["transfer_id":item.text("transfer_id")])
+        case .stop: core.call("cancel_transfer",["transfer_id":item.text("transfer_id")])
         case .mark(let done): if done { marking = item } else { core.mark(item,done:false,in:id) }
         }
     }
