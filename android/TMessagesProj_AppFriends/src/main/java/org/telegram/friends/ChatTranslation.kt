@@ -3,6 +3,7 @@ package org.telegram.friends
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -45,6 +46,9 @@ internal fun TranslateChosen(chat: String, chosen: List<JSONObject>, translate: 
         TelegramButton(R.drawable.msg_translate, "Translate") { Translation.message(chat, items); done() }
 }
 
+/** The chat is translated, or shows what its app itself has translated. */
+internal fun shownTranslated(translate: JSONObject?) = translate?.optBoolean("on") == true || translate?.optBoolean("given") == true
+
 internal fun translateOffered(translate: JSONObject?) =
     Translation.single && translate?.string("language").orEmpty().isNotEmpty() && translate?.optBoolean("hidden") == true
 
@@ -52,7 +56,7 @@ internal fun translateOffered(translate: JSONObject?) =
 @Composable
 internal fun TranslateButton(chat: String, translate: JSONObject?) {
     if (translate == null || !translateOffered(translate)) return
-    val on = translate.optBoolean("on")
+    val on = shownTranslated(translate)
     TelegramButton(R.drawable.msg_translate, if (on) "Show original messages" else "Translate this chat") {
         if (on) Translation.turn(chat, false) else Translation.start(chat)
     }
@@ -63,7 +67,9 @@ internal fun TranslateButton(chat: String, translate: JSONObject?) {
 internal fun TranslateBar(chat: String, translate: JSONObject?) {
     val language = translate?.string("language").orEmpty()
     if (!Translation.single || translate == null || language.isEmpty() || translate.optBoolean("hidden") || Translation.state == null) return
-    val on = translate.optBoolean("on")
+    val on = shownTranslated(translate)
+    // Without a key and without our server there is nobody to ask.
+    if (!on && !Translation.chosen && !Translation.free) return
     val colors = MaterialTheme.colorScheme
     var app by remember(chat) { mutableStateOf<PluginApp?>(null) }
     LaunchedEffect(chat) {
@@ -90,9 +96,9 @@ internal fun TranslateBar(chat: String, translate: JSONObject?) {
                     if (Translation.all(it.id)) DropdownMenuItem({ Text("Stop translating all ${it.name} chats") }, { menu = false; Translation.app(it.id, false) })
                     else DropdownMenuItem({ Text("Translate all ${it.name} chats") }, { menu = false; Translation.start(chat, every = true) })
                 }
-                if (!on) DropdownMenuItem({ Text("Translate from the next message on") }, { menu = false; Translation.turn(chat, true, next = true) })
+                if (!on) DropdownMenuItem({ Text("Translate from the next message on") }, { menu = false; Translation.next(chat) })
                 DropdownMenuItem({ Text("Translate to another language") }, { menu = false; other = true })
-                DropdownMenuItem({ Text("Never translate ${shortName(language)}") }, { menu = false; Translation.never(language) })
+                DropdownMenuItem({ Text("Don’t translate ${shortName(language)}") }, { menu = false; Translation.never(language) })
                 DropdownMenuItem({ Text("Hide this bar in this chat") }, { menu = false; Translation.hide(chat) })
             }
         }
@@ -106,16 +112,28 @@ internal fun TranslateBar(chat: String, translate: JSONObject?) {
 /** Once for each linked app: all its chats, or only this one. A tap on the answer translates. */
 @Composable
 private fun AllOrThis(ask: Translation.Question) {
+    var engine by remember(ask) { mutableStateOf(ask.engine) }
     AlertDialog(onDismissRequest = Translation::dismiss, title = { Text("Translate to ${languageName(toLanguage())}") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             if (!ask.told) {
-                Text(whoGets(ask.engine), fontSize = 14.sp, lineHeight = 19.sp)
+                if (ask.ways.size > 1) for (way in ask.ways) Row(Modifier.fillMaxWidth().selectable(engine == way, role = Role.RadioButton) { engine = way }
+                    .padding(vertical = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    RadioButton(engine == way, onClick = null)
+                    Column(Modifier.weight(1f)) {
+                        Text(if (way == "relay") "Free" else "OpenRouter, with your key", fontSize = 16.sp)
+                        Text(whoGets(way), fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else Text(whoGets(engine), fontSize = 14.sp, lineHeight = 19.sp)
                 Spacer(Modifier.height(12.dp))
+                if (engine != ask.engine) {
+                    Text("Your other translated chats change to it too.", fontSize = 14.sp, lineHeight = 19.sp)
+                    Spacer(Modifier.height(12.dp))
+                }
             }
             Text("New messages arrive translated, older ones when you scroll to them.", fontSize = 14.sp, lineHeight = 19.sp)
             Spacer(Modifier.height(16.dp))
-            Button({ Translation.settle(true) }, Modifier.fillMaxWidth()) { Text("All ${ask.app.name} chats", textAlign = TextAlign.Center) }
-            OutlinedButton({ Translation.settle(false) }, Modifier.fillMaxWidth().padding(top = 4.dp)) { Text("Only this chat") }
+            Button({ Translation.settle(engine, true) }, Modifier.fillMaxWidth()) { Text("All ${ask.app.name} chats", textAlign = TextAlign.Center) }
+            OutlinedButton({ Translation.settle(engine, false) }, Modifier.fillMaxWidth().padding(top = 4.dp)) { Text("Only this chat") }
         }
     }, confirmButton = { TextButton(Translation::dismiss) { Text("Cancel") } })
 }

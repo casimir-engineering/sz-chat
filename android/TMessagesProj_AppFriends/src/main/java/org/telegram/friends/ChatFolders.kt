@@ -19,18 +19,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-
-@Composable
-private fun FolderRow(icon: Int, label: String, detail: String = "", enabled: Boolean = true, picture: String = "", open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = open)
-        .heightIn(min = 50.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (picture.isNotBlank()) FolderPicture(picture, 24.dp)
-        else Icon(painterResource(icon), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
-        Text(label, Modifier.weight(1f).padding(horizontal = 12.dp), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (detail.isNotEmpty()) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-    }
-}
-
 internal suspend fun changePicture(context: android.content.Context, change: suspend () -> Unit) {
     try { change() }
     catch (_: kotlinx.coroutines.TimeoutCancellationException) { pictureNotice(context) }
@@ -52,7 +40,7 @@ private data class FolderEdit(val base: Folders, val folder: ChatFolder?, val se
 
 @Composable
 internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>, initial: Set<String>?,
-                         open: () -> Unit, back: () -> Unit, plugins: PluginStore, shared: Boolean = false, only: String? = null) {
+                         open: () -> Unit, back: () -> Unit, plugins: PluginStore, library: ChatLibrary, shared: Boolean = false, only: String? = null) {
     val scope = rememberCoroutineScope()
     val base = store.state
     if (base == null) {
@@ -61,7 +49,7 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
         }
         return
     }
-    var query by remember { mutableStateOf("") }
+    val tree = rememberFolderTree(store, plugins)
     // With [only], this page is for that one folder.
     var edit by remember { mutableStateOf(initial?.let {
         val parent = base.named(store.tab).takeIf { nestedFolders() }
@@ -78,119 +66,9 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
                 if (editing.under == null) store.openFolder(saved?.id, plugins.tabs)
                 open()
             } else cancel()
-        } else Column {
-            Header("Chat folders", back = back)
-            LazyColumn(Modifier.padding(horizontal = 12.dp)) {
-                item { PluginAppsPanel(plugins, shared) }
-                item {
-                    FolderRow(R.drawable.msg_addfolder, "New folder") { edit = FolderEdit(base, null, emptySet()) }
-                    Text(if (shared) "Your folders are the same on all your devices. A chat can be in several folders."
-                        else "Folders organize chats on this device. A chat can be in several folders.",
-                        Modifier.padding(horizontal = 6.dp, vertical = 10.dp), fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    store.failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                }
-                item { ListSearch(query, base.items.size, Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) { query = it } }
-                val shown = base.items.filter { found(query, it.name) }
-                if (shown.isEmpty() && base.items.isNotEmpty()) item { NothingFound(Modifier.padding(horizontal = 6.dp)) }
-                items(shown, key = { it.id }) { item ->
-                    val siblings = base.inside(item.parent)
-                    val index = siblings.indexOf(item)
-                    Row(Modifier.fillMaxWidth().animateItem().padding(start = if (query.isBlank()) (20 * base.above(item).size.coerceAtMost(5)).dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            FolderRow(R.drawable.msg_folders, item.name, item.chats.count(plugins::shows).toString(), picture = item.picture) {
-                                edit = FolderEdit(base, item, item.chats)
-                            }
-                        }
-                        fun move(to: Int) { scope.launch { store.apply(base, listOf(if (nestedFolders()) placeFolder(item.id, item.parent, to) else folderAction("move", item.id, index = to))) } }
-                        // Moving one makes no sense while others are hidden.
-                        if (siblings.size > 1 && query.isBlank()) {
-                            TelegramButton(R.drawable.msg_go_up, "Move ${item.name} up", enabled = !store.busy && index > 0) { move(index - 1) }
-                            TelegramButton(R.drawable.msg_go_down, "Move ${item.name} down",
-                                enabled = !store.busy && index < siblings.lastIndex) { move(index + 1) }
-                        }
-                    }
-                    HorizontalDivider(Modifier.padding(start = 42.dp), thickness = 0.5.dp)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PluginAppsPanel(store: PluginStore, pictures: Boolean) {
-    val list by app.shenzhen.friends.plugin.FriendsHost.list.collectAsState()
-    // The friend whose chat carries the app. Null for an app that was connected by its own code.
-    fun sender(app: PluginApp): String? {
-        if (store.connections.any { it.peerId == app.peerId }) return null
-        val name = list?.entries("rows")?.firstOrNull { it.string("conversation_id") == app.peerId }?.string("title")
-        return name?.takeIf { it.isNotBlank() && it != app.name && it != app.peerId }
-    }
-    val scope = rememberCoroutineScope()
-    var pending by remember { mutableStateOf<Pair<PluginApp, Boolean>?>(null) }
-    var query by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var pictured by remember { mutableStateOf<PluginApp?>(null) }
-    val choosePicture = rememberPicturePicker { image -> pictured?.let { store.setPicture(it, image) } }
-    val action = pending
-    if (action != null) {
-        val (app, linked) = action
-        val friend = sender(app)
-        AlertDialog(onDismissRequest = { if (!busy) pending = null },
-            title = { Text(if (linked) "Link ${app.name}?" else "Unlink ${app.name}?") },
-            text = { Text(when {
-                linked && friend != null -> "$friend sends its conversations. They will have their own tab, " +
-                    "and your chat with $friend will be hidden until you unlink the app."
-                linked -> "Its conversations will have their own tab."
-                friend != null -> "Its tab will close, and your chat with $friend will be back in Chats. " +
-                    "Link it again to see its conversations."
-                else -> "Its tab will close. Link it again to see its conversations."
-            }) },
-            confirmButton = { TextButton(enabled = !busy, onClick = {
-                busy = true
-                scope.launch {
-                    try { store.link(app, linked); pending = null }
-                    catch (_: Exception) { }
-                    finally { busy = false }
-                }
-            }) { Text(if (linked) "Link app" else "Unlink") } },
-            dismissButton = { TextButton(enabled = !busy, onClick = { pending = null }) { Text("Cancel") } })
-    }
-    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-        Text("Apps", Modifier.padding(start = 6.dp, top = 8.dp, bottom = 4.dp),
-            fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        store.failure?.let { Text(it, Modifier.padding(6.dp), color = MaterialTheme.colorScheme.error) }
-        if (store.apps.isEmpty() && !store.loading) {
-            Text(if (appsInFolders()) "No apps yet. To add one, scan the QR code it shows." else "No apps have sent messages yet.", Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        ListSearch(query, store.apps.size, Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) { query = it }
-        val shown = store.apps.filter { found(query, it.name, sender(it).orEmpty()) }
-        if (shown.isEmpty() && store.apps.isNotEmpty()) NothingFound(Modifier.padding(horizontal = 6.dp))
-        shown.forEach { app ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (pictures && app.linked) Box(Modifier.padding(start = 6.dp, end = 12.dp)) {
-                    ChangeablePicture(app.ownIcon, "Use original picture", !busy, { pictured = app; choosePicture() }, {
-                        scope.launch { changePicture(context) { store.setPicture(app, null) } }
-                    }) { AppIcon(app.source, app.name, 42.dp, icon = app.icon) }
-                }
-                Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text(app.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                    sender(app)?.let {
-                        Text("From $it", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Text(((if (app.threadCount == 1) "1 conversation" else "${app.threadCount} conversations") +
-                        if (app.unread > 0) " · ${app.unread} unread" else "").asLabel(),
-                        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                TextButton(enabled = !busy, onClick = { pending = app to !app.linked }) {
-                    Text(if (app.linked) "Unlink" else if (sender(app) != null) "Review and link" else "Link")
-                }
-            }
-            if (app.linked) TranslateApp(app)
-            HorizontalDivider(thickness = 0.5.dp)
+        } else FolderTreePage(tree, plugins, library, directory, back, { edit = FolderEdit(store.state ?: base, it, it.chats) }) { parent ->
+            parent?.let { tree.open(it.id, true) }
+            edit = FolderEdit(store.state ?: base, null, emptySet(), parent, tab = IN_CHATS.takeIf { parent == null && folderTabs() && plugins.tabs.isNotEmpty() })
         }
     }
 }

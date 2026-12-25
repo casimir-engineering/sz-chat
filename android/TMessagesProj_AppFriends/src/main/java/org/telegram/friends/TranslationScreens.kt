@@ -344,7 +344,7 @@ internal fun TranslateApp(app: PluginApp) {
         Column(Modifier.weight(1f)) {
             Text("Translate all chats", fontSize = 16.sp)
             val to = state?.string("to").orEmpty().ifEmpty { phoneLanguage(state?.strings("languages").orEmpty()) }
-            Text("You see what others write in ${app.name} in ${languageName(to)}. You can turn a chat off in its info.",
+            Text("What others write there is shown in ${languageName(to)}.",
                 fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(on, onCheckedChange = null)

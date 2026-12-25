@@ -223,7 +223,7 @@ internal fun NameFolder(store: FolderStore, title: String, before: String, own: 
 }
 
 @Composable
-private fun DeleteFolders(store: FolderStore, library: ChatLibrary, folders: List<ChatFolder>, close: () -> Unit, done: () -> Unit) {
+internal fun DeleteFolders(store: FolderStore, library: ChatLibrary, folders: List<ChatFolder>, close: () -> Unit, done: () -> Unit) {
     val scope = rememberCoroutineScope()
     var tried by remember { mutableStateOf(false) }
     val only = folders.singleOrNull()

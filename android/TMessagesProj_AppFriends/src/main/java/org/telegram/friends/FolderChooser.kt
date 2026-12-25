@@ -26,8 +26,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-/** What was just done with folders, in words, and how to take it back. */
-internal class FolderChange(val text: String, val undo: suspend () -> Boolean)
+/** What was just done with folders, in words, and how to take it back. [waits]: taking it back waits until the library has time. */
+internal class FolderChange(val text: String, val waits: Boolean = false, val undo: suspend () -> Boolean)
 
 /** Which of [chats] are in this folder: all, some or none. */
 internal fun ChatFolder.holds(chats: Set<String>) = when (this.chats.count(chats::contains)) {
@@ -120,7 +120,7 @@ internal fun FolderChooser(store: FolderStore, chats: Set<String>, label: String
             LazyColumn(Modifier.weight(1f, fill = false).heightIn(min = with(LocalDensity.current) { highest.toDp() })
                 .onSizeChanged { if (it.height > highest) highest = it.height }, contentPadding = PaddingValues(bottom = 16.dp)) {
                 item(key = "new") {
-                    SheetAction(R.drawable.msg_addfolder, if (typed == null) "New folder" else "New folder “$typed”", !store.busy) {
+                    SheetAction(R.drawable.folder_new, if (typed == null) "New folder" else "New folder “$typed”", !store.busy) {
                         if (typed != null) save(typed) else if (wanted.isEmpty()) create() else save(then = create)
                     }
                 }
@@ -186,7 +186,7 @@ internal fun FolderChangeBar(store: FolderStore, modifier: Modifier) {
         if (store.changed === change) store.changed = null
     }
     Snackbar(modifier, action = {
-        TextButton(enabled = !store.busy && !undoing, onClick = {
+        TextButton(enabled = (change.waits || !store.busy) && !undoing, onClick = {
             undoing = true
             scope.launch {
                 val undone = try { change.undo() } finally { undoing = false }
@@ -194,5 +194,5 @@ internal fun FolderChangeBar(store: FolderStore, modifier: Modifier) {
                 else android.widget.Toast.makeText(context, "Couldn’t undo. Try again.", android.widget.Toast.LENGTH_SHORT).show()
             }
         }) { Text("Undo", color = MaterialTheme.colorScheme.inversePrimary) }
-    }) { Text(change.text, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+    }) { Text(change.text, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 2, overflow = TextOverflow.Ellipsis) }
 }

@@ -258,10 +258,14 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
     /** Out of [folder], into the one it is in, or back to the tab. */
     fun leave(folder: ChatFolder?) { tab = folder?.parent ?: under }
 
+    /** The folders had changed since the last request read them. */
+    private var outdated = false
+
     private suspend fun request(kind: String, fields: JSONObject): Boolean {
         if (busy) return false
         busy = true
         failure = null
+        outdated = false
         try {
             state = Folders.read(dispatch(kind, fields))
             // The tab of a linked app is no folder of the library.
@@ -273,6 +277,7 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
             throw cancel
         } catch (e: Exception) {
             val stale = (e as? FriendsException)?.code == "conflict"
+            outdated = stale
             failure = when ((e as? FriendsException)?.code) {
                 "conflict" -> "Folders changed. Review your selection again."
                 // The library says these so that the person can read them.
@@ -291,6 +296,21 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
     /** [fresh]: folders that the same plan has just made. They still go by their chats. */
     suspend fun apply(base: Folders, actions: List<JSONObject>, fresh: Set<String> = emptySet()): Boolean =
         request("chat_folders_apply", base.request(base.staying(actions, apps(), fresh), agent = false))
+    enum class Placed { YES, NO, CHANGED }
+    /**
+     * Moves folders on their own page, which itself says what didn't work. [actions] are for the newest folders; null if there is no such
+     * place any more. It waits its turn, and is sent once more if the folders had just changed.
+     */
+    suspend fun place(actions: (Folders) -> List<JSONObject>?): Placed {
+        repeat(2) {
+            while (busy) kotlinx.coroutines.delay(20)
+            val base = state ?: return Placed.NO
+            if (apply(base, actions(base) ?: return Placed.CHANGED)) return Placed.YES
+            failure = null
+            if (!outdated) return Placed.NO
+        }
+        return Placed.CHANGED
+    }
     /** Null [picture] takes it away. */
     suspend fun setPicture(folder: String, picture: JSONObject?) {
         dispatch("set_folder_picture", JSONObject().put("folder_id", folder).put("picture", picture ?: JSONObject().put("kind", "none")))

@@ -594,7 +594,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                 DropdownMenu(expanded = newChat, onDismissRequest = { newChat = false },
                     properties = PopupProperties(focusable = true),
                     modifier = Modifier.widthIn(min = 205.dp)) {
-                    if (base != null) MenuAction(R.drawable.msg_addfolder, "New folder") { newChat = false; folders(emptySet()) }
+                    if (base != null) MenuAction(R.drawable.folder_new, "New folder") { newChat = false; folders(emptySet()) }
                     if (groups != null) MenuAction(R.drawable.msg_groups_create, "New group") { newChat = false; newGroup() }
                     MenuAction(R.drawable.msg_addcontact, "Add friends") { newChat = false; addFriends() }
                 }

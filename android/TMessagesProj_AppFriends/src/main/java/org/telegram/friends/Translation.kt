@@ -83,6 +83,7 @@ internal object Translation {
         if (account != owner) {
             state = null
             question = null
+            asks = null
             secret = ""
             closed = true
             refused = false
@@ -123,7 +124,15 @@ internal object Translation {
     /** What OpenRouter said about [key]. */
     fun answered(key: String, accepted: Boolean) { if (key == secret) refused = !accepted }
 
-    suspend fun load() { state = FriendsHost.call("translate_state", JSONObject()) }
+    suspend fun load() {
+        state = FriendsHost.call("translate_state", JSONObject())
+        // Once: from here on a chat may offer it where nobody was chosen yet. The library then needs the reader's language.
+        val now = state ?: return
+        if (now.has("first") && !now.optBoolean("first")) try {
+            set(JSONObject().put("first", true).apply { if (now.string("to").isEmpty()) put("to", phoneLanguage(now.strings("languages"))) })
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { /* What was chosen isn't there just now. The next time it is. */ }
+    }
 
     suspend fun set(fields: JSONObject) { state = FriendsHost.call("translate_set", fields) }
 
@@ -147,7 +156,7 @@ internal object Translation {
     }
 
     /** A chat of a linked app that is to be translated: all chats there, or only this one? */
-    class Question(val chat: String, val app: PluginApp, val engine: String, val told: Boolean)
+    class Question(val chat: String, val app: PluginApp, val engine: String, val ways: List<String>, val told: Boolean)
     var question by mutableStateOf<Question?>(null)
         private set
 
@@ -160,27 +169,42 @@ internal object Translation {
     suspend fun appOf(chat: String): PluginApp? = if (!apps || !isAppRef(chat)) null else
         FriendsHost.call("plugin_apps", JSONObject()).entries("apps").map(PluginApp::decode).firstOrNull { it.linked && chat.startsWith("app:${it.id}:") }
 
+    /** Whether a move to our server would leave no other chat behind. */
+    private val moves get() = free && state?.optBoolean("keeps") == true
+
     /** Translates [chat]. In a linked app it asks once whether all chats there are meant, and with [every] always unless that was answered. */
-    fun start(chat: String, every: Boolean = false) = act {
+    fun start(chat: String, every: Boolean = false): Unit = act {
         load()
-        val engine = state?.string("engine").orEmpty()
+        // A linked app's own translations need nobody.
+        if (!chosen && !every && isAppRef(chat)) try { turnOn(chat); return@act }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { /* It has none here. */ }
+        if (!chosen) check(free)
+        // Nobody was chosen yet: it is our server then, once the person has read that.
+        val engine = state?.string("engine").orEmpty().ifEmpty { "relay" }
         val from = appOf(chat)
         when {
-            from == null || all(from.id) || !every && known("asked/$engine/${from.id}") -> turnOn(chat)
-            every && known("told/$engine") -> everywhere(from.id, chat)
-            else -> question = Question(chat, from, engine, known("told/$engine"))
+            from != null && !all(from.id) && (every || !chosen || !known("asked/$engine/${from.id}")) ->
+                if (chosen && every && known("told/$engine")) everywhere(from.id, chat)
+                else question = Question(chat, from, engine, if (engine == "openrouter" && moves) listOf("relay", engine) else listOf(engine), chosen && known("told/$engine"))
+            !chosen -> first { start(chat) }
+            else -> turnOn(chat)
         }
     }
 
+    /** Translates [chat] from its next message on. */
+    fun next(chat: String) = first { turn(chat, true, next = true) }
+
     fun dismiss() { question = null }
 
-    /** The answer to [question]: every chat of the app, or only this one. */
-    fun settle(every: Boolean) {
+    /** The answer to [question]: translated by [engine], in every chat of the app or only in this one. */
+    fun settle(engine: String, every: Boolean) {
         val asked = question ?: return
         question = null
         act {
+            if (engine != state?.string("engine")) choose(engine)
             if (every) everywhere(asked.app.id, asked.chat) else turnOn(asked.chat)
-            know("told/${asked.engine}", "asked/${asked.engine}/${asked.app.id}")
+            know("told/$engine", "asked/$engine/${asked.app.id}")
         }
     }
 
@@ -211,13 +235,18 @@ internal object Translation {
         finish(answer)
     }
 
+    /** [engine] translates from now on. The person has said yes to it. */
+    private suspend fun choose(engine: String) {
+        val to = state?.string("to").orEmpty().ifEmpty { phoneLanguage(state?.strings("languages").orEmpty()) }
+        set(JSONObject().put("engine", engine).put("agreed", true).put("on", true).put("to", to).apply { if (!chosen) put("all", false) })
+    }
+
     /** The person's answer to what [asks] waits for. */
     fun answer(yes: Boolean) {
         val next = asks ?: return
         asks = null
         if (yes) act {
-            val to = state?.string("to").orEmpty().ifEmpty { phoneLanguage(state?.strings("languages").orEmpty()) }
-            set(JSONObject().put("engine", "relay").put("agreed", true).put("on", true).put("all", false).put("to", to))
+            choose("relay")
             next()
         }
     }

@@ -235,7 +235,7 @@ private fun ColumnScope.PeekMessages(row: JSONObject, ready: Boolean, account: S
                     AlbumOr(shown, place, Modifier, null, {}) { item, inAlbum ->
                         MessageBubble(item, {}, live = false, canReply = false, onReply = {}, onForward = {}, onAction = {}, place = place,
                             inAlbum = inAlbum, oneTap = linked, quoteInYours = remember(item, rows) { translatedQuote(item, rows) },
-                            chatTranslated = data?.optJSONObject("translate")?.optBoolean("on") == true)
+                            chatTranslated = shownTranslated(data?.optJSONObject("translate")))
                     }
                 }
             }

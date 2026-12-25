@@ -106,7 +106,7 @@ internal fun FolderMover(store: FolderStore, folders: List<ChatFolder>, chats: S
             LazyColumn(Modifier.weight(1f, fill = false).heightIn(min = with(LocalDensity.current) { highest.toDp() })
                 .onSizeChanged { if (it.height > highest) highest = it.height }, contentPadding = PaddingValues(bottom = 16.dp)) {
                 item(key = "new") {
-                    SheetAction(R.drawable.msg_addfolder, if (typed == null) "New folder" else "New folder “$typed”", !store.busy) {
+                    SheetAction(R.drawable.folder_new, if (typed == null) "New folder" else "New folder “$typed”", !store.busy) {
                         if (typed == null) naming = true else scope.launch { move(null, typed) }
                     }
                 }

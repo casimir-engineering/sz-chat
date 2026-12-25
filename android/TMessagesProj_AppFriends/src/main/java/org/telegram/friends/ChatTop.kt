@@ -132,7 +132,7 @@ internal fun SearchAndTranslate(chat: String, translate: JSONObject?, searchable
         CallButton(call)
         return
     }
-    val on = translate?.optBoolean("on") == true
+    val on = shownTranslated(translate)
     var menu by remember(chat) { mutableStateOf(false) }
     Box {
         TelegramButton(R.drawable.ic_ab_other, "More options") { menu = true }

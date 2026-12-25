@@ -144,6 +144,7 @@ private sealed interface Page {
     data object Chats : Page
     data object Settings : Page
     data class Folders(val account: String, val from: Page, val initial: Set<String>? = null, val only: String? = null) : Page
+    data class LinkedApps(val from: Page) : Page
     data class Assistant(val from: Page) : Page
     data class Translation(val from: Page) : Page
     data object Profile : Page
@@ -175,6 +176,7 @@ private sealed interface Page {
         Chats -> "Chats"
         Settings -> "Settings"
         is Folders -> "Chat folders"
+        is LinkedApps -> "Linked apps"
         is Assistant -> "Assistant"
         is Translation -> "Translation"
         Profile -> "Profile"
@@ -349,6 +351,7 @@ private fun MessengerScreens() {
             "chat" -> if (group != null) Page.Group(account, group) else Page.Chat(chat ?: return)
             "chat info" -> if (chat != null && chat !in directory) Page.Chat(chat) else if (group != null) Page.GroupInfo(account, group, page) else Page.Details(Page.Chat(chat ?: return), account, null, page)
             "folders" -> Page.Folders(account, page)
+            "linked apps" -> Page.LinkedApps(page)
             "settings" -> Page.Settings
             "appearance" -> Page.Appearance
             "city" -> Page.Cities
@@ -515,6 +518,7 @@ private fun MessengerScreens() {
             is Page.Assistant -> { dismissInput(); page = current.from }
             is Page.Translation -> { dismissInput(); page = current.from }
             is Page.Folders -> { dismissInput(); page = current.from }
+            is Page.LinkedApps -> { dismissInput(); page = current.from }
             Page.Appearance, Page.Updates, Page.Notifications, Page.Storage, Page.Privacy, Page.Lock, Page.Calls, Page.Mesh, Page.PhoneAssistant -> page = Page.Settings
             Page.Cities -> page = Page.Appearance
             Page.AddFriends, is Page.NewGroup -> leave()
@@ -562,6 +566,7 @@ private fun MessengerScreens() {
                     (to == (from as? Page.Devices)?.from) ||
                     (to == (from as? Page.FriendsSee)?.from) ||
                     (to == (from as? Page.Folders)?.from) ||
+                    (to == (from as? Page.LinkedApps)?.from) ||
                     (to == (from as? Page.Assistant)?.from) ||
                     (to == (from as? Page.Translation)?.from) ||
                     (from != Page.Chats && to == Page.Settings)
@@ -597,7 +602,8 @@ private fun MessengerScreens() {
                             id, highlight -> page = Page.Chat(id, highlight)
                         }
                     }
-                    is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back, plugins, shared = folderChanges != null, only = current.only) }
+                    is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back, plugins, library, shared = folderChanges != null, only = current.only) }
+                    is Page.LinkedApps -> key(account) { LinkedApps(plugins, folderChanges != null, back) }
                     is Page.Assistant -> key(assistantOwner) {
                         AssistantChat(assistant, folders, library, assistantDirectory, back)
                     }
@@ -615,7 +621,7 @@ private fun MessengerScreens() {
                         ChatSettings(null, { page = Page.Profile }, { page = Page.Appearance },
                             { page = Page.Updates }, { page = Page.Devices(current) }, { page = Page.Notifications },
                             { page = Page.Storage }, { page = Page.Mesh },
-                            { page = Page.Folders(account, current) }, { launchAssistant(current, emptySet()) },
+                            { page = Page.Folders(account, current) }, { page = Page.LinkedApps(current) }, { launchAssistant(current, emptySet()) },
                             { page = Page.PhoneAssistant }, { page = Page.Translation(current) }, { page = Page.Privacy }, { page = Page.Lock }, { page = Page.Calls })
                     }
                     Page.Privacy -> key(account) { PrivacySettings(settingsData, { page = Page.FriendsSee(current) }, back) }
