@@ -10,7 +10,7 @@ use szfriends_core::store::TransferState;
 
 /// Pictures and previews asked for at a time.
 const AT_ONCE: i64 = 12;
-/// New photos and voice notes up to this size come by themselves.
+/// New photos up to this size come by themselves. A voice message is only got when a person asks for it.
 const BY_ITSELF: u64 = 10_000_000;
 /// Stickers up to this size also from before the app was linked.
 const STICKER: u64 = 2_000_000;
@@ -231,7 +231,7 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
             (facts.thumbnail_width, facts.thumbnail_height) = size.unwrap_or((320, 320));
         }
     }
-    let small = !on_tap && matches!(media["kind"].as_str(), Some("photo" | "voice")) && facts.file_size <= BY_ITSELF;
+    let small = !on_tap && media["kind"] == "photo" && facts.file_size <= BY_ITSELF;
     if !reply && (sticker || small && look == Look::New && !cleared) && facts.transfer_state == Some(Shown::WaitingForYou) {
         want(state, &app.facts.id, id, "original", thread, event, &found);
     }

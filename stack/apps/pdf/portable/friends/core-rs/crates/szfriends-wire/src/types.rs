@@ -264,6 +264,9 @@ pub mod tag {
     pub const PRESENCE: u8 = 67;
     /// MESSAGE: up to which SENT_AT of the other's messages its writer has read, to a friend who shares that too.
     pub const READ_TO: u8 = 68;
+    /// PING: what a linked app says of the moment, compact JSON, only to a device that shows it (`status::shows::NOTES`). An
+    /// older helper reads a plain PING.
+    pub const NOTE: u8 = 69;
 
     /// The tags only a fast-transfers session carries: never sent to a peer that did not negotiate them.
     pub fn is_fast_transfers(tag: u8) -> bool {

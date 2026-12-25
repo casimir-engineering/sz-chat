@@ -636,4 +636,12 @@ void PictureButton::focusOutEvent(QFocusEvent *event) {
 	_over->update();
 }
 
+QIcon iconOf(Avatar &view, qreal ratio) {
+	auto picture = QPixmap(view.size() * ratio);
+	picture.setDevicePixelRatio(ratio);
+	picture.fill(Qt::transparent);
+	view.render(&picture, {}, {}, QWidget::DrawChildren);
+	return QIcon(picture);
+}
+
 }

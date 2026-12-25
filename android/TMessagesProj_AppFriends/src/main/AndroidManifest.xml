@@ -58,6 +58,9 @@
         <receiver android:name=".MessageActionReceiver" android:exported="false" />
         <receiver android:name=".ConnectionCheckReceiver" android:exported="false" />
         <receiver android:name=".MuteEndReceiver" android:exported="false" />
+        <!-- Opens the app that needs the person, from a notification. Without a screen of its own. -->
+        <activity android:name=".NeedsYouActivity" android:exported="false" android:theme="@android:style/Theme.NoDisplay"
+            android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true" />
         <!-- Android's on-device MCP. The service and its list of functions are generated from PhoneAssistant.kt. -->
         <property android:name="android.app.appfunctions.app_metadata" android:resource="@xml/app_metadata" />
         <service android:name=".PhoneAssistantService" android:permission="android.permission.BIND_APP_FUNCTION_SERVICE"

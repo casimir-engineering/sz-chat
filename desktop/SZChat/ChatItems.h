@@ -80,8 +80,8 @@ struct ChatRow {
 };
 
 QAbstractButton *rowButton(const ChatRow &row, const Colors &c);
-// Above the chats of an open folder. It leaves the folder.
-QAbstractButton *folderRow(const QString &key, const QString &name, const Colors &c);
+// Above the chats of an open folder. It goes back to the folder around it, or to the main list.
+QAbstractButton *folderRow(const QString &key, const QString &name, const QString &outer, const Colors &c);
 QJsonObject groupItem(const QJsonObject &message);
 
 // What a message answers, whether the chat says so itself or the text starts with it.

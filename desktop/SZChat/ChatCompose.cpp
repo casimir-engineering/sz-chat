@@ -132,6 +132,7 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 	mentions.box->setObjectName(u"mentions"_q);
 	mentions.box->setAccessibleName(tr("Members"));
 	mentions.box->setFocusPolicy(Qt::NoFocus);
+	mentions.box->setIconSize({ st::icon, st::icon });
 	mentions.box->hide();
 	connect(mentions.box, &QListWidget::itemClicked, this, &State::takeSuggestion);
 	written->addWidget(mentions.box);
@@ -434,15 +435,20 @@ void ChatWindow::State::stopExtras() {
 	composer->setFocus();
 }
 
-// Those who were chosen from the list and are still in the text, in its order.
-static QJsonArray mentioned(const QJsonArray &chosen, const QString &text) {
-	auto places = QMap<qsizetype, QJsonValue>();
-	for (const auto value : chosen) {
-		const auto at = text.indexOf(u'@' + value[u"name"].toString());
-		if (at >= 0) places.insert(at, value);
-	}
+// Those of the chosen people whose “@Name” is still in the text, in its order.
+static QJsonArray mentionedIn(const QString &text, QJsonArray chosen) {
 	auto result = QJsonArray();
-	for (const auto &value : std::as_const(places)) result.append(value);
+	for (auto at = text.indexOf(u'@'); at >= 0; at = text.indexOf(u'@', at + 1)) {
+		auto best = -1;
+		auto length = qsizetype(0);
+		for (auto i = 0; i < chosen.size(); ++i) {
+			const auto name = chosen[i][u"name"].toString();
+			if (name.size() <= length || !QStringView(text).mid(at + 1).startsWith(name)) continue;
+			best = i;
+			length = name.size();
+		}
+		if (best >= 0) result.append(chosen.takeAt(best));
+	}
 	return result;
 }
 
@@ -486,7 +492,7 @@ void ChatWindow::State::sendDraft() {
 		if (!quote.isEmpty()) args.insert(u"quote_item_id"_q, quote);
 		const auto whole = text || !quote.isEmpty();
 		if (whole) args.insert(u"text"_q, body);
-		if (linked && text) if (const auto people = mentioned(draft.mentions, body); !people.isEmpty()) args.insert(u"mentions"_q, people);
+		if (linked && text) if (const auto people = mentionedIn(body, draft.mentions); !people.isEmpty()) args.insert(u"mentions"_q, people);
 		if (!draft.paths.isEmpty()) {
 			auto files = QJsonArray();
 			for (const auto &path : draft.paths) {
@@ -761,17 +767,19 @@ static QString mentionWord(const QPlainTextEdit *edit, int *start = nullptr) {
 }
 
 // In the person’s own groups: the members, as far as this device knows them, and whoever wrote what is shown.
-QStringList ChatWindow::State::mentionNames() const {
-	auto result = QStringList();
-	const auto add = [&](const QString &name) {
-		if (!name.isEmpty() && !result.contains(name)) result.append(name);
+QJsonArray ChatWindow::State::mentionPeople() const {
+	auto result = QJsonArray();
+	// Two people of a linked chat can have the same name. The ID tells them apart there.
+	const auto add = [&](const QString &name, const QString &key = {}, const QJsonObject &avatar = {}) {
+		const auto person = QJsonObject{ { u"id"_q, key }, { u"name"_q, name }, { u"avatar"_q, avatar } };
+		if (!name.isEmpty() && !result.contains(person)) result.append(person);
 	};
 	const auto guest = grouped && str(conversation, "distribution") == u"owner" && !flag(conversation, "is_creator");
 	const auto people = mentions.chat == id ? mentions.list : grouped ? conversation[u"members"].toArray() : QJsonArray();
 	for (const auto value : people) {
 		const auto person = value.toObject();
 		if (flag(person, "self") || flag(person, "left") || (guest && !flag(person, "creator"))) continue;
-		add(str(person, "name"));
+		add(str(person, "name"), grouped ? QString() : str(person, "id"), obj(person, "avatar"));
 	}
 	if (guest) for (const auto value : shownItems()) {
 		const auto item = value.toObject();
@@ -804,19 +812,26 @@ void ChatWindow::State::suggestMembers() {
 			suggestMembers();
 		});
 	}
-	const auto names = mentionNames();
+	const auto known = mentionPeople();
 	mentions.box->clear();
-	for (const auto &name : names) {
-		if (!ListSearch::matches(name, word.mid(1))) continue;
-		mentions.box->addItem(name);
+	for (const auto value : known) {
+		const auto person = value.toObject();
+		if (!ListSearch::matches(str(person, "name"), word.mid(1))) continue;
+		const auto item = new QListWidgetItem(str(person, "name"), mentions.box);
+		item->setData(Qt::UserRole, person);
+		if (!grouped) {
+			// Two people can have the same name.
+			auto face = Avatar(obj(person, "avatar"), str(person, "name"), st::icon);
+			item->setIcon(iconOf(face, w->devicePixelRatioF()));
+		}
 		if (mentions.box->count() == 30) break;
 	}
-	if (names.isEmpty() && (!whole || mentions.known)) {
+	if (known.isEmpty() && (!whole || mentions.known)) {
 		const auto nobody = new QListWidgetItem(tr("No members found"), mentions.box);
 		nobody->setFlags(Qt::NoItemFlags);
 	}
 	if (!mentions.box->count()) return;
-	mentions.box->setCurrentRow(names.isEmpty() ? -1 : 0);
+	mentions.box->setCurrentRow(known.isEmpty() ? -1 : 0);
 	mentions.box->setFixedHeight(std::min(mentions.box->count(), 5) * mentions.box->sizeHintForRow(0) + st::gap);
 	mentions.box->show();
 }
@@ -830,17 +845,13 @@ void ChatWindow::State::takeSuggestion() {
 	auto cursor = composer->textCursor();
 	cursor.setPosition(start);
 	cursor.setPosition(start + int(word.size()), QTextCursor::KeepAnchor);
+	const auto person = item->data(Qt::UserRole).toJsonObject();
+	if (!str(person, "id").isEmpty()) {
+		drafts[draftKey].mentions.append(QJsonObject{ { u"id"_q, str(person, "id") }, { u"name"_q, str(person, "name") } });
+	}
 	const auto spaced = composer->document()->characterAt(start + int(word.size())) == u' ';
 	cursor.insertText(u"@"_q + item->text() + (spaced ? QString() : u" "_q));
 	if (spaced) cursor.movePosition(QTextCursor::NextCharacter);
 	composer->setTextCursor(cursor);
-	if (!grouped) for (const auto value : std::as_const(mentions.list)) {
-		const auto person = value.toObject();
-		if (flag(person, "self") || str(person, "name") != item->text() || str(person, "id").isEmpty()) continue;
-		const auto entry = QJsonObject{ { u"id"_q, str(person, "id") }, { u"name"_q, item->text() } };
-		auto &chosen = drafts[draftKey].mentions;
-		if (!chosen.contains(entry)) chosen.append(entry);
-		break;
-	}
 	composer->setFocus();
 }

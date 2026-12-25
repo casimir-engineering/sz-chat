@@ -157,6 +157,7 @@ const CAPABILITIES: &[&str] = &[
     plugins::contacts::CAPABILITY,
     "chats.delete",
     "chat.coming",
+    "chat.notes",
     plugins::needs::CAPABILITY,
     plugins::link::CAPABILITY,
     "messages.cancel",

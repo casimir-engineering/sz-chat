@@ -1,0 +1,829 @@
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-core/src/presentation/items.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-core/src/presentation/items.rs
+index 2480791..44029f1 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-core/src/presentation/items.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-core/src/presentation/items.rs
+@@ -276,6 +276,8 @@ impl SnapshotBuilder {
+             }
+             previous = Some(item.sent_at);
+             entry.insert("highlighted".into(), json!(highlight_item_id == Some(item.item_id.as_str())));
++            // For a client that groups by time: `time_label` is null within a burst, and has only minutes.
++            entry.insert("sent_ms".into(), json!((item.sent_at * 1000.0).round() as i64));
+             result.push(Value::Object(entry));
+         }
+         result
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-core/src/store/linked.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-core/src/store/linked.rs
+index d3ffb7a..a76d430 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-core/src/store/linked.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-core/src/store/linked.rs
+@@ -129,9 +129,11 @@ pub fn is_quiet(body: &str) -> bool {
+     says(body, &QUIET)
+ }
+ 
+-/// Whether a sleeping device is worth waking for it: a message, or someone who asks to become a contact.
++/// Whether a sleeping device is worth waking for it: a message, someone who asks to become a contact, or an app that
++/// needs the person.
+ pub fn is_news(body: &str) -> bool {
+     !is_quiet(body) || (says(body, &["\"kind\":\"request\""]) && says(body, &["\"state\":\"waiting\""]))
++        || (says(body, &["\"kind\":\"app\""]) && says(body, &["\"alert\":true"]))
+ }
+ 
+ /// Whether the line that ends `body` is an app's and has one of `fields` itself: what a card in it or the words of a
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/freedesktop.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/freedesktop.rs
+index 350a866..76003e0 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/freedesktop.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/freedesktop.rs
+@@ -304,6 +304,7 @@ mod tests {
+             body: "<b>bold</b> & more".into(),
+             time: "2026-10-21T08:12:03Z".into(),
+             reply: None,
++            needs_you: None,
+             open: Open { url: "shenzhen3d://friends/conversation/c_mei".into(), app_id: "x".into(), app_path: None },
+         }
+     }
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/mod.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/mod.rs
+index 356f5ef..aa8f514 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/mod.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/mod.rs
+@@ -48,7 +48,7 @@ pub struct Reply {
+ pub struct Request {
+     /// `message:<item id>`, `file:<transfer id>`, `request:<conversation id>:<n>`, `join:<join id>`, `link:<id>`.
+     pub key: String,
+-    /// `message`, `file`, `request`, `link`, `join`.
++    /// `message`, `file`, `request`, `link`, `join`, `needs_you`.
+     pub kind: &'static str,
+     /// `messages`, `files`, `requests`.
+     pub channel: &'static str,
+@@ -60,6 +60,8 @@ pub struct Request {
+     pub time: String,
+     pub reply: Option<Reply>,
+     pub open: Open,
++    /// With `needs_you`: the request as the chat list has it.
++    pub needs_you: Option<serde_json::Value>,
+ }
+ 
+ impl Request {
+@@ -78,6 +80,9 @@ impl Request {
+                 request["history_id"]=serde_json::json!(format!("h{seq}"));
+             }
+         }
++        if let Some(row) = &self.needs_you {
++            request["needs_you"] = row.clone();
++        }
+         request
+     }
+ }
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/toast.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/toast.rs
+index a69a9c6..90193ee 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/toast.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/toast.rs
+@@ -67,6 +67,7 @@ mod tests {
+             body: body.into(),
+             time: "2026-10-21T08:12:03Z".into(),
+             reply: None,
++            needs_you: None,
+             open: Open {
+                 url: "shenzhen3d://friends/conversation/c_mei".into(),
+                 app_id: "com.shenzhen3d.viewer".into(),
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/windows.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/windows.rs
+index 31da74b..5967955 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/windows.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/windows.rs
+@@ -127,6 +127,7 @@ mod tests {
+             body: "Can you check the bracket?".into(),
+             time: "2026-10-21T08:12:03Z".into(),
+             reply: None,
++            needs_you: None,
+             open: Open {
+                 url: "shenzhen3d://friends/conversation/c_toast_test".into(),
+                 app_id: "com.shenzhen3d.viewer".into(),
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/message_paths.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/message_paths.rs
+index 3558f7c..ac48cf4 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/message_paths.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/message_paths.rs
+@@ -46,7 +46,7 @@ impl State {
+     }
+ 
+     /// Whether the other side's system acknowledged what we wrote on session `id`, whatever the app there does.
+-    fn reached(&self, id: u64) -> Option<bool> {
++    pub(in crate::service) fn reached(&self, id: u64) -> Option<bool> {
+         let meta = &self.sessions.map.get(&id)?.meta;
+         match (&meta.iroh_rx, meta.tcp_fd) {
+             (Some(rx), _) => Some(meta.asked.is_none_or(|before| (rx.0)() > before)),
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/mod.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/mod.rs
+index 952b821..fd67da6 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/mod.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/mod.rs
+@@ -143,6 +143,8 @@ const CAPABILITIES: &[&str] = &[
+     "chat.plugins",
+     "chat.plugins2",
+     "chats.linked",
++    plugins::needs::CAPABILITY,
++    plugins::link::CAPABILITY,
+     "messages.cancel",
+     "mentions",
+     "devices",
+@@ -389,7 +391,7 @@ impl Presentation for Service {
+         if !mesh::chat_app(&client.app_id) {
+             // Another app this phone's Friends serves never hears of these.
+             let own =
+-                [plugins::shelf::CAPABILITY, "feedback.v1", "chats.channels", "translate.v1", "translate.v2", "voice.text.v1"];
++                [plugins::shelf::CAPABILITY, plugins::needs::CAPABILITY, plugins::link::CAPABILITY, "feedback.v1", "chats.channels", "translate.v1", "translate.v2", "voice.text.v1"];
+             let others: Vec<&String> = self.capabilities.iter().filter(|c| !own.contains(&c.as_str())).collect();
+             return json!({"capabilities": others, "strings": strings.static_strings()});
+         }
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/nearby/last_known.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/nearby/last_known.rs
+index d49b408..4045623 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/nearby/last_known.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/nearby/last_known.rs
+@@ -1,5 +1,5 @@
+-//! Dialing the addresses a device was last known at (ADR 0032): a friend something waits for, or another of our
+-//! devices, with no session or one that leaves our messages unanswered. Every address it said over an authenticated
++//! Dialing the addresses a device was last known at (ADR 0032): a friend something waits for, one whose link an app in
++//! front shows (plugins/link.rs), or another of our devices, with no session or one that leaves our messages unanswered. Every address it said over an authenticated
+ //! session (LAN and public, IPv4 and IPv6) is asked at once over iroh, without waiting for the LAN's discovery or the
+ //! Friends host, and never over a relay (`known.rs` dials addresses a code or a request gave). Whoever holds the address now cannot answer unless it holds the device's iroh key, and IK then proves the Friends
+ //! identity. Both sides do it, so a phone a push just woke reaches the computer, or the computer the phone.
+@@ -180,11 +180,12 @@ impl State {
+                 continue;
+             }
+             let waiting = (self.has_deliverable(&person) && !self.left_to_mailbox(&person))
+-                || !self.store.unfinished_incoming_transfers(conversation).unwrap_or_default().is_empty();
++                || !self.store.unfinished_incoming_transfers(conversation).unwrap_or_default().is_empty()
++                || self.link_shown(conversation);
+             if !waiting && !(woken && index < WOKEN_FOR) {
+                 continue;
+             }
+-            let looking = self.notify_focused(conversation);
++            let looking = self.notify_focused(conversation) || self.link_shown(conversation);
+             if let (Some(device), true) = (person.identity_key, person.static_key.is_some()) {
+                 let options = self.ik_options(&person, RouteMethod::Lan);
+                 let plan = plan(Purpose::Friend, conversation.clone(), options);
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/notifications.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/notifications.rs
+index 992826b..8a6c036 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/notifications.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/notifications.rs
+@@ -23,7 +23,7 @@ use szfriends_core::store::quotes::own_words;
+ use szfriends_core::store::sync_log::YOU;
+ use szfriends_core::store::{unix_now, Relation, Store, TransferState};
+ 
+-use super::plugins::chats;
++use super::plugins::{chats, needs};
+ use super::views::ViewKind;
+ use super::State;
+ use crate::notify::prefs::{Prefs, Target};
+@@ -303,7 +303,7 @@ impl State {
+             key: format!("{thread}:{seq}:{mid}"), kind: "group", channel: "messages",
+             conversation_id: None, thread, title, body,
+             time: szfriends_core::presentation::time::rfc3339(sent),
+-            reply: None, open: self.notify_open(None),
++            reply: None, open: self.notify_open(None), needs_you: None,
+         });
+     }
+ 
+@@ -321,6 +321,7 @@ impl State {
+         }
+         if dirty || items {
+             self.notify_linked_requests();
++            self.notify_needs_you(now);
+             self.notify_scan_people(now, &links);
+             self.notify_scan_joins(now);
+             self.notify_withdraw_read();
+@@ -762,6 +763,7 @@ impl State {
+             time: szfriends_core::presentation::time::rfc3339(newest.sent_at),
+             reply,
+             open: self.notify_open(Some(&conversation)),
++            needs_you: None,
+         })
+     }
+ 
+@@ -852,6 +854,7 @@ impl State {
+                 time: szfriends_core::presentation::time::rfc3339(now),
+                 reply: None,
+                 open: self.notify_open(Some(&conversation)),
++                needs_you: None,
+             };
+             self.notify.post(request);
+         }
+@@ -880,11 +883,42 @@ impl State {
+                 time: szfriends_core::presentation::time::rfc3339(request.at as f64 / 1000.0),
+                 reply: None,
+                 open: self.notify_open(Some(&request.id)),
++                needs_you: None,
+             };
+             self.notify.post(post);
+         }
+     }
+ 
++    /// Linked apps that can't go on without the person: each request once, and once more for each reminder. Muted or not.
++    fn notify_needs_you(&mut self, now: f64) {
++        let (new, old) = needs::news(self, self.notify.may_post());
++        for thread in old {
++            // Also one from before a restart, which nothing here remembers.
++            self.notify.delivered.insert(thread.clone(), false);
++            self.notify.withdraw(&thread);
++        }
++        for row in new {
++            let text = |key: &str| row[key].as_str().unwrap_or("").to_owned();
++            let thread = format!("{}{}", needs::THREAD, text("app_id"));
++            if let Some(chat) = row["chat"].as_str() {
++                self.notify.withdraw(chat);
++            }
++            self.notify.post(Request {
++                key: format!("{thread}:{}:{}", text("id"), row["reminder"]),
++                kind: "needs_you",
++                channel: "messages",
++                conversation_id: row["chat"].as_str().map(str::to_owned),
++                thread,
++                title: text("title"),
++                body: text("text"),
++                time: szfriends_core::presentation::time::rfc3339(now),
++                reply: None,
++                open: self.notify_open(row["chat"].as_str()),
++                needs_you: Some(row),
++            });
++        }
++    }
++
+     /// Computers and phones that asked to join since the last pass.
+     fn notify_scan_joins(&mut self, now: f64) {
+         let requests = self.join_request_facts(now);
+@@ -911,6 +945,7 @@ impl State {
+                 time: szfriends_core::presentation::time::rfc3339(join.received_at),
+                 reply: None,
+                 open: self.notify_open(None),
++                needs_you: None,
+             };
+             self.notify.post(request);
+         }
+@@ -922,7 +957,7 @@ impl State {
+             .notify
+             .delivered
+             .iter()
+-            .filter(|(t, _)| t.as_str() != JOIN_THREAD && !t.starts_with("group:"))
++            .filter(|(t, _)| t.as_str() != JOIN_THREAD && !t.starts_with("group:") && !t.starts_with(needs::THREAD))
+             .map(|(t, s)| (t.clone(), *s))
+             .collect();
+         for (thread, seen_unread) in threads {
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/online.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/online.rs
+index 8f27e4e..e0bcc2d 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/online.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/online.rs
+@@ -513,6 +513,7 @@ impl State {
+             })
+             .filter(|p| {
+                 (self.has_deliverable(p) && !self.left_to_mailbox(p))
++                    || self.link_shown(&p.conversation_id)
+                     || !self.store.unfinished_incoming_transfers(&p.conversation_id).unwrap_or_default().is_empty()
+                     || groups.is_some_and(|mine| !self.store.group_devices_told(&p.conversation_id, &mine))
+             });
+@@ -524,7 +525,7 @@ impl State {
+             wanted.extend(person.identity_key);
+             // Each of their other computers too: whichever one is online answers (nearby/friend_devices.rs).
+             wanted.extend(self.friend_other_devices(person).iter().map(|d| d.device_key));
+-            if self.looked_at_while_away(person) {
++            if self.looked_at_while_away(person) || self.link_shown(&person.conversation_id) {
+                 watched.extend_from_slice(&wanted[first..]);
+             }
+         }
+@@ -588,6 +589,11 @@ impl State {
+         self.online.as_ref().is_some_and(|online| online.available) && !self.mobile_data_off()
+     }
+ 
++    /// No connection to a host, so probably no Internet here.
++    pub(crate) fn lacks_host(&self) -> bool {
++        self.online.is_some() && !self.tries_online()
++    }
++
+     /// Without a connection of our own nobody is tried: that counts as a failed try at
+     /// the first look (`timers.rs`, every 30 s at the latest) after as long as one takes.
+     fn note_cannot_try(&mut self, to_reach: Vec<String>) {
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/online_off.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/online_off.rs
+index 1d09536..967fb47 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/online_off.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/online_off.rs
+@@ -53,6 +53,11 @@ impl State {
+         false
+     }
+ 
++    /// Nothing is known of the Internet here.
++    pub(crate) fn lacks_host(&self) -> bool {
++        false
++    }
++
+     /// Nobody wakes this device from the Internet.
+     pub(crate) fn expects_caller(&self, _person: &szfriends_core::store::Person) -> bool {
+         false
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins.rs
+index 7c4639f..ea34a12 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins.rs
+@@ -5,8 +5,10 @@ mod address;
+ mod card;
+ pub(super) mod chats;
+ mod connect;
++pub(super) mod link;
+ mod media;
+ mod more;
++pub(super) mod needs;
+ mod person;
+ pub(super) mod shelf;
+ 
+@@ -233,6 +235,12 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
+         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+             .map_err(internal)?;
+     }
++    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_needs'", [])? {
++        tx.execute_batch(&(needs::SCHEMA.to_owned() + &counted(&["szp_needs"]))).map_err(internal)?;
++        let again = linked::carries(needs::CARRIED);
++        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
++            .map_err(internal)?;
++    }
+     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM szp_pending)", [], |r| r.get::<_, bool>(0)).map_err(internal)? {
+         return tx.commit().map_err(internal);
+     }
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/chats.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/chats.rs
+index 1210f1e..c93147d 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/chats.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/chats.rs
+@@ -50,7 +50,7 @@ pub(super) fn icon(state: &State, app: &str, data: Option<String>, at: i64) -> O
+ }
+ 
+ /// The linked apps, or one of them.
+-fn linked_apps(state: &State, only: Option<&str>) -> Result<Vec<App>> {
++pub(super) fn linked_apps(state: &State, only: Option<&str>) -> Result<Vec<App>> {
+     let c = state.store.connection();
+     let mut q = c
+         .prepare(&format!(
+@@ -141,6 +141,16 @@ impl<'c> Reader<'c> {
+     }
+ }
+ 
++pub(super) fn reference(app: &str, thread: &str) -> String {
++    format!("{REF}{app}:{thread}")
++}
++
++/// A linked chat's name and picture; `None` when there is none by that ID.
++pub(super) fn shown(state: &State, id: &str) -> Result<Option<LinkedChat>> {
++    let Ok((app, thread)) = find(state, id) else { return Ok(None) };
++    Ok(Reader::new(state.store.connection())?.chat(state, &app, &thread)?.map(|(chat, _)| chat))
++}
++
+ /// One message as the store has it.
+ struct Row {
+     seq: i64,
+@@ -519,6 +529,8 @@ pub(in crate::service) fn list(state: &State, builder: &SnapshotBuilder, shown:
+         }
+     }
+     list["more_linked"] = json!(more);
++    needs::describe(state, builder, list);
++    link::describe(state, builder, list);
+     if linked.is_empty() {
+         return;
+     }
+@@ -780,16 +792,18 @@ pub(super) fn settle_reads(state: &mut State) -> Result<()> {
+ /// Tells each linked app once that this library knows more than text.
+ pub(super) fn greet(state: &mut State) -> Result<()> {
+     let c = state.store.connection();
++    // 3: what an app says for older ones about signing in is not needed here.
++    let level = 2 + i64::from(state.clients.values().any(|c| c.audience.has(needs::CAPABILITY)));
+     let new: Vec<(String, String, String)> = c
+         .prepare(&format!(
+             "SELECT a.app,a.peer,a.source FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer
+-            WHERE a.linked=1 AND a.told<2 AND {USABLE}"
++            WHERE a.linked=1 AND a.told<?1 AND {USABLE}"
+         ))
+-        .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
++        .and_then(|mut q| q.query_map([level], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
+         .map_err(internal)?;
+     for (app, peer, source) in new {
+-        state.store.connection().execute("UPDATE szp_apps SET told=2 WHERE app=?1", [&app]).map_err(internal)?;
+-        let meta = json!({"kind":"hello","source":source,"level":2,"timestamp_ms":now()});
++        state.store.connection().execute("UPDATE szp_apps SET told=?2 WHERE app=?1", params![app, level]).map_err(internal)?;
++        let meta = json!({"kind":"hello","source":source,"level":level,"timestamp_ms":now()});
+         state.send_text(&peer, format!("Hello{MARK}{meta}"), format!("szp2.hello.{}", media::new_id()))?;
+     }
+     Ok(())
+@@ -983,6 +997,10 @@ pub(in crate::service) fn intent(state: &mut State, client: u64, kind: &str, req
+         "accept_offer" | "cancel_transfer" => req["transfer_id"].as_str(),
+         _ => None,
+     };
++    if kind == "needs_you_tap" {
++        let shown = state.clients.get(&client).is_some_and(|c| c.is_chat_app()) && !state.removed_computer();
++        return Some(if shown { needs::tap(state, req) } else { Err(IntentError::new("not_allowed")) });
++    }
+     if kind == shelf::INTENT {
+         let shown = state.clients.get(&client).is_some_and(|c| c.is_chat_app()) && !state.removed_computer();
+         return Some(if shown { shelf::answer(state, client, &id.to_owned(), req) } else { Err(IntentError::new("not_allowed")) });
+@@ -1570,7 +1588,7 @@ pub(in crate::service) fn note(state: &State, builder: &SnapshotBuilder, seq: i6
+     let (chat, _) = Reader::new(c).ok()?.chat(state, &app, &thread).ok()??;
+     let row = c.query_row(&format!("{ROW} WHERE i.seq=?1"), [seq], row).ok()?;
+     let sender = row.sender.clone();
+-    let quiet = seen || chat.muted || row.own();
++    let quiet = seen || chat.muted || row.own() || needs::covers(state, &app.facts.id, &thread);
+     let item = item(state, builder, &app, &thread, &chat, row, Look::Row)?;
+     let text = builder.linked_said(&item);
+     let text = if chat.group && !sender.is_empty() { format!("{sender}: {text}") } else { text };
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/connect.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/connect.rs
+index 8b4d21e..77f7e0a 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/connect.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/connect.rs
+@@ -70,6 +70,7 @@ pub(crate) struct Connects {
+     pub(in crate::service) quoting: Option<String>,
+     /// When a view changes by itself: a request that nobody answered in time.
+     pub(super) due: std::cell::RefCell<Option<i64>>,
++    pub(super) links: super::link::Links,
+ }
+ 
+ impl Connects {
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/link.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/link.rs
+new file mode 100644
+index 0000000..ed77577
+--- /dev/null
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/link.rs
+@@ -0,0 +1,175 @@
++//! Whether the person's computer that runs a linked app's connector can be heard from here (plugins/PROTOCOL.md, **Is the
++//! link working?**). Looked at only while an app that shows it is in front. Never an old "ok": who stood still, or
++//! changed the network, asks again first.
++use super::chats::App;
++use super::*;
++use std::time::{Duration, Instant};
++use szfriends_core::presentation::SnapshotBuilder;
++use szfriends_core::wire::{Frame, FrameType};
++
++pub(in crate::service) const CAPABILITY: &str = "link_state";
++/// Silent for so long, it is down.
++const SILENT: i64 = 120_000;
++/// How often a quiet link is asked, and how long the answer may take.
++const ASK_EVERY: Duration = Duration::from_secs(20);
++const ANSWER: Duration = Duration::from_secs(8);
++/// Ticks come every second: after such a gap this device slept.
++const SLEPT: i64 = 10_000;
++/// Without a host for so long, this device itself has no Internet.
++const NO_INTERNET: i64 = 20_000;
++/// An app is told a newer sign of life at least this often, and the disk keeps it.
++const TOLD_EVERY: i64 = 45_000;
++
++/// The last sign of life of each connector's computer.
++const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS szp_links(peer TEXT PRIMARY KEY NOT NULL,heard INTEGER NOT NULL)";
++
++#[derive(Default)]
++struct Link {
++    session: Option<u64>,
++    /// Heard since this device last slept, changed the network or began to look.
++    sure: bool,
++    asked: Option<Instant>,
++    heard: i64,
++    looking: i64,
++    /// What the apps were told, and which sign of life came with it.
++    told: (&'static str, i64),
++}
++
++#[derive(Default)]
++pub(in crate::service) struct Links {
++    of: std::collections::BTreeMap<String, Link>,
++    at: i64,
++    generation: u64,
++    no_host: Option<i64>,
++}
++
++impl Link {
++    /// `ok`, `starting`, `down`, or nothing to say.
++    fn state(&self, now: i64, offline: bool) -> &'static str {
++        if self.session.is_some() && self.sure && now - self.heard <= SILENT {
++            "ok"
++        } else if self.heard == 0 || self.session.is_none() && offline {
++            "" // no Internet here, or never talked to it itself: another device of the person's does
++        } else if now - self.heard.max(self.looking) <= SILENT {
++            "starting"
++        } else {
++            "down"
++        }
++    }
++}
++
++impl State {
++    /// Whether an app in front shows how this contact's computer is doing, so that a link to it is wanted.
++    pub(in crate::service) fn link_shown(&self, conversation: &str) -> bool {
++        self.connects.links.of.contains_key(conversation) && !self.phone_in_background()
++    }
++
++    /// Every second.
++    pub(in crate::service) fn link_tick(&mut self) {
++        if !self.clients.values().any(|c| c.audience.has(CAPABILITY)) {
++            self.connects.links = Links::default();
++            return;
++        }
++        if self.phone_in_background() {
++            return; // the gap says it when the app is back
++        }
++        let _ = self.link_look();
++    }
++
++    fn link_look(&mut self) -> Result<()> {
++        let now = now();
++        let c = self.store.connection();
++        if !exists(c, "SELECT 1 FROM sqlite_master WHERE name='szp_apps'", [])? {
++            return Ok(());
++        }
++        let peers: Vec<String> = c
++            .prepare(&format!("SELECT DISTINCT a.peer FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer WHERE a.linked=1 AND {USABLE}"))
++            .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
++            .map_err(internal)?;
++        let mut links = std::mem::take(&mut self.connects.links);
++        let generation = self.routes.generation();
++        let anew = links.at == 0 || !(0..=SLEPT).contains(&(now - links.at)) || generation != links.generation;
++        (links.at, links.generation) = (now, generation);
++        links.no_host = if self.lacks_host() { links.no_host.or(Some(now)) } else { None };
++        let offline = links.no_host.is_some_and(|at| now - at >= NO_INTERNET);
++        links.of.retain(|peer, _| peers.contains(peer));
++        let mut changed = false;
++        for peer in peers {
++            let link = links.of.entry(peer.clone()).or_insert_with(|| {
++                let _ = self.store.connection().execute_batch(SCHEMA);
++                let heard = "SELECT heard FROM szp_links WHERE peer=?1";
++                let heard = self.store.connection().query_row(heard, [&peer], |r| r.get(0)).unwrap_or(0);
++                Link { heard, looking: now, ..Link::default() }
++            });
++            if anew {
++                (link.sure, link.asked, link.looking) = (false, None, now);
++            }
++            let session = self.sessions.live_for(&peer);
++            if session != link.session {
++                if session.is_some() {
++                    (link.sure, link.heard) = (true, now); // it answered just now
++                }
++                (link.session, link.asked) = (session, None);
++            }
++            if let Some(id) = session {
++                match link.asked {
++                    Some(at) if self.reached(id) != Some(false) => {
++                        if !link.sure || at.elapsed() >= ASK_EVERY {
++                            link.asked = None;
++                        }
++                        (link.sure, link.heard) = (true, now);
++                    }
++                    Some(at) if at.elapsed() >= ANSWER => link.sure = false,
++                    _ => {}
++                }
++                if link.asked.is_none_or(|at| at.elapsed() >= ASK_EVERY) {
++                    link.asked = Some(Instant::now());
++                    self.send_message_on(id, &Frame::new(FrameType::Ping));
++                }
++            }
++            let state = link.state(now, offline);
++            if state != link.told.0 || link.heard - link.told.1 >= TOLD_EVERY {
++                let keep = "INSERT INTO szp_links(peer,heard) VALUES(?1,?2) ON CONFLICT DO UPDATE SET heard=excluded.heard";
++                let _ = self.store.connection().execute(keep, params![peer, link.heard]);
++                link.told = (state, link.heard);
++                changed = true;
++            }
++        }
++        self.connects.links = links;
++        if anew {
++            self.last_known_again(); // at once, also after minutes of trying in vain
++        }
++        if changed {
++            self.changed();
++        }
++        Ok(())
++    }
++}
++
++/// Beside the rows of the chat list.
++pub(super) fn describe(state: &State, builder: &SnapshotBuilder, list: &mut Value) {
++    if !builder.audience().has(CAPABILITY) {
++        return;
++    }
++    let mut out = vec![];
++    for App { facts, peer, .. } in chats::linked_apps(state, None).unwrap_or_default() {
++        let Some(link) = state.connects.links.of.get(&peer) else { continue };
++        let mut row = json!({"app_id":facts.id,"state":link.told.0});
++        if link.heard > 0 {
++            row["heard_ms"] = json!(link.told.1);
++        }
++        if link.told.0 == "down" {
++            row["since_ms"] = json!(link.told.1);
++        }
++        if let Some(since) = needs::since(state, &facts.id) {
++            row["state"] = json!("needs_you");
++            row["since_ms"] = json!(since);
++        } else if link.told.0.is_empty() {
++            continue;
++        }
++        out.push(row);
++    }
++    if !out.is_empty() {
++        list["link_state"] = json!(out);
++    }
++}
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/more.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/more.rs
+index 40f8e6f..c507cb7 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/more.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/more.rs
+@@ -216,6 +216,7 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
+             )
+             .map_err(internal)?;
+         }
++        "app" if !outgoing && v["needs_you"].is_object() => needs::take(c, &app, &v["needs_you"])?,
+         "app" if !outgoing => {
+             let icon = v["icon"].as_str().filter(|d| !d.is_empty() && d.len() <= ICON);
+             if let (Some(icon), Some(ts)) = (icon, ts) {
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/needs.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/needs.rs
+new file mode 100644
+index 0000000..a2a74a8
+--- /dev/null
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/needs.rs
+@@ -0,0 +1,168 @@
++//! A linked app that can't go on without the person: signed out over there, or something to confirm on their phone
++//! (PROTOCOL.md § A linked app needs the person). One request per app, held as it is now and never as history.
++use super::chats::{act, reference, unknown, App};
++use super::*;
++use szfriends_core::presentation::SnapshotBuilder;
++
++pub(in crate::service) const CAPABILITY: &str = "needs_you";
++/// Before the app's ID, as the thread of its notification.
++pub(in crate::service) const THREAD: &str = "needs:";
++/// Only there an app can be opened.
++const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
++
++// Version 7. `posted`: the notification that this device showed for it.
++pub(super) const SCHEMA: &str = "
++CREATE TABLE szp_needs(app TEXT PRIMARY KEY NOT NULL REFERENCES szp_apps(app) ON DELETE CASCADE,id TEXT NOT NULL,
++ rev INTEGER NOT NULL,done INTEGER NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,desktop TEXT NOT NULL,
++ open TEXT NOT NULL,thread TEXT NOT NULL,since INTEGER NOT NULL,reminder INTEGER NOT NULL,
++ posted TEXT NOT NULL DEFAULT '');";
++pub(super) const CARRIED: &[&str] = &["\"needs_you\":{"];
++
++/// An app's bare scheme (`example://`), if one may open it.
++fn opens(v: &Value) -> Option<&str> {
++    let all = v.as_str()?;
++    card::scheme(&json!(all.strip_suffix("://")?)).filter(|s| s.len() <= 31).map(|_| all)
++}
++
++/// What the app's record says of it. The newest counts, in whatever order they come.
++pub(super) fn take(c: &Connection, app: &str, v: &Value) -> Result<()> {
++    let (Ok(id), Some(rev)) = (ident(v, "id"), v["rev"].as_i64().filter(|n| *n > 0 && *n <= now() + 300_000)) else {
++        return Ok(());
++    };
++    let done = v["done"] == true;
++    let words = |key, most| more::line(v, key, most).unwrap_or_default();
++    let (title, text) = (words("title", 120), words("text", 500));
++    if !done && title.is_empty() {
++        return Ok(());
++    }
++    let thread = ident(v, "thread_id").unwrap_or("");
++    let open = opens(&v["open"]).filter(|_| thread.is_empty()).unwrap_or("");
++    let since = v["since_ms"].as_i64().filter(|n| *n > 0 && *n <= now() + 300_000).unwrap_or(rev);
++    let reminder = v["reminder"].as_i64().unwrap_or(0).clamp(0, 2);
++    c.execute(
++        "INSERT INTO szp_needs(app,id,rev,done,title,body,desktop,open,thread,since,reminder)
++        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT DO UPDATE SET id=excluded.id,rev=excluded.rev,
++        done=excluded.done,title=excluded.title,body=excluded.body,desktop=excluded.desktop,open=excluded.open,
++        thread=excluded.thread,since=excluded.since,reminder=excluded.reminder WHERE excluded.rev>rev",
++        params![app, id, rev, done, title, text, words("text_desktop", 500), open, thread, since, reminder],
++    )
++    .map_err(internal)?;
++    Ok(())
++}
++
++/// What is open now, for the apps.
++fn rows(state: &State) -> Result<Vec<Value>> {
++    let c = state.store.connection();
++    let mut out = vec![];
++    for App { facts, .. } in chats::linked_apps(state, None)? {
++        let held = c
++            .query_row(
++                "SELECT id,rev,title,body,desktop,open,thread,since,reminder FROM szp_needs WHERE app=?1 AND done=0",
++                [&facts.id],
++                |r| {
++                    let [title, phone, desktop, open, thread] =
++                        [2, 3, 4, 5, 6].map(|at| r.get::<_, String>(at).unwrap_or_default());
++                    let text = if PHONE || desktop.is_empty() { phone } else { desktop };
++                    let row = json!({"app_id":facts.id,"app_name":facts.name,"id":r.get::<_, String>(0)?,
++                        "rev":r.get::<_, i64>(1)?,"title":title,"text":text,"since_ms":r.get::<_, i64>(7)?,
++                        "reminder":r.get::<_, i64>(8)?});
++                    Ok((row, open, thread))
++                },
++            )
++            .optional()
++            .map_err(internal)?;
++        let Some((mut row, open, thread)) = held else { continue };
++        if !open.is_empty() {
++            row["can_tap"] = json!(true);
++            if PHONE {
++                row["open"] = json!(open);
++            }
++        }
++        if !thread.is_empty() {
++            let chat = reference(&facts.id, &thread);
++            if chats::shown(state, &chat)?.is_some() {
++                row["chat"] = json!(chat);
++                row["can_tap"] = json!(true);
++            }
++        }
++        out.push(row);
++    }
++    Ok(out)
++}
++
++/// Whether an open request leads to this chat: its own notification speaks for the messages there.
++pub(super) fn covers(state: &State, app: &str, thread: &str) -> bool {
++    let open = "SELECT 1 FROM szp_needs WHERE app=?1 AND thread=?2 AND done=0";
++    state.clients.values().any(|c| c.audience.has(CAPABILITY))
++        && known(state)
++        && exists(state.store.connection(), open, [app, thread]).unwrap_or(false)
++}
++
++/// Since when the app has an open request.
++pub(super) fn since(state: &State, app: &str) -> Option<i64> {
++    let open = "SELECT since FROM szp_needs WHERE app=?1 AND done=0";
++    state.store.connection().query_row(open, [app], |r| r.get(0)).ok()
++}
++
++fn known(state: &State) -> bool {
++    exists(state.store.connection(), "SELECT 1 FROM sqlite_master WHERE name='szp_needs'", []).unwrap_or(false)
++}
++
++/// Beside the rows of the chat list.
++pub(super) fn describe(state: &State, builder: &SnapshotBuilder, list: &mut Value) {
++    if builder.audience().has(CAPABILITY) {
++        if let Some(rows) = rows(state).ok().filter(|rows| !rows.is_empty()) {
++            list["needs_you"] = json!(rows);
++        }
++    }
++}
++
++/// What to announce now, each once, and the notifications (their threads) that say something old.
++pub(in crate::service) fn news(state: &State, may_post: bool) -> (Vec<Value>, Vec<String>) {
++    if !known(state) {
++        return Default::default();
++    }
++    let c = state.store.connection();
++    let open = rows(state).unwrap_or_default();
++    let posted: Vec<(String, String)> = c
++        .prepare("SELECT app,posted FROM szp_needs WHERE posted<>''")
++        .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
++        .unwrap_or_default();
++    let mut old = vec![];
++    for (app, _) in posted.iter().filter(|(app, _)| !open.iter().any(|row| row["app_id"] == app.as_str())) {
++        let _ = c.execute("UPDATE szp_needs SET posted='' WHERE app=?1", [app]);
++        old.push(format!("{THREAD}{app}"));
++    }
++    if !may_post || !state.clients.values().any(|c| c.audience.has(CAPABILITY)) {
++        return (vec![], old);
++    }
++    let mut new = vec![];
++    for row in open {
++        let app = row["app_id"].as_str().unwrap_or("").to_owned();
++        let what = format!("{}:{}", row["id"].as_str().unwrap_or(""), row["reminder"]);
++        if !posted.contains(&(app.clone(), what.clone())) {
++            let _ = c.execute("UPDATE szp_needs SET posted=?2 WHERE app=?1", [&app, &what]);
++            new.push(row);
++        }
++    }
++    (new, old)
++}
++
++/// `needs_you_tap {app_id, event_id}`: the person wants to do it now, so the app may ask over there once more.
++pub(super) fn tap(state: &mut State, req: &Value) -> Answer {
++    let app = req["app_id"].as_str().unwrap_or("").to_owned();
++    let id = ident(req, "event_id")?.to_owned();
++    if !known(state) || chats::linked_apps(state, Some(&app))?.is_empty() {
++        return Err(unknown());
++    }
++    let open = "SELECT 1 FROM szp_needs WHERE app=?1 AND id=?2 AND done=0";
++    if !exists(state.store.connection(), open, [&app, &id])? {
++        return Err(IntentError::new("stale"));
++    }
++    if !rows(state)?.iter().any(|row| row["app_id"] == app.as_str() && row["can_tap"] == true) {
++        return Err(IntentError::new("unavailable"));
++    }
++    // As a wish that every connector's helper passes on already; without a chat it can mean nothing else.
++    act(state, &app, "", &id, "resolve", json!({}), &media::new_id())?;
++    Ok(json!({}))
++}
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/routes/status.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/routes/status.rs
+index 5ffaadb..0fa838b 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/routes/status.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/routes/status.rs
+@@ -24,7 +24,7 @@ const CHECK_EVERY: Duration = Duration::from_millis(100);
+ 
+ // The two public builds shipped together. No URL, credential, contact identifier
+ // or device platform is transmitted. Unverified remote numbers are never forwarded.
+-const SZCHAT_RELEASE: [u32; 2] = [56, 54];
++const SZCHAT_RELEASE: [u32; 2] = [61, 59];
+ 
+ impl State {
+     /// The STATUS each session brought since the last pass; the newest by `seq` is kept per session.
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/timers.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/timers.rs
+index 3be5287..afb4ba8 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/timers.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/timers.rs
+@@ -110,6 +110,7 @@ impl State {
+         self.late_messages();
+         self.nearby_tick();
+         self.rest_tick();
++        self.link_tick();
+         #[cfg(feature = "online")]
+         self.mailbox_step(None);
+         #[cfg(feature="online")]

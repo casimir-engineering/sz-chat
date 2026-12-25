@@ -171,6 +171,8 @@ pub(super) fn describe(state: &State, builder: &SnapshotBuilder, list: &mut Valu
             row["since_ms"] = json!(since);
         } else if link.told.0.is_empty() {
             continue;
+        } else {
+            notes::join(state, &facts.id, &mut row);
         }
         out.push(row);
     }

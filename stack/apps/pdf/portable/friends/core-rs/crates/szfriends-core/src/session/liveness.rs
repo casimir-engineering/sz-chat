@@ -32,6 +32,8 @@ pub(super) struct Liveness {
     pub(super) peer_status: Option<Vec<u8>>,
     /// The newest PRESENCE, the same way.
     pub(super) peer_presence: Option<Vec<u8>>,
+    /// The newest NOTEs, oldest first.
+    pub(super) peer_notes: Vec<Vec<u8>>,
 }
 
 impl SecureChannel {
@@ -66,6 +68,16 @@ impl SecureChannel {
     /// The newest PRESENCE the peer sent since the last call.
     pub fn take_peer_presence(&mut self) -> Option<Vec<u8>> {
         self.liveness.peer_presence.take()
+    }
+
+    /// Sends a PING carrying a NOTE, the same way.
+    pub fn send_note(&mut self, note: Vec<u8>, now: Duration) -> bool {
+        self.send_ping(szfriends_wire::tag::NOTE, note, now)
+    }
+
+    /// The NOTEs the peer sent since the last call.
+    pub fn take_peer_notes(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.liveness.peer_notes)
     }
 
     fn send_ping(&mut self, field: u8, value: Vec<u8>, now: Duration) -> bool {
