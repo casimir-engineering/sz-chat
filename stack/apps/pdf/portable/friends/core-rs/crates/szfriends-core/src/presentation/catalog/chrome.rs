@@ -343,6 +343,8 @@ pub(super) const CORE: &[(&str, &str)] = &[
     // Conversation events and messages
     ("event.now_friends", "You are now friends"),
     ("event.verified", "You compared codes with {first}"),
+    // The chat holds messages from before, taken with "Continue anyway", which the compared code says nothing about.
+    ("event.verified.before", "You compared codes with {first}. Messages above may be from somebody else."),
     ("event.key_changed", "Check that this is still really {first}"),
     ("event.key_accepted", "You continued with {first} without comparing codes"),
     ("event.blocked", "You blocked {first}"),

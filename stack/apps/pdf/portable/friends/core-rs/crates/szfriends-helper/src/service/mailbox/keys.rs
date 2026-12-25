@@ -113,14 +113,24 @@ impl State {
         };
         let mailbox = mailbox.and_then(|k| k.try_into().ok());
         announced(&mut self.store, &device, &static_key, mailbox, mailbox.is_some());
+        if self.store.key_proved(&device, &static_key).unwrap_or(false) {
+            self.changed();
+        }
     }
 
     /// The person continues without another key to compare: what this friend's first device sends unsigned is taken
-    /// again, as from an older version.
-    pub(in crate::service) fn take_unsigned(&mut self, person: &Person) {
-        if let (Some(device), Some(static_key)) = (person.identity_key, person.static_key) {
-            announced(&mut self.store, &device, &static_key, None, false);
-        }
+    /// again, as from an older version. Until that device proves its key on a live session there is no code to compare
+    /// (`store/let_in.rs`). False when it is here now: then nothing unsigned is needed from it, and none is taken.
+    pub(in crate::service) fn take_unsigned(&mut self, person: &Person) -> bool {
+        let (Some(device), Some(static_key)) = (person.identity_key, person.static_key) else { return true };
+        let here = self.sessions.live_for(&person.conversation_id).and_then(|id| self.sessions.map.get(&id));
+        let here = here.is_some_and(|s| {
+            s.channel.remote_identity() == Some(&device) && s.channel.remote_static() == Some(&static_key)
+        });
+        let was = self.store.mailbox_key(&device, &static_key).unwrap_or_default();
+        let signs_since = (here && was.signs_since.is_some()).then(unix_now);
+        let _ = self.store.set_mailbox_key(&device, &static_key, MailboxKey { signs_since, ..was });
+        !here
     }
 }
 

@@ -90,7 +90,9 @@ pub fn merge_synced_item(conn: &Connection, item: &SyncItem, author: &[u8; 32], 
             return Ok(());
         }
         let sent = if item.direction == 0 { item.sent_at.min(item.received_at) } else { item.sent_at };
-        if !sync_insert_item(conn, item)? {
+        if sync_insert_item(conn, item)? {
+            super::let_in::synced(conn, item)?;
+        } else {
             conn.execute(
                 "UPDATE messages SET received_at = min(received_at, ?1), sent_at = min(sent_at, ?2) \
                  WHERE conversation_id = ?3 AND item_id = ?4",

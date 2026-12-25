@@ -43,7 +43,7 @@ impl State {
 
     /// The 40 digits this person and `person` both work out from the keys each is reached with (ADR 0001 § Comparison
     /// number). While a new key waits for an answer they are the new key's. None when a key is missing, or when the
-    /// friend would work out others.
+    /// friend would work out others, or while the chat takes what the key in use did not sign (`store/let_in.rs`).
     pub(crate) fn comparison_number(&self, person: &Person) -> Option<String> {
         if person.relation != Relation::Friend {
             return None;
@@ -54,6 +54,9 @@ impl State {
         } else {
             person.static_key?
         };
+        if self.store.key_unproven(&person.conversation_id, &connection).unwrap_or(true) {
+            return None;
+        }
         #[cfg(feature = "online")]
         if super::mailbox::address::other_key(&self.store, &person.conversation_id) {
             return None;
@@ -115,7 +118,7 @@ impl State {
             Err(StoreError::Stale) => return self.code_changed(),
             Err(error) => return Err(IntentError::new(protocol_code(&error))),
         }
-        let _ = self.store.record_event(conversation_id, szfriends_core::store::requests::event::VERIFIED);
+        let _ = self.store.compared(conversation_id);
         if person.key_change_pending {
             // The store made the compared key the one IK dials: dial with it now, and what waited goes.
             self.schedule_reconsider();
@@ -139,16 +142,20 @@ impl State {
         if shown.is_some_and(|shown| self.comparison_number(&person).as_deref() != Some(shown)) {
             return self.code_changed();
         }
+        #[cfg_attr(not(feature = "online"), allow(unused_mut))]
+        let mut unsigned = false;
         match self.store.accept_pending_static_key(conversation_id) {
             Ok(()) => {}
             Err(StoreError::Stale) => {
                 self.store.clear_key_review(conversation_id).map_err(|e| IntentError::new(protocol_code(&e)))?;
                 #[cfg(feature = "online")]
-                self.take_unsigned(&person);
+                {
+                    unsigned = self.take_unsigned(&person);
+                }
             }
             Err(error) => return Err(IntentError::new(protocol_code(&error))),
         }
-        let _ = self.store.record_event(conversation_id, szfriends_core::store::requests::event::KEY_ACCEPTED);
+        let _ = self.store.continued(conversation_id, unsigned);
         // The store made the reviewed key the one IK dials: dial with it now, and what waited goes.
         self.schedule_reconsider();
         self.deliver_to(conversation_id);

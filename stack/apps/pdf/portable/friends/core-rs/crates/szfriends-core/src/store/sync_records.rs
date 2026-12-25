@@ -205,6 +205,12 @@ pub fn sync_save_person(conn: &Connection, person: &mut SyncPerson) -> Result<()
             return Err(StoreError::KeyChangeRefused);
         }
     }
+    if let (true, Some(key)) = (person.verified, &person.static_key) {
+        // Compared on another of our devices, while this chat holds what that key did not sign (`let_in.rs`).
+        if super::let_in::unproven(conn, &person.conversation_id, key)? {
+            (person.verified, person.verified_at, person.verified_key) = (false, None, None);
+        }
+    }
     let auto_accept = person.auto_accept && person.relation != 4 && !person.key_change_pending;
     let request_since = matches!(person.relation, 0 | 1).then(|| {
         let now = unix_now();

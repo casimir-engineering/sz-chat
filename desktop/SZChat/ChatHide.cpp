@@ -126,7 +126,7 @@ void collect(const QWidget *view, const QWidget *root, QRegion clip, QRegion &co
 		return;
 	} else if (type == typeid(QSpinBox) || type == typeid(QScrollBar) || type == typeid(QProgressBar)) {
 		return;
-	} else if (type == typeid(QLabel)) {
+	} else if (type == typeid(QLabel) || view->property("kind").toString() == u"day") {
 		const auto label = static_cast<const QLabel*>(view);
 		if (!label->pixmap().isNull() || label->movie()) {
 			if (!plain) cover(view->rect());
