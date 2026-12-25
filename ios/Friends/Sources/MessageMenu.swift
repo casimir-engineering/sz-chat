@@ -45,7 +45,7 @@ struct MessageMenu {
             rows.append(mine ? button(ScreenCover.own("Remove from my stickers"),"minus.circle",.sticker(sticker,false))
                              : button(ScreenCover.own("Add to my stickers"),"plus.circle",.sticker(sticker,true)))
         }
-        if let part = Self.part(message.body,item.text("item_id")) { rows.append(button("Copy part","text.cursor",.copyPart(part))) }
+        if let part = Self.part(message.body,item.text("item_id"),features.hides) { rows.append(button("Copy part","text.cursor",.copyPart(part))) }
         if let words = VoiceText.words(item) { rows.append(button("Copy text","doc.on.doc",.copyTranslation(words))) }
         let translated = Translation.words(item)
         if let translated { rows.append(button("Copy translation","character.bubble",.copyTranslation(translated))) }
@@ -81,10 +81,10 @@ struct MessageMenu {
     }
 
     /// The words to choose from, where there is more than one to choose. Hidden ones only once they were shown.
-    private static func part(_ body: String, _ item: String) -> String? {
+    private static func part(_ body: String, _ item: String, _ hides: Bool) -> String? {
         let text = body.trimmingCharacters(in:.whitespacesAndNewlines)
         guard text.contains(where:\.isWhitespace) || text.count > 12 else { return nil }
-        let words = MessageWords.read(body)
+        let words = MessageWords.read(body,hides:hides)
         return MainActor.assumeIsolated { ShownWords.shared.items.contains(item) } ? words.plain : words.masked
     }
 }
@@ -113,14 +113,14 @@ enum MessageShare {
 }
 
 enum MessageClipboard {
-    static func copy(_ items: [JSON]) {
+    static func copy(_ items: [JSON], hides: Bool = true) {
         let messages = items.map(MessageContent.init)
         if messages.count == 1, messages[0].body.isEmpty, let path = messages[0].picture,
            let image = UIImage(contentsOfFile:path) {
             UIPasteboard.general.image = image
             return
         }
-        UIPasteboard.general.string = messages.map({ MessageWords.read($0.title).plain }).filter { !$0.isEmpty }.joined(separator:"\n")
+        UIPasteboard.general.string = messages.map({ MessageWords.read($0.title,hides:hides).plain }).filter { !$0.isEmpty }.joined(separator:"\n")
     }
 
     static func copy(_ text: String) { UIPasteboard.general.string = text }

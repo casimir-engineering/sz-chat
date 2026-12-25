@@ -191,7 +191,7 @@ struct Chat: View {
     var body: some View {
         let data = core.visibleChat(id)
         let features = ChatFeatures(data, id: id)
-        attaching(page(data, features), features)
+        attaching(page(data, features).environment(\.hidesWords,features.hides), features)
         .coveredSheet(item: $info) { MessageInfoSheet(request: $0) }
         .coveredSheet(item:$copying) { CopyPart(text:$0.text) }
         .coveredSheet(item:$reacting) { target in ReactionPicker(choices:target.choices) { run("react",target.id,["emoji":$0]) } }
@@ -342,6 +342,8 @@ struct Chat: View {
         picks = nil
     }
 
+    private var hides: Bool { ChatFeatures(core.visibleChat(id),id:id).hides }
+
     private func act(_ action: MessageMenu.Action, _ item: JSON) {
         let key = item.text("item_id")
         let message = MessageContent(item)
@@ -349,9 +351,9 @@ struct Chat: View {
         case .info: info = MessageInfo.Request(conversation:id,item:item)
         case .reply: reply(item)
         case .forward: forwarding = ForwardBatch([item])
-        case .copy: MessageClipboard.copy([item])
+        case .copy: MessageClipboard.copy([item],hides:hides)
         case .copyPart(let words): copying = CopyPart.Source(text:words)
-        case .copyTranslation(let words): MessageClipboard.copy(MessageWords.read(words).plain)
+        case .copyTranslation(let words): MessageClipboard.copy(MessageWords.read(words,hides:hides).plain)
         case .reactions: reacting = ReactionPicker.Target(id:key,choices:ChatFeatures(core.visibleChat(id),id:id).reactions)
         case .translate:
             if core.translatesSingle { ask([key]) }
@@ -387,7 +389,7 @@ struct Chat: View {
 
     /// As it reads on the page, so that one sees which message it is.
     private func beginning(_ item: JSON) -> String {
-        let shown = MessageWords.preview((originals.contains(item.text("item_id")) ? nil : Translation.words(item)) ?? MessageContent(item).title)
+        let shown = MessageWords.preview((originals.contains(item.text("item_id")) ? nil : Translation.words(item)) ?? MessageContent(item).title,hides:hides)
         let line = shown.split(whereSeparator:\.isWhitespace).joined(separator:" ")
         let cut = line.count > 90 ? line.prefix(90) + "…" : line
         // What isn’t text has a name of our own: Photo, Voice message.
@@ -412,7 +414,7 @@ struct Chat: View {
                 if (1...40).contains(foreign.count) {
                     Button { ask(foreign); picks = nil } label: { Label("Translate",systemImage:"character.bubble").shown() }
                 }
-                Button { MessageClipboard.copy(items); picks = nil } label: { Label("Copy",systemImage:"doc.on.doc").shown() }
+                Button { MessageClipboard.copy(items,hides:features.hides); picks = nil } label: { Label("Copy",systemImage:"doc.on.doc").shown() }
                 Button { forwarding = ForwardBatch(items); picks = nil } label: { Label("Forward",systemImage:"arrowshape.turn.up.right").shown() }
                     .disabled(ForwardBatch(items) == nil)
                 if features.deleteMessage {
@@ -555,7 +557,7 @@ struct Chat: View {
         let app = request.isEmpty ? [:] : core.list.rows("rows").first { $0.text("conversation_id") == id }?.object("app") ?? data.object("app")
         let highlight = data.text("highlight_item_id")
         let new = initialMessage == nil ? fresh.find(items,earlier:data.flag("has_earlier"),new:listed()) : nil
-        let translating = data.object("translate").flag("on")
+        let translating = Translation.shown(data.object("translate"))
         let canWrite = data.object("composer").flag("enabled")
         let quotes = Later { TranslatedQuotes(items,originals:originals) }
         let look = { (row: HistoryRow) -> Look in

@@ -36,8 +36,14 @@ final class Translation: ObservableObject {
 
     /// What this device does by itself needs no question, and translates nothing before somebody taps.
     private func begin() {
-        guard core.translatesSingle, state.text("engine").isEmpty, state.text("to").isEmpty, offers("device") else { return }
-        set(["engine":"device","to":Self.own(state["languages"] as? [String] ?? []),"on":true,"all":false])
+        guard core.translatesSingle else { return }
+        var fields: JSON = [:]
+        // Said once: it asks who translates before anybody does. Until then a linked app's own translations stay away.
+        if state["first"] as? Bool == false { fields["first"] = true }
+        let chosen = state.text("engine").nonempty != nil
+        if state.text("to").isEmpty && (!fields.isEmpty || !chosen) { fields["to"] = Self.own(state["languages"] as? [String] ?? []) }
+        if !chosen && offers("device") { set(fields.merging(["engine":"device","on":true,"all":false]) { a,_ in a }) }
+        else if fields["first"] != nil { core.call("translate_set",fields,showResultMessage:false,failure:{ _ in }) { self.state = $0 } }
     }
 
     func offers(_ engine: String) -> Bool { (state["engines"] as? [String] ?? []).contains(engine) }
@@ -57,11 +63,13 @@ final class Translation: ObservableObject {
     func change(_ fields: JSON) { set(fields) { if !$0 { self.core.notice = Self.unchanged } } }
     func never(_ language: String) { change(["never":(state["never"] as? [String] ?? []).filter { $0 != language } + [language]]) }
 
-    func turn(_ chat: String, on: Bool, next: Bool = false) { chatSet(chat,["on":on].merging(next ? ["from":"next"] : [:]) { a,_ in a }) }
+    func turn(_ chat: String, on: Bool, next: Bool = false, done: @escaping (Bool) -> Void = { _ in }) {
+        chatSet(chat,["on":on].merging(next ? ["from":"next"] : [:]) { a,_ in a },done:done)
+    }
     func hideBar(_ chat: String) { chatSet(chat,["hide":true]) }
-    private func chatSet(_ chat: String, _ fields: JSON) {
+    private func chatSet(_ chat: String, _ fields: JSON, done: @escaping (Bool) -> Void = { _ in }) {
         core.call("translate_chat",fields.merging(["conversation_id":GroupChat.rawID(chat) ?? chat]) { a,_ in a },showResultMessage:false,
-                  failure:{ _ in self.core.notice = Self.unchanged }) { _ in }
+                  failure:{ _ in self.core.notice = Self.unchanged; done(false) }) { _ in done(true) }
     }
 
     // MARK: Work
@@ -387,17 +395,18 @@ struct TranslateChat: View {
     @ObservedObject private var own = Translation.shared
     @State private var wanted: Bool?
     @State private var failed = false
-    @State private var asking = false
+    @State private var use: TranslateUse?
 
     var body: some View {
         let translate = core.visibleChat(id).object("translate")
-        if !translate.isEmpty && (!core.translatesSingle || own.state.flag("on") && !own.state.text("engine").isEmpty) {
-            let on = translate.flag("on")
+        let nobody = core.translatesSingle && own.state.text("engine").isEmpty
+        if !translate.isEmpty && (!core.translatesSingle || (nobody ? translate.flag("given") || own.asksFirst && own.offers("relay") : own.state.flag("on"))) {
+            let on = Translation.shown(translate)
             Section {
                 Toggle(words:"Translate this chat",isOn:Binding(get:{ wanted ?? on },set:{ next in
-                    if next && core.translatesSingle { asking = true } else { change(next) }
+                    if next && nobody { use = .chat(next:false) } else { change(next) }
                 })).disabled(wanted != nil)
-                    .asksHow($asking) { change(true,next:$0) }
+                    .translates($use,in:id) {}
                     .onChange(of:on) { _,_ in wanted = nil }
             } footer: {
                 VStack(alignment:.leading,spacing:6) {
@@ -416,10 +425,10 @@ struct TranslateChat: View {
         }
     }
 
-    private func change(_ on: Bool, next: Bool = false) {
+    private func change(_ on: Bool) {
         wanted = on
         failed = false
-        core.call("translate_chat",["conversation_id":GroupChat.rawID(id) ?? id,"on":on].merging(next ? ["from":"next"] : [:]) { a,_ in a },showResultMessage:false,failure:{ _ in
+        core.call("translate_chat",["conversation_id":GroupChat.rawID(id) ?? id,"on":on],showResultMessage:false,failure:{ _ in
             wanted = nil
             failed = true
         }) { _ in Translation.shared.load() }

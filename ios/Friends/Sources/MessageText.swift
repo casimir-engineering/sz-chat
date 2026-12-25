@@ -45,7 +45,8 @@ extension MessageWords.Part {
 
 extension MessageWords {
     /// One line elsewhere, as it is shown and as it is read aloud.
-    static func line(_ raw: String, _ change: (String) -> String = { $0 }) -> Text {
+    static func line(_ raw: String, hides: Bool = true, _ change: (String) -> String = { $0 }) -> Text {
+        guard hides else { return Text(verbatim:change(preview(raw,hides:false))) }
         let shown = Text(verbatim:change(preview(raw))), spoken = change(preview(raw,spoken:true))
         return hiding(raw) || isWhole(raw) ? shown.accessibilityLabel(Text(verbatim:spoken)) : shown
     }
@@ -71,12 +72,19 @@ extension AgentHands {
     func told(_ raw: String, _ item: String) -> String { ShownWords.shared.items.contains(item) ? raw : MessageWords.withheld(raw) }
 }
 
+private struct HidesWords: EnvironmentKey { static let defaultValue = true }
+extension EnvironmentValues {
+    /// Whether || hides words in this chat.
+    var hidesWords: Bool { get { self[HidesWords.self] } set { self[HidesWords.self] = newValue } }
+}
+
 /// The words of a message.
 struct MessageText: View {
     let raw: String
     let item: String
     /// Takes the room that the time needs at the end of the last line.
     var tail: Text?
+    @Environment(\.hidesWords) private var hides
     @ObservedObject private var shown = ShownWords.shared
 
     /// Whether the last thing in it is a line that goes on to the right, where the time can stand.
@@ -86,7 +94,7 @@ struct MessageText: View {
     }
 
     var body: some View {
-        let words = MessageWords.read(raw)
+        let words = MessageWords.read(raw,hides:hides)
         let covered = words.hides && !shown.items.contains(item)
         Group {
         if words.parts.count == 1, !words.parts[0].block { line(words.parts[0],covered,last:true) }

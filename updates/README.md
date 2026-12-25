@@ -25,6 +25,14 @@ Run `python3 -B updates/mirror.py "$MIRROR_ROOT"` under an unprivileged account 
 
 Clients independently verify the signed metadata, package size, SHA-256 and platform signing identity. A resumed download must match the complete signed file even if its bytes came from multiple sources. These are caches of public releases. They do not carry call media or hold private message data as part of the update flow.
 
+## Only what changed
+
+Android and Mac packages come with differences from up to five earlier builds, `SZChat-<platform>-from-<build>.zst`, beside the package on GitHub and on the mirrors. `updates/deltas.py` makes them with `zstd --patch-from`, for Android between the APKs and for the Mac between the unpacked apps, each written into one file in a fixed order. The signed manifest names them in `deltas`: format, build, SHA-256 of the installed app that it starts from, size and SHA-256 of the file. For the Mac, `target` has the size and SHA-256 of what it leads to.
+
+An app that finds its own build there fetches the difference, makes the new app from the installed one, and checks the result by the signed SHA-256 and the signing identity, like a whole package. If anything is not as expected, it fetches the whole package. Apps from before this ignore the two fields.
+
+`package_release.py --bases <folder>` makes the differences from the earlier packages in that folder, named by build. `release.py --differences` does it with the last three, which it keeps. The mirrors must have the `updates/*.py` of this version before a manifest with `deltas` is published: older ones refuse it.
+
 ## Package a release
 
 Keep the P-256 release private PEM on the offline signing machine. Use Python 3.9 or later and OpenSSL or LibreSSL. To export the release public PEM, use `openssl pkey -in "$RELEASE_KEY" -pubout -out "$RELEASE_PUBLIC_KEY"`. Compare the output of `openssl pkey -pubin -in "$RELEASE_PUBLIC_KEY" -outform DER | openssl base64 -A` with the Android pin in [build.gradle.kts](../android/TMessagesProj_AppFriends/build.gradle.kts) and the macOS pin in [MacUpdateFeed.swift](../desktop/SZChat/MacUpdateFeed.swift). The platform signing identities are independent of the manifest key.

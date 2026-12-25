@@ -4,6 +4,8 @@ import SwiftUI
 enum TranslateUse: Equatable {
     case messages([String])
     case chat(next: Bool)
+    /// All chats of the linked app this one is from.
+    case all
 }
 
 /// The slim bar at the top of a chat in another language.
@@ -12,30 +14,38 @@ struct TranslateBar: View {
     let translate: JSON
     let start: (TranslateUse) -> Void
     @ObservedObject private var own = Translation.shared
-    @State private var asking = false
     @State private var others = false
 
-    /// Not where the person said no: to translation, to this bar, or to downloading the language.
+    /// Not in a chat already in the reader’s language, also when all chats of its app are translated. Nor where the person said no: to translation, to this bar, or to downloading the language.
     static func shows(_ translate: JSON) -> Bool {
-        let language = translate.text("language"), state = Translation.shared.state
-        guard Friends.shared.translatesSingle, !language.isEmpty, !translate.flag("hidden"), state.flag("on"), !state.text("engine").isEmpty else { return false }
-        return translate.flag("on") || state.text("engine") != "device" || !DeclinedLanguages.has(language)
+        let language = translate.text("language"), state = Translation.shared.state, shown = Translation.shown(translate)
+        guard Friends.shared.translatesSingle, translate.flag("given") || !language.isEmpty, !translate.flag("hidden") else { return false }
+        if state.text("engine").isEmpty { return shown || Translation.shared.asksFirst }
+        guard state.flag("on") else { return false }
+        return shown || state.text("engine") != "device" || !DeclinedLanguages.has(language)
     }
 
     var body: some View {
-        let on = translate.flag("on")
+        let on = Translation.shown(translate)
         let to = own.state.text("to").nonempty ?? "en"
         HStack(spacing:0) {
-            Button { if on { Translation.shared.turn(id,on:false) } else { asking = true } } label: {
+            Button { if on { Translation.shared.turn(id,on:false) } else { start(.chat(next:false)) } } label: {
                 Label {
                     Text(verbatim:on ? "Show original messages" : "Translate to \(Translation.name(to))").shown().lineLimit(1)
                 } icon: { Image(systemName:"character.bubble").shown() }
                     .font(.subheadline).foregroundStyle(.tint).frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
             Menu {
+                if own.takesApps, let app = Translation.app(of:id) {
+                    let all = own.covers(app)
+                    Button { if all { own.all(app,on:false) } else { start(.all) } } label: {
+                        Label(all ? "Stop translating all \(app.name) chats" : "Translate all \(app.name) chats",systemImage:"bubble.left.and.bubble.right").shown()
+                    }
+                }
+                if !on && !own.state.text("engine").isEmpty { Button { start(.chat(next:true)) } label: { Label("Translate from the next message on",systemImage:"arrow.forward").shown() } }
                 Button { others = true } label: { Label("Translate to another language",systemImage:"globe").shown() }
-                Button { Translation.shared.never(translate.text("language")) } label: {
-                    Label("Never translate \(Translation.spoken(translate.text("language")))",systemImage:"nosign").shown()
+                if let language = translate.text("language").nonempty {
+                    Button { Translation.shared.never(language) } label: { Label("Don’t translate \(Translation.spoken(language))",systemImage:"nosign").shown() }
                 }
                 Button { Translation.shared.hideBar(id) } label: { Label("Hide this bar in this chat",systemImage:"eye.slash").shown() }
             } label: {
@@ -43,7 +53,8 @@ struct TranslateBar: View {
             }.accessibilityLabel("Translation options")
         }
         .padding(.leading).background(.bar).overlay(alignment:.bottom) { Divider() }
-        .asksHow($asking) { start(.chat(next:$0)) }
+        // Which apps are on can have changed since.
+        .onAppear { own.load() }
         .coveredSheet(isPresented:$others) {
             NavigationStack {
                 LanguageList(name:"Translate to",known:own.state["languages"] as? [String] ?? [],chosen:[to]) { Translation.shared.change(["to":$0]) }
@@ -53,31 +64,8 @@ struct TranslateBar: View {
     }
 }
 
-/// All messages of a chat, or only those still to come.
-private struct AsksHow: ViewModifier {
-    @Binding var asking: Bool
-    let start: (Bool) -> Void
-    @ObservedObject private var own = Translation.shared
-
-    func body(content: Content) -> some View {
-        content.alert("Translate to \(Translation.name(own.state.text("to").nonempty ?? "en"))",isPresented:$asking) {
-            Button("All messages") { start(false) }
-            Button("From the next message on") { start(true) }
-            Button("Cancel",role:.cancel) {}
-        } message: {
-            switch own.state.text("engine") {
-            case "openrouter": Text("Messages others write here will go to OpenRouter and the company behind the model.")
-            case "relay": Text("Messages others write here will be sent to our server, which translates them and doesn’t keep them.")
-            default: EmptyView()
-            }
-        }
-    }
-}
-
 extension View {
-    func asksHow(_ asking: Binding<Bool>, start: @escaping (Bool) -> Void) -> some View { modifier(AsksHow(asking:asking,start:start)) }
-
-    /// Does what is put in `use`, after the questions that are still open: who translates, and a language to download.
+    /// Does what is put in `use`, after the questions that are still open: who translates, a language to download, and whether all chats of a linked app are meant.
     func translates(_ use: Binding<TranslateUse?>, in chat: String, settings: @escaping () -> Void) -> some View {
         modifier(Translates(use:use,chat:chat,settings:settings))
     }
@@ -95,6 +83,7 @@ private struct Translates: ViewModifier {
     @State private var server: TranslateUse?
     @State private var pair: LanguagePair?
     @State private var after: Missing?
+    @State private var question: AppQuestion?
 
     private var phone: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
 
@@ -106,6 +95,7 @@ private struct Translates: ViewModifier {
                 begin(next)
             }
             .downloadsLanguages($pair) {}
+            .coveredSheet(item:$question) { asked in AsksForApp(asked) { settle(asked.app,by:$0,every:$1) } }
             .onChange(of:pair) { old,now in
                 if let old, now == nil, let waiting = after {
                     after = nil
@@ -127,10 +117,17 @@ private struct Translates: ViewModifier {
     }
 
     private func begin(_ next: TranslateUse) {
-        let engine = own.state.text("engine")
-        if engine.isEmpty && !own.offers("device") {
-            if own.offers("relay") { server = next } else { settings() }
-            return
+        if own.state.text("engine").isEmpty {
+            switch next {
+            // What the linked app translated itself comes back without anybody.
+            case .chat where LinkedChat.isRef(chat):
+                own.bringBack(chat) { back in
+                    if back == false { choose(next) } else if back == nil { core.notice = Translation.unchanged }
+                }
+                return
+            case .messages where own.offers("device"): break
+            default: choose(next); return
+            }
         }
         switch next {
         case .messages(let items):
@@ -140,12 +137,46 @@ private struct Translates: ViewModifier {
                     core.notice = items.count == 1 ? "There’s nothing to translate in this message." : "There’s nothing to translate in these messages."
                 } else { Task { await check(next,languages) } }
             }
-        case .chat(let later):
+        case .chat, .all:
             let language = core.visibleChat(chat).object("translate").text("language")
             Task {
-                if await check(next,language.isEmpty ? [] : [language]) { own.turn(chat,on:true,next:later) }
+                guard await check(next,language.isEmpty ? [] : [language]) else { return }
+                if next == .chat(next:true) { own.turn(chat,on:true,next:true) } else { ask(all:next == .all) }
             }
         }
+    }
+
+    /// Nobody was chosen to translate yet.
+    private func choose(_ next: TranslateUse) {
+        if own.offers("device") {
+            own.set(["engine":"device","on":true,"all":false,"to":language]) { if $0 { begin(next) } else { core.notice = Translation.unchanged } }
+        } else if !own.offers("relay") { settings() }
+        else if case .messages = next { server = next }
+        else if own.takesApps, let from = Translation.app(of:chat) { question = AppQuestion(from) }
+        else { server = next }
+    }
+
+    private var language: String { own.state.text("to").nonempty ?? Translation.own(own.state["languages"] as? [String] ?? []) }
+
+    /// Once for each linked app and whoever translates, all its chats or only this one. Afterwards a tap is enough.
+    private func ask(all: Bool) {
+        own.load(failure:{ core.notice = Translation.unchanged }) {
+            guard own.takesApps, let from = Translation.app(of:chat), !own.covers(from), all || !own.wasAsked(from) else { own.turn(chat,on:true); return }
+            if all && own.wasTold { own.all(from,on:true,for:chat) } else { question = AppQuestion(from) }
+        }
+    }
+
+    private func settle(_ app: LinkedApp, by way: String, every: Bool) {
+        func go() {
+            let done = { (worked: Bool) in if worked { own.remember(app) } }
+            if every { own.all(app,on:true,for:chat,done:done) } else { own.turn(chat,on:true,done:done) }
+        }
+        let before = own.state.text("engine")
+        guard way != before else { go(); return }
+        var fields: JSON = ["engine":way,"agreed":true,"on":true,"to":language]
+        // Who had somebody else before keeps the chats that are on.
+        if before.isEmpty { fields["all"] = false }
+        own.set(fields) { if $0 { go() } else { core.notice = Translation.unchanged } }
     }
 
     /// False: somebody was asked about a language first.
@@ -172,8 +203,7 @@ private struct Translates: ViewModifier {
     }
 
     private func agree(_ next: TranslateUse) {
-        let known = own.state["languages"] as? [String] ?? []
-        own.set(["engine":"relay","agreed":true,"on":true,"all":false,"to":own.state.text("to").nonempty ?? Translation.own(known)]) {
+        own.set(["engine":"relay","agreed":true,"on":true,"all":false,"to":language]) {
             if $0 { begin(next) } else { core.notice = Translation.unchanged }
         }
     }

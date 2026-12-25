@@ -67,7 +67,12 @@ struct MessageWords {
     private final class Kept { let words: MessageWords; init(_ words: MessageWords) { self.words = words } }
     private static let known: NSCache<NSString, Kept> = { let all = NSCache<NSString, Kept>(); all.countLimit = 600; return all }()
 
-    static func read(_ raw: String) -> MessageWords {
+    /// [hides]: false where || is only what somebody typed.
+    static func read(_ raw: String, hides: Bool = true) -> MessageWords {
+        // A translation that lost its signs has nothing to cover there.
+        guard hides || !hiding(raw) && !isWhole(raw) else {
+            return MessageWords(parts:Reader(clean(isWhole(raw) ? String(raw.unicodeScalars.dropFirst()) : raw),hides:false).parts())
+        }
         if let kept = known.object(forKey:raw as NSString) { return kept.words }
         let words = MessageWords(parts:parts(raw))
         known.setObject(Kept(words),forKey:raw as NSString)
@@ -79,7 +84,8 @@ struct MessageWords {
 
     /// For one line elsewhere, such as a quote or the list of chats. What is hidden stays hidden, also where the end was cut off.
     /// [spoken]: as it is read aloud.
-    static func preview(_ raw: String, spoken: Bool = false) -> String {
+    static func preview(_ raw: String, spoken: Bool = false, hides: Bool = true) -> String {
+        guard hides else { return read(raw,hides:false).plain }
         guard isWhole(raw) || hiding(raw) || Mark.allCases.contains(where:{ raw.contains($0.rawValue) }) || raw.unicodeScalars.contains(where:turns) else { return raw }
         let words = parts(raw,cut:short(raw))
         return words.map { spoken ? $0.spoken : $0.masked }.joined(separator:"\n")
@@ -172,6 +178,7 @@ struct MessageWords {
         /// The end of the text is missing.
         private let cut: Bool
         private let code: Bool
+        private let hides: Bool
         private let addresses: [Range<Int>]
         private var next = 0
         private(set) var places = [Place]()
@@ -181,7 +188,8 @@ struct MessageWords {
         private static let order: [(mark: Mark, sign: [UInt16])] = [Mark.block,.code,.bold,.italic,.strike,.hidden].map { ($0,$0.sign) }
         private static let line = UInt16(10)
 
-        init(_ text: String, cut: Bool = false, code: Bool = true) {
+        init(_ text: String, cut: Bool = false, code: Bool = true, hides: Bool = true) {
+            self.hides = hides
             let units = Array(text.utf16)
             raw = units
             self.cut = cut
@@ -233,7 +241,7 @@ struct MessageWords {
                     at = end
                     continue
                 }
-                guard let (mark,sign) = Self.order.first(where:{ !open.contains($0.mark) && !endless.contains($0.mark) && Self.has(raw,$0.sign,at) && opens($0.mark,$0.sign,at,to,open) }) else {
+                guard let (mark,sign) = Self.order.first(where:{ (hides || $0.mark != .hidden) && !open.contains($0.mark) && !endless.contains($0.mark) && Self.has(raw,$0.sign,at) && opens($0.mark,$0.sign,at,to,open) }) else {
                     words.append(raw[at]); at += 1; continue
                 }
                 let start = at + sign.count

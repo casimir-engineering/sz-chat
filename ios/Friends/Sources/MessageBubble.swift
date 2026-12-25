@@ -4,10 +4,11 @@ import SwiftUI
 struct QuotedText: View {
     var sender = ""
     let text: String
+    @Environment(\.hidesWords) private var hides
     var body: some View {
         VStack(alignment:.leading,spacing:1) {
             if !sender.isEmpty { Text(verbatim:sender).font(.caption.bold()).foregroundStyle(.tint).lineLimit(1) }
-            MessageWords.line(text).font(.subheadline).foregroundStyle(.primary).lineLimit(3)
+            MessageWords.line(text,hides:hides).font(.subheadline).foregroundStyle(.primary).lineLimit(3)
         }
         .padding(.leading, 9).padding(.vertical, 3)
         .overlay(alignment: .leading) { Capsule().fill(.tint).frame(width: 3) }
