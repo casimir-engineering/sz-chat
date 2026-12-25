@@ -45,7 +45,7 @@ def go(name):
     time.sleep(1)
 
 
-plain = click
+tap_ = click
 
 
 def click(*what, **more):
@@ -53,7 +53,7 @@ def click(*what, **more):
     until_ = time.time() + 20
     while time.time() < until_ and any("notification" in (w.window_text() or "").lower() for w in Desktop(backend="uia").windows()):
         time.sleep(0.5)
-    return plain(*what, **more)
+    return tap_(*what, **more)
 
 
 def told():
