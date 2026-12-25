@@ -34,6 +34,9 @@ def step(name):
             print(name, "FAILED", type(error).__name__, str(error)[:300], flush=True)
             shot("failed-" + name.split()[0])
             keyboard.send_keys("{ESC}")
+        if os.environ.get("PROBE"):
+            from toast import probe
+            probe(name)
     return run
 
 

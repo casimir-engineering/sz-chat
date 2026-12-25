@@ -94,6 +94,9 @@ def probe(when):
         print(f"RESULT {when}: another program's notification took it: {bool(took)}", flush=True)
     except (COMError, TimeoutError, StopIteration, IndexError) as error:
         print(f"RESULT {when}: another program's notification: {type(error).__name__}", flush=True)
+    # A pointer that stays there keeps the next notification on the screen.
+    win32api.SetCursorPos((520, 20))
+    time.sleep(1)
     return bool(took)
 
 
