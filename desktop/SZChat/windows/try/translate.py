@@ -64,9 +64,11 @@ def step(what):
             print("FAILED", what, flush=True)
             traceback.print_exc()
             shot("failed")
-            keyboard.send_keys("{ESC}")
-            time.sleep(1)
-            keyboard.send_keys("{ESC}")
+            for _ in range(3):
+                keyboard.send_keys("{ESC}")
+                time.sleep(0.7)
+            if not there("composer"):
+                screen.chat("Bo Lindgren")
     return run
 
 
@@ -153,6 +155,7 @@ def _():
     time.sleep(1.5)
     shot("settings")
     say("Appearance in Settings:", any("Appearance" in n for n in names()))
+    click("cancelMesh")
     screen.chat("Bo Lindgren")
 
 
@@ -237,7 +240,7 @@ def _():
 @step("whole chat")
 def _():
     say("bar:", [n for n in names() if n.startswith("Translate to") or n.startswith("Show original")])
-    if there("translateTurn"):
+    if there("translateTurn") and find("translateTurn").element_info.name.startswith("Translate to"):
         click("translateTurn")
         time.sleep(1)
         shot("bar-menu")
@@ -255,6 +258,11 @@ def _():
     shot("translation")
     say("names a Mac:", [n for n in names() if "Mac" in n])
     say("on:", find("translateMessages").get_toggle_state() == 1)
+    if find("translateMessages").get_toggle_state() != 1:
+        click("translateMessages")
+        time.sleep(1)
+        shot("translation-on")
+        say("first choice:", find("translateEngine").window_text(), find("translateEngine").texts())
     find("translateEngine").select("OpenRouter")
     time.sleep(0.6)
     click("translateKey")
@@ -318,6 +326,8 @@ class No(BaseHTTPRequestHandler):
 @step("busy, and the day used up")
 def _():
     leave()
+    subprocess.run(["taskkill", "/F", "/IM", "szchat-helper.exe"], stdout=subprocess.DEVNULL)
+    time.sleep(2)
     server = HTTPServer(("127.0.0.1", 8765), No)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     (work / "state").mkdir()
