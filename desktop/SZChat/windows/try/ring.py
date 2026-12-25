@@ -54,7 +54,8 @@ def presence(wait=0.05):
     except TimeoutError:
         pass
     row = [r for r in bo.views.get(listed, {}).get("rows", []) if r.get("conversation_id") == chat]
-    return (row[0].get("presence") or {}).get("label") if row else None
+    route = (row[0].get("route") if row else "no row") or "not connected"
+    return route if isinstance(route, str) else next((str(v) for k, v in route.items() if "label" in k and v), str(route))[:80]
 
 
 def follow(wanted, seconds):
@@ -75,9 +76,9 @@ for number in range(times):
     @step(f"Bo calls the moment the connection is there, {number + 1}")
     def _():
         leave()
-        say("after quitting, Bo's list:", follow(lambda t: "Online" not in t, 40)[1])
+        say("after quitting, Bo's list:", follow(lambda t: t == "not connected", 45)[1])
         launched = launch()
-        there_, told = follow(lambda t: "Online" in t, 60)
+        there_, told = follow(lambda t: t not in ("not connected", "no row"), 60)
         say("after the start, Bo's list:", told)
         if not there_:
             return
