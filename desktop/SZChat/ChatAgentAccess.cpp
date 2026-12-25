@@ -112,6 +112,20 @@ void Rights::askAgain() {
 	if (!_key.isEmpty()) QSettings().remove(_key + u"allowed"_q);
 }
 
+QStringList Rights::off() const {
+	return _key.isEmpty() ? QStringList() : QSettings().value(_key + u"off"_q).toStringList();
+}
+
+void Rights::setOff(const QStringList &abilities) {
+	if (_key.isEmpty()) return;
+	if (abilities.isEmpty()) QSettings().remove(_key + u"off"_q);
+	else QSettings().setValue(_key + u"off"_q, abilities);
+}
+
+bool Rights::can(const QString &ability) const {
+	return !off().contains(ability);
+}
+
 Rights ChatWindow::State::Agent::rights() const {
 	return { s->account, s->assistantAgentId };
 }
@@ -270,23 +284,26 @@ bool ChatWindow::State::Agent::everything() const {
 
 // All chats but those of linked apps.
 bool ChatWindow::State::Agent::own() const {
+	if (!rights().can(u"read"_q)) return false;
 	if (everything()) return true;
 	const auto lasting = grant();
 	return rights().reads() && lasting.all && lasting.titles && lasting.excerpts;
 }
 
 bool ChatWindow::State::Agent::reads(const QString &chat) const {
+	if (!rights().can(u"read"_q)) return false;
 	if (chat.isEmpty()) return everything() || (own() && (rights().linked() != Linked::Unasked || !hasLinked()));
 	return (covers(now, chat) && !(without && ofLinkedApp(chat) && !now.chats.contains(chat))) || always(chat);
 }
 
-// Also after this message.
+// Also after this message, and again once reading is turned on.
 bool ChatWindow::State::Agent::always(const QString &chat) const {
 	return rights().reads() && meant(chat) && covers(whole(), chat);
 }
 
 // An access from before covered names, perhaps with the newest message.
 bool ChatWindow::State::Agent::named(const QString &chat) const {
+	if (!rights().can(u"read"_q)) return false;
 	if (reads(chat)) return true;
 	const auto lasting = grant();
 	return lasting.titles && meant(chat) && inside(lasting, chat);
@@ -300,7 +317,7 @@ bool ChatWindow::State::Agent::apart() const {
 // This call needs chats of linked apps that an access from before would cover now, and the person wasn’t asked about
 // them yet.
 bool ChatWindow::State::Agent::unasked(const QString &tool, const QVariantMap &given) const {
-	if (rights().linked() != Linked::Unasked) return false;
+	if (rights().linked() != Linked::Unasked || !rights().can(u"read"_q)) return false;
 	const auto lasting = grant();
 	if (!rights().reads()) {
 		// Such an access is for names. Whole conversations are asked for in full anyway.

@@ -155,6 +155,7 @@ void ChatWindow::State::Agent::ask(const QString &prompt, const QString &key) {
 	if (run) return;
 	run = std::make_shared<ChatAgent::Run>();
 	before = lines.size();
+	if (!rights().can(u"read"_q)) once = {};
 	now = given = first = std::exchange(once, {});
 	words = prompt;
 	declined = without = saidNo = generating = false;
@@ -221,7 +222,9 @@ ChatAgent::Detached ChatWindow::State::Agent::work(Run run, QString prompt, QStr
 		auto &asked = s->talk.turns.last();
 		if (now.all) asked.told = prompt + u"\n\n(For this request only, the person lets you read all chats.)"_q;
 		else if (!attached.isEmpty()) asked.told = prompt + u"\n\n(Attached chats: %1)"_q.arg(attached.mid(0, 200).join(u", "_q));
-		const auto turns = s->talk.turns;
+		auto turns = s->talk.turns;
+		// Older answers can hold what the agent may not read any more.
+		if (refs.personal && !rights().can(u"read"_q)) turns.removeIf([](const AssistantTurn &turn) { return !turn.user && !turn.apart; });
 		const auto model = s->assistantModel;
 		using Turns = QList<AssistantTurn>;
 		auto room = Wait<Turns>(run, [=, this](std::function<void(Turns)> done) {
@@ -233,7 +236,7 @@ ChatAgent::Detached ChatWindow::State::Agent::work(Run run, QString prompt, QStr
 		for (const auto &turn : history) messages.append(message(turn.user ? u"user"_q : u"assistant"_q, turn.told));
 		const auto answer = co_await steps(run, messages, key);
 		const auto shown = refs.shown(answer, [this](const QString &chat) { return title(chat); });
-		s->talk.turns.append({ false, shown, answer });
+		s->talk.turns.append({ false, shown, answer, !rights().can(u"read"_q) });
 		s->appendAssistantTurn(u"assistant"_q, shown);
 	} catch (const Gone &) {
 		co_return;
@@ -276,12 +279,18 @@ QString ChatWindow::State::Agent::situation() {
 	}
 	if (apart()) result += u" You may read all chats except those with a tab."_q;
 	else if (own()) result += u" You may read all chats."_q;
+	auto off = QStringList();
+	for (const auto &one : abilities()) if (!rights().can(one.key)) off.append(one.told);
+	if (!off.isEmpty()) {
+		result += u" The person turned off for you: %1. This counts more than what is said above about what you can do. "
+			"If a task needs that, say that they can turn it on in Agent settings."_q.arg(off.join(u"; "_q));
+	}
 	return result;
 }
 
 ChatAgent::Task<QString> ChatWindow::State::Agent::steps(Run run, QJsonArray messages, QString key) {
 	const auto &box = ToolBox::get();
-	const auto can = [this](const Tool &tool) { return usable(tool); };
+	const auto can = [this](const Tool &tool) { return fit(tool); };
 	const auto improper = tr("The model didn’t answer properly. Try again.");
 	auto lists = QSet<int>(); // Lists of names, which long work needs until its end.
 	auto reminded = false;
@@ -312,7 +321,7 @@ ChatAgent::Task<QString> ChatWindow::State::Agent::steps(Run run, QJsonArray mes
 				auto about = QStringList();
 				for (const auto &tool : box.tools) {
 					groups.insert(tool.group);
-					if (usable(tool)) about.append(u"- %1: %2"_q.arg(tool.name, tool.about));
+					if (const auto mine = fit(tool)) about.append(u"- %1: %2"_q.arg(mine->name, mine->about));
 				}
 				messages.append(message(u"assistant"_q, text));
 				messages.append(message(u"user"_q, u"(Written by the app, not by the person.) Before you give up, check the list of everything you can do here:\n"_q
@@ -369,8 +378,11 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::askModel(Run run, QJsonOb
 }
 
 ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::perform(Run run, QString name, QString arguments) {
-	const auto tool = ToolBox::get().named(name);
-	if (!tool || !usable(*tool)) co_return failure(u"There is no tool %1."_q.arg(name));
+	const auto known = ToolBox::get().named(name);
+	if (known && !rights().can(known->ability)) co_return failure(u"The person turned this off for you. They can turn it on in Agent settings."_q);
+	const auto fitting = known ? fit(*known) : std::nullopt;
+	if (!fitting) co_return failure(u"There is no tool %1."_q.arg(name));
+	const auto tool = &*fitting;
 	refresh();
 	try {
 		const auto given = tool->read(arguments);
@@ -378,7 +390,7 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::perform(Run run, QString 
 			const auto group = given[u"group"_q].toString();
 			groups.insert(group);
 			auto names = QJsonArray();
-			for (const auto &one : ToolBox::get().tools) if (one.group == group && usable(one)) names.append(one.name);
+			for (const auto &one : ToolBox::get().tools) if (one.group == group && fit(one)) names.append(one.name);
 			co_return QJsonObject{ { u"opened"_q, names } };
 		} else if (name == u"ask_access") {
 			const auto chat = given.contains(u"chat"_q) ? refOf(given) : QString();
@@ -472,6 +484,7 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::act(Run run, const Tool *
 // An address, or words that are searched for, can carry something away. Once there is something out of the person’s chats
 // or something others wrote in the conversation, only what they wrote themselves and what was found before goes out without asking.
 ChatAgent::Task<> ChatWindow::State::Agent::mayGoOut(Run run, QString tool, QVariantMap given) {
+	unseen = false;
 	const auto pictured = tool.endsWith(u"_picture"_q);
 	if (!pictured && tool != u"web_search" && tool != u"web_page") co_return;
 	const auto source = pictured ? pictureSource(given) : tool == u"web_search" ? PictureSource{ given[u"words"_q].toString(), true }
@@ -490,6 +503,11 @@ ChatAgent::Task<> ChatWindow::State::Agent::mayGoOut(Run run, QString tool, QVar
 			// Languages without spaces have no single words to compare.
 			return theirs.contains(part) || (part.size() > 1 && part.front().unicode() >= 0x2E80 && own.contains(part));
 		})) co_return;
+		// For the words of a search only. An address can carry something to any website.
+		if (rights().allowed().contains(u"web_search"_q)) {
+			unseen = true;
+			co_return;
+		}
 	} else {
 		auto bare = plain(wanted.mid(8));
 		if (bare.endsWith(u'/')) bare.chop(1);
@@ -499,6 +517,7 @@ ChatAgent::Task<> ChatWindow::State::Agent::mayGoOut(Run run, QString tool, QVar
 	const auto question = std::make_shared<Pause>();
 	question->title = pictured ? (search ? tr("Search the web for a picture of this?") : tr("Get the picture from here?"))
 		: search ? tr("Search the web for this?") : tr("Open this page?");
+	question->searching = search;
 	question->detail = wanted;
 	question->action = search ? tr("Search") : pictured ? tr("Get") : tr("Open");
 	const auto reply = co_await hold(run, question);
@@ -506,6 +525,7 @@ ChatAgent::Task<> ChatWindow::State::Agent::mayGoOut(Run run, QString tool, QVar
 		declined = true;
 		throw Refusal{ u"The person doesn’t want this. Go on without it."_q };
 	}
+	if (search && reply.choice == Pause::kAlways) rights().allow(u"web_search"_q);
 	if (!search) know(wanted);
 }
 
@@ -516,10 +536,12 @@ void ChatWindow::State::Agent::know(const QString &address) {
 }
 
 ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::searchWeb(Run run, QString words) {
+	// Then the first page of it is asked about, as its links could spell out something from the chats.
+	const auto open = !(unseen && refs.personal);
 	const auto hits = co_await web.search(run, words);
 	auto list = QJsonArray();
 	for (const auto &hit : hits) {
-		know(hit.address);
+		if (open) know(hit.address);
 		list.append(QJsonObject{ { u"title"_q, hit.label }, { u"address"_q, hit.address }, { u"text"_q, hit.text } });
 	}
 	co_return QJsonObject{ { u"results"_q, list } };

@@ -82,9 +82,25 @@ void ChatWindow::State::Agent::settings() {
 		showKey();
 		s->showTalk();
 	});
-	// A new one has to be there before it can be allowed anything.
-	if (!fresh) {
-		const auto reads = new QHBoxLayout();
+	box->addLayout(form);
+	box->addWidget(label(tr("What it can do"), u"section"_q));
+	const auto switches = std::make_shared<QList<QPair<QString, QCheckBox*>>>();
+	const auto noted = [box](QWidget *note) {
+		const auto line = new QHBoxLayout();
+		line->setContentsMargins(st::radius + st::gap, 0, 0, 0);
+		line->addWidget(note);
+		box->addLayout(line);
+	};
+	for (const auto &one : abilities()) {
+		const auto check = settingCheck(box, u"assistantCan-"_q + one.key, one.title, rights().can(one.key));
+		switches->append({ one.key, check });
+		// A new one has to be there before it can be allowed any chats.
+		if (one.key != u"read" || fresh) {
+			if (!one.note.isEmpty()) noted(label(one.note, u"meta"_q, true));
+			continue;
+		}
+		const auto line = panel();
+		const auto reads = new QHBoxLayout(line);
 		reads->setContentsMargins(0, 0, 0, 0);
 		const auto what = label({}, {}, true);
 		what->setObjectName(u"assistantSettingsReads"_q);
@@ -95,9 +111,15 @@ void ChatWindow::State::Agent::settings() {
 		show();
 		reads->addWidget(what, 1);
 		reads->addWidget(s->control(u"assistantSettingsAccess"_q, tr("Change…"), [=, this] { access(true, popup, show); }), 0, Qt::AlignTop);
-		form->addRow(tr("Your chats"), reads);
+		noted(line);
+		line->setVisible(check->isChecked());
+		connect(check, &QCheckBox::toggled, line, &QWidget::setVisible);
 	}
-	box->addLayout(form);
+	const auto turnedOff = [switches] {
+		auto result = QStringList();
+		for (const auto &[key, check] : *switches) if (!check->isChecked()) result.append(key);
+		return result;
+	};
 	auto free = QStringList();
 	for (const auto &tool : rights().allowed()) {
 		const auto known = ToolBox::get().named(tool);
@@ -163,7 +185,12 @@ void ChatWindow::State::Agent::settings() {
 		}
 		popup->setEnabled(false);
 		const auto guard = QPointer<QDialog>(popup);
-		const auto done = [=, this](bool ok) {
+		const auto done = [=, this, off = turnedOff(), owner = s->account, id = s->assistantAgentId](bool ok) {
+			if (ok) {
+				// A new one is chosen as soon as it is there.
+				Rights(owner, fresh ? s->assistantAgentId : id).setOff(off);
+				if (off.contains(u"read"_q)) once = {};
+			}
 			if (!guard) return;
 			guard->setEnabled(true);
 			if (!ok) return s->notify(tr("Couldn’t save this. Try again."));
@@ -187,6 +214,8 @@ void ChatWindow::State::Agent::settings() {
 
 void ChatWindow::State::Agent::access(bool lasting, QWidget *over, std::function<void()> done) {
 	if ((s->dialog && !over) || run || s->assistantAgentId.isEmpty()) return;
+	// The switch for it is there.
+	if (!over && !rights().can(u"read"_q)) return settings();
 	refresh();
 	const auto held = rights();
 	const auto old = whole();

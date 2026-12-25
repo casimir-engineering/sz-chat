@@ -6,6 +6,7 @@
 #include <QtCore/QJsonObject>
 #include <QtCore/QSet>
 #include <QtCore/QStringList>
+#include <optional>
 #include <QtCore/QVariantMap>
 
 // The table of what the Assistant can do (assistant-tools.json), and how a call of the model is read by it.
@@ -51,12 +52,22 @@ struct Tool {
 
 	[[nodiscard]] QJsonObject schema() const;
 	[[nodiscard]] QVariantMap read(const QString &arguments) const;
+	[[nodiscard]] Tool offline() const; // Without what comes from the web.
 
 	QString name, group, about;
+	QString ability; // The switch it belongs to. Empty: it is always there.
+	QString aboutOffline;
 	QString always; // What “Always allow this” lets it do. Empty where that isn’t offered.
 	ToolKind kind = ToolKind::Look;
 	QList<ToolField> fields;
 };
+
+// What the person can turn off for an agent.
+struct Ability {
+	QString key, title, note;
+	QString told; // For the model.
+};
+[[nodiscard]] QList<Ability> abilities();
 
 struct Setting {
 	explicit Setting(const QJsonObject &row);
@@ -72,7 +83,7 @@ struct ToolBox {
 
 	[[nodiscard]] const Tool *named(const QString &name) const;
 	// The basic ones, and those of the groups that were opened.
-	[[nodiscard]] QJsonArray offered(const QSet<QString> &open, const std::function<bool(const Tool&)> &usable) const;
+	[[nodiscard]] QJsonArray offered(const QSet<QString> &open, const std::function<std::optional<Tool>(const Tool&)> &fit) const;
 
 	QString instructions;
 	QJsonObject groups;

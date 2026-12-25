@@ -114,12 +114,14 @@ void ChatWindow::State::Agent::showPause() {
 	switch (question->kind) {
 	case Pause::Kind::Card: {
 		const auto note = question->again ? tr("I ask because I read text by other people in this conversation.")
+			: question->searching ? tr("“Always search without asking” lets me send any words to DuckDuckGo or Bing, also from chats I read. You can take it back in Agent settings.")
 			: !question->always.isEmpty() ? tr("“Always allow this” lets me %1 without asking. You can take it back in Agent settings.").arg(question->always)
 			: QString();
 		if (!note.isEmpty()) box->addWidget(label(note, u"meta"_q, true));
 		bottom->addStretch();
 		choice(u"assistantNo"_q, tr("Don’t"), Pause::kNo);
-		if (!question->always.isEmpty()) choice(u"assistantAlways"_q, tr("Always allow this"), Pause::kAlways);
+		if (question->searching) choice(u"assistantAlways"_q, tr("Always search without asking"), Pause::kAlways);
+		else if (!question->always.isEmpty()) choice(u"assistantAlways"_q, tr("Always allow this"), Pause::kAlways);
 		choice(u"assistantYes"_q, question->action, Pause::kYes, true);
 		break;
 	}

@@ -111,7 +111,7 @@ void ChatWindow::State::showPerson(const QString &member, const QString &from, c
 		});
 		again->start(1000);
 		box->addWidget(picture, 0, Qt::AlignCenter);
-		const auto heading = ChatHide::personal(label(name, u"title"_q, true));
+		const auto heading = ChatHide::personal(label(legible(name), u"title"_q, true));
 		heading->setAlignment(Qt::AlignCenter);
 		box->addWidget(heading);
 		const auto here = str(person, "group_name");

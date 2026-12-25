@@ -46,6 +46,17 @@ void ChatWindow::State::pick(const QString &key) {
 	thread->setFocus();
 }
 
+// The photos of an album at once.
+void ChatWindow::State::pickAll(const QStringList &keys) {
+	const auto all = std::all_of(keys.begin(), keys.end(), [this](const QString &key) { return picked.keys.contains(key); });
+	for (const auto &key : keys) {
+		if (all) picked.keys.removeOne(key);
+		else if (!picked.keys.contains(key)) picked.keys.append(key);
+	}
+	refreshThread();
+	thread->setFocus();
+}
+
 void ChatWindow::State::stopPicking() {
 	picked.keys.clear();
 	refreshThread();
@@ -146,7 +157,9 @@ void ChatWindow::State::react(const QJsonObject &item, const QString &emoji) {
 namespace {
 
 struct Parcel {
-	QString text, path, name;
+	QString text;
+	QStringList paths, names;
+	QString album;
 };
 
 }
@@ -157,19 +170,41 @@ void ChatWindow::State::forward(const QStringList &keys) {
 	auto parcels = QList<Parcel>();
 	auto files = false;
 	auto pictures = true;
+	auto all = 0;
+	auto missing = 0;
 	for (const auto value : shownItems()) {
 		const auto key = itemKey(value.toObject());
 		if (!keys.contains(key)) continue;
 		const auto item = itemWith(key);
 		if (str(item, "kind") == u"message") {
-			parcels.append({ plainText(item), {}, {} });
-		} else if (const auto path = filePath(item); !path.isEmpty()) {
-			parcels.append({ quoted(item).body, path, str(obj(item, "file"), "name") });
+			parcels.append({ plainText(item), {}, {}, {} });
+			continue;
+		}
+		++all;
+		if (const auto path = filePath(item); !path.isEmpty()) {
+			const auto words = quoted(item).body;
+			const auto album = str(obj(item, "album"), "id");
+			const auto name = str(obj(item, "file"), "name");
+			// Photos of one album stay together.
+			if (!album.isEmpty() && words.isEmpty() && !parcels.isEmpty() && parcels.back().album == album) {
+				parcels.back().paths.append(path);
+				parcels.back().names.append(name);
+			} else {
+				parcels.append({ words, { path }, { name }, album });
+			}
 			files = true;
 			pictures = pictures && pictureFile(path);
+		} else {
+			++missing;
+			// The words go along with the photos that are here.
+			const auto album = str(obj(item, "album"), "id");
+			if (const auto words = quoted(item).body; !words.isEmpty() && !album.isEmpty()) parcels.append({ words, {}, {}, album });
 		}
 	}
-	if (parcels.isEmpty()) return;
+	if (parcels.isEmpty()) {
+		if (missing) notify(missing == 1 ? tr("This file isn’t on this Mac yet.") : tr("These files aren’t on this Mac yet."));
+		return;
+	}
 	const auto popup = new QDialog(w);
 	dialog = popup;
 	popup->setObjectName(u"forwardDialog"_q);
@@ -218,6 +253,13 @@ void ChatWindow::State::forward(const QStringList &keys) {
 		item->setData(Qt::UserRole, target.ref);
 		item->setToolTip(str(app, "name").toHtmlEscaped());
 	}
+	if (missing) {
+		const auto left = label(all == 1 ? tr("The file isn’t on this Mac yet and won’t be forwarded.")
+			: (missing == 1 ? tr("%1 of %2 files isn’t on this Mac yet and won’t be forwarded.")
+				: tr("%1 of %2 files aren’t on this Mac yet and won’t be forwarded.")).arg(missing).arg(all), u"meta"_q, true);
+		left->setObjectName(u"forwardMissing"_q);
+		box->addWidget(left);
+	}
 	box->addWidget(chats, 1);
 	const auto filter = ListSearch::above(chats, box, tr("Find chats"));
 	const auto foot = new QHBoxLayout();
@@ -244,11 +286,11 @@ void ChatWindow::State::forward(const QStringList &keys) {
 			const auto &parcel = parcels[i];
 			auto &nonce = (*tokens)[ref + u'/' + QString::number(i)];
 			if (nonce.isEmpty()) nonce = token();
-			const auto words = room && parcel.path.isEmpty();
+			const auto words = room && parcel.paths.isEmpty();
 			auto fields = QJsonObject{ { words ? u"group_id"_q : u"conversation_id"_q, words ? ref.mid(6) : ref },
 				{ u"client_token"_q, nonce } };
 			auto command = words ? u"send_group_message"_q : u"send_message"_q;
-			if (!parcel.path.isEmpty() && parcel.text.isEmpty()) command = u"send_files"_q;
+			if (!parcel.paths.isEmpty() && parcel.text.isEmpty()) command = u"send_files"_q;
 			if (!parcel.text.isEmpty()) fields.insert(u"text"_q, parcel.text);
 			const auto slot = parcel.text.isEmpty() ? u"files"_q : u"attachments"_q;
 			const auto done = [=, this, guard = QPointer<QDialog>(popup)](bool ok) {
@@ -260,10 +302,10 @@ void ChatWindow::State::forward(const QStringList &keys) {
 				if (!picked.keys.isEmpty()) stopPicking();
 				notify(tr("Forwarded to %1").arg(name));
 			};
-			if (parcel.path.isEmpty()) {
+			if (parcel.paths.isEmpty()) {
 				send(command, fields, [=](bool ok, QJsonObject) { done(ok); });
 			} else if (ref.startsWith(u"channel:"_q)) {
-				channelPictures({ parcel.path }, [=, this](QJsonArray ready, PictureFolder folder) {
+				channelPictures(parcel.paths, [=, this](QJsonArray ready, PictureFolder folder) {
 					if (ready.isEmpty()) return done(false);
 					auto args = fields;
 					args.insert(slot, ready);
@@ -273,7 +315,11 @@ void ChatWindow::State::forward(const QStringList &keys) {
 					});
 				});
 			} else {
-				fields.insert(slot, QJsonArray{ QJsonObject{ { u"path"_q, parcel.path }, { u"display_name"_q, parcel.name } } });
+				auto all = QJsonArray();
+				for (auto j = 0; j < parcel.paths.size(); ++j) {
+					all.append(QJsonObject{ { u"path"_q, parcel.paths[j] }, { u"display_name"_q, parcel.names[j] } });
+				}
+				fields.insert(slot, all);
 				send(command, fields, [=](bool ok, QJsonObject) { done(ok); });
 			}
 		}

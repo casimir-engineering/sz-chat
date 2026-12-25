@@ -256,7 +256,7 @@ void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
 		picture->setPerson(obj(data, "avatar"), title);
 		const auto from = obj(data, "app");
 		picture->setApp(str(from, "source"), str(from, "name"));
-		heading->setText(title);
+		heading->setText(legible(title));
 		if (!linked) summary->setText(groupHeadline(data));
 		const auto features = linked ? QJsonArray() : data[u"features"].toArray();
 		const auto offered = changesGroups ? features : QJsonArray();

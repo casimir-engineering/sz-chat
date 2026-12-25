@@ -100,7 +100,7 @@ QString resolve(const QString &base, const QString &link) {
 	return full.scheme() == u"https" || full.scheme() == u"http" ? address(full.toString(QUrl::FullyEncoded)) : QString();
 }
 
-void open(QObject *job, const QString &from, const QByteArray &accept, int limit, bool cut, int hops, Done done) {
+void open(QObject *job, const QString &from, const QByteArray &accept, int limit, bool cut, int hops, const QString &home, Done done) {
 	auto http = plainRequest(from);
 	http.setTransferTimeout(15000);
 	http.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kClient));
@@ -124,13 +124,13 @@ void open(QObject *job, const QString &from, const QByteArray &accept, int limit
 		const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 		if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
 			const auto next = resolve(from, QString::fromUtf8(reply->rawHeader("Location")));
-			if (next.isEmpty() || !hops) return done({});
+			if (next.isEmpty() || !hops || (!home.isEmpty() && !within(next, home))) return done({});
 			// Looked at again before it is opened.
 			const auto host = QUrl(next).host();
 			QHostInfo::lookupHost(host, job, [=](const QHostInfo &info) {
 				const auto all = info.addresses();
 				if (all.isEmpty() || !std::all_of(all.begin(), all.end(), isPublic)) return done({});
-				open(job, next, accept, limit, cut, hops - 1, done);
+				open(job, next, accept, limit, cut, hops - 1, home, done);
 			});
 			return;
 		}
@@ -141,8 +141,8 @@ void open(QObject *job, const QString &from, const QByteArray &accept, int limit
 	});
 }
 
-// `cut`: a longer answer is used up to the limit instead of refused.
-void get(QObject *job, const QString &raw, const QByteArray &accept, int limit, bool cut, Done done) {
+// `cut`: a longer answer is used up to the limit instead of refused. `home`: the site it has to stay on.
+void get(QObject *job, const QString &raw, const QByteArray &accept, int limit, bool cut, Done done, const QString &home = {}) {
 #ifdef SZCHAT_LOCAL_ONLY
 	// Trial copies ask nobody.
 	QTimer::singleShot(0, job, [=] { done({}); });
@@ -153,13 +153,13 @@ void get(QObject *job, const QString &raw, const QByteArray &accept, int limit, 
 	QHostInfo::lookupHost(QUrl(from).host(), job, [=](const QHostInfo &info) {
 		const auto all = info.addresses();
 		if (all.isEmpty() || !std::all_of(all.begin(), all.end(), isPublic)) return done({});
-		open(job, from, accept, limit, cut, kHops, done);
+		open(job, from, accept, limit, cut, kHops, home, done);
 	});
 #endif
 }
 
-void source(QObject *job, const QString &from, Done done) {
-	get(job, from, "text/html,application/json;q=0.9,application/xml;q=0.8,text/plain;q=0.7", kPage, true, std::move(done));
+void source(QObject *job, const QString &from, Done done, const QString &home = {}) {
+	get(job, from, "text/html,application/json;q=0.9,application/xml;q=0.8,text/plain;q=0.7", kPage, true, std::move(done), home);
 }
 
 QImage fitting(const QImage &image, int side) {
@@ -445,6 +445,11 @@ void onSite(QObject *job, const QString &site, std::function<void(QList<FoundPic
 
 }
 
+bool within(const QString &address, const QString &site) {
+	const auto host = QUrl(address).host().toLower();
+	return host == site || host.endsWith(u'.' + site);
+}
+
 QString address(const QString &text) {
 	static const auto letter = QRegularExpression(u"\\p{L}"_q);
 	auto raw = text.trimmed();
@@ -554,11 +559,15 @@ void find(QObject *job, const Search &what, std::function<void(QList<FoundPictur
 		auto reached = answer.fine;
 		const auto found = answer.fine ? readBing(QString::fromUtf8(answer.bytes), &reached) : QList<FoundPicture>();
 		searched({ found, true, reached });
-	});
+	}, u"bing.com"_q);
+	if (!what.openverse) {
+		all->free.there = true;
+		return;
+	}
 	const auto free = into(&All::free);
 	source(job, QString::fromLatin1(kOpenverse).arg(coded), [=](const Answer &answer) {
 		free({ readOpenverse(answer.bytes), true, answer.fine });
-	});
+	}, u"api.openverse.org"_q);
 }
 
 }

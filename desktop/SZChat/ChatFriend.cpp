@@ -76,7 +76,7 @@ void ChatWindow::State::friendInfo(QVBoxLayout *box, const QString &ref) {
 		if (!ChatPreview::show(w, photo(), name())) notify(tr("Couldn’t open this picture."));
 	});
 	page->addWidget(picture, 0, Qt::AlignCenter);
-	const auto heading = ChatHide::personal(label(str(known, "title"), u"heading"_q, true));
+	const auto heading = ChatHide::personal(label(legible(str(known, "title")), u"heading"_q, true));
 	heading->setAlignment(Qt::AlignCenter);
 	page->addWidget(heading);
 	const auto way = label(route(known), u"meta"_q, true);
@@ -104,7 +104,7 @@ void ChatWindow::State::friendInfo(QVBoxLayout *box, const QString &ref) {
 		if (str(data, "conversation_id") != ref) return;
 		info.data = data;
 		picture->setPerson(obj(data, "avatar"), name());
-		heading->setText(name());
+		heading->setText(legible(name()));
 		way->setText(route(data));
 		// As long as nothing settles whether it is them, no way on stands out.
 		const auto open = !obj(data, "key_change").isEmpty() && str(obj(data, "verification"), "comparison_code").isEmpty();

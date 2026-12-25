@@ -161,12 +161,35 @@ Tool::Tool(const QJsonObject &row)
 : name(row[u"name"].toString())
 , group(row[u"group"].toString())
 , about(row[u"about"].toString())
-, always(row[u"always"].toString())
- {
+, ability(row[u"switch"].toString())
+, aboutOffline(row[u"about_offline"].toString())
+, always(row[u"always"].toString()) {
 	const auto type = row[u"kind"].toString();
 	kind = type == u"undo" ? ToolKind::Undo : type == u"ask" ? ToolKind::Ask : type == u"open" ? ToolKind::Open : ToolKind::Look;
 	const auto takes = row[u"takes"].toObject();
 	for (auto i = takes.begin(); i != takes.end(); ++i) fields.append(ToolField(i.key(), i.value().toString()));
+}
+
+Tool Tool::offline() const {
+	auto result = *this;
+	if (aboutOffline.isEmpty()) return result;
+	result.about = aboutOffline;
+	result.fields.removeIf([](const ToolField &field) {
+		return field.name == u"website" || field.name == u"search" || field.name == u"address";
+	});
+	return result;
+}
+
+QList<Ability> abilities() {
+	return {
+		{ u"read"_q, QObject::tr("Read chats you choose"), QObject::tr("None until you choose them."), u"reading chats"_q },
+		{ u"write"_q, QObject::tr("Write and change messages"), QObject::tr("Also delete messages and chats, call, and block or remove friends. "
+			"It asks you first, unless you allowed it for good."), u"writing, changing and deleting messages, calls, and blocking or removing friends"_q },
+		{ u"sort"_q, QObject::tr("Folders and pictures"), QObject::tr("Also pin, mute, archive and mark chats as read."),
+			u"changing folders and pictures, and pinning, muting, archiving chats or marking them as read"_q },
+		{ u"web"_q, QObject::tr("Look things up on the web"), QObject::tr("What it searches for goes to DuckDuckGo or Bing."), u"the web"_q },
+		{ u"settings"_q, QObject::tr("Change settings of the app"), {}, u"changing settings of the app"_q },
+	};
 }
 
 QJsonObject Tool::schema() const {
@@ -245,14 +268,30 @@ const Tool *ToolBox::named(const QString &name) const {
 	return nullptr;
 }
 
-QJsonArray ToolBox::offered(const QSet<QString> &open, const std::function<bool(const Tool&)> &usable) const {
+QJsonArray ToolBox::offered(const QSet<QString> &open, const std::function<std::optional<Tool>(const Tool&)> &fit) const {
 	auto result = QJsonArray();
+	auto there = QSet<QString>();
+	auto parted = QSet<QString>();
 	for (const auto &tool : tools) {
-		if ((!tool.group.isEmpty() && !open.contains(tool.group)) || !usable(tool)) continue;
-		auto row = tool.schema();
+		if (tool.group.isEmpty()) continue;
+		if (fit(tool)) there.insert(tool.group);
+		else if (tool.name != u"call") parted.insert(tool.group); // That one also comes and goes by itself.
+	}
+	// What is in a group. Where a part of it isn’t there, the names of the others say it.
+	const auto inside = [&](const QString &group) {
+		auto names = QStringList();
+		for (const auto &tool : tools) if (tool.group == group && fit(tool)) names.append(tool.name);
+		return parted.contains(group) ? names.join(u", "_q) : groups[group].toString();
+	};
+	for (const auto &tool : tools) {
+		if (!tool.group.isEmpty() && !open.contains(tool.group)) continue;
+		if (tool.name == u"more_tools" && there.isEmpty()) continue;
+		const auto fitting = fit(tool);
+		if (!fitting) continue;
+		auto row = fitting->schema();
 		if (tool.name == u"more_tools") {
 			auto parts = QStringList();
-			for (auto i = groups.begin(); i != groups.end(); ++i) parts.append(i.key() + u": "_q + i.value().toString());
+			for (auto i = groups.begin(); i != groups.end(); ++i) if (there.contains(i.key())) parts.append(i.key() + u": "_q + inside(i.key()));
 			auto function = row[u"function"].toObject();
 			function.insert(u"description"_q, tool.about + u' ' + parts.join(u"; "_q) + u'.');
 			row.insert(u"function"_q, function);

@@ -38,7 +38,8 @@ private:
 		QString address, type;
 		QByteArray bytes;
 	};
-	Task<Answer> get(RunPtr run, QString address, int patience);
+	// `home`: the site it has to stay on, also when it is sent elsewhere.
+	Task<Answer> get(RunPtr run, QString address, int patience, QString home = {});
 
 	QNetworkAccessManager *_network = nullptr;
 	bool _second = false; // The first search site gave no answer, so the other one is asked first.

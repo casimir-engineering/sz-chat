@@ -13,7 +13,7 @@ using namespace ChatUi;
 namespace {
 
 constexpr auto kNew = QLatin1StringView("new");
-constexpr auto kFolder = Qt::UserRole + 4; // The row is one of the person’s folders.
+constexpr auto kMarked = Qt::UserRole + 4; // A folder with a picture of its own.
 const auto kTab = u"tab:"_q; // A place that is a tab, not a folder.
 
 QJsonArray chatsIn(const QJsonObject &folder) {
@@ -28,40 +28,24 @@ QString folderRef(const QString &id) {
 	return u"folder:"_q + id;
 }
 
-// Draws the small folder in front of a folder’s name, as in the chat list. Other rows stay as they are.
+// Draws the mark of a folder at its picture, as in the chat list. Other rows stay as they are.
 class FolderMark final : public QStyledItemDelegate {
 public:
-	FolderMark(QWidget *parent, QColor ink) : QStyledItemDelegate(parent), _ink(ink) {
+	FolderMark(QWidget *parent, bool dark) : QStyledItemDelegate(parent), _dark(dark) {
 	}
 
 	void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
 		QStyledItemDelegate::paint(p, option, index);
-		if (!marked(index)) return;
+		if (!index.data(kMarked).toBool()) return;
 		auto view = option;
 		initStyleOption(&view, index);
-		const auto style = view.widget->style();
-		const auto box = style->subElementRect(QStyle::SE_ItemViewItemText, &view, view.widget);
-		const auto line = view.fontMetrics.lineSpacing();
-		const auto lines = int(view.text.count(QChar::LineSeparator) + view.text.count(u'\n')) + 1;
-		const auto left = box.left() + style->pixelMetric(QStyle::PM_FocusFrameHMargin, &view, view.widget) + 1;
-		drawFolder(*p, { left, box.top() + (box.height() - lines * line) / 2 + line / 2 }, _ink);
-	}
-
-protected:
-	void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override {
-		QStyledItemDelegate::initStyleOption(option, index);
-		if (!marked(index)) return;
-		const auto space = QChar(QChar::Nbsp);
-		const auto wide = std::max(1, option->fontMetrics.horizontalAdvance(space));
-		option->text.prepend(QString((st::icon + wide - 1) / wide, space));
+		auto picture = QRectF(0, 0, st::button, st::button);
+		picture.moveCenter(QRectF(view.widget->style()->subElementRect(QStyle::SE_ItemViewItemDecoration, &view, view.widget)).center());
+		drawFolderMark(*p, picture, _dark);
 	}
 
 private:
-	static bool marked(const QModelIndex &index) {
-		return index.data(kFolder).toBool();
-	}
-
-	QColor _ink;
+	bool _dark = false;
 
 };
 
@@ -107,7 +91,7 @@ QString ChatWindow::State::deletedNote(const QString &key) const {
 // The folders in the person’s order, each with where it is.
 void ChatWindow::State::listFolders(QListWidget *list, const std::function<bool(const QString&)> &fits) {
 	list->setIconSize({ st::button, st::button });
-	list->setItemDelegate(new FolderMark(list, palette.muted));
+	list->setItemDelegate(new FolderMark(list, palette.dark));
 	for (const auto value : folderState[u"folders"_q].toArray()) {
 		const auto data = value.toObject();
 		const auto key = str(data, "id");
@@ -115,6 +99,7 @@ void ChatWindow::State::listFolders(QListWidget *list, const std::function<bool(
 		const auto count = int(chatsIn(data).size());
 		const auto item = new QListWidgetItem(list);
 		const auto face = std::unique_ptr<Avatar>(folderPicture(key, st::button));
+		face->setFolder();
 		item->setIcon(iconOf(*face, w->devicePixelRatioF()));
 		const auto inner = std::ranges::count_if(folderState[u"folders"_q].toArray(), [&](const QJsonValue &other) { return other[u"parent_id"].toString() == key; });
 		const auto chats = !count && inner ? (inner == 1 ? tr("1 folder") : tr("%1 folders").arg(inner))
@@ -127,8 +112,8 @@ void ChatWindow::State::listFolders(QListWidget *list, const std::function<bool(
 		item->setText(str(data, "name") + u'\n' + (outer.isEmpty() ? chats : tr("In %1 · %2").arg(outer, chats)));
 		item->setData(Qt::UserRole, key);
 		item->setData(Qt::UserRole + 2, str(data, "name"));
-		item->setData(kFolder, true);
-		item->setData(Qt::AccessibleTextRole, tr("Folder %1").arg(QString(item->text()).replace(u'\n', u", "_q)));
+		item->setData(kMarked, face->marked());
+		item->setData(Qt::AccessibleTextRole, tr("Folder, %1").arg(QString(item->text()).replace(u'\n', u", "_q)));
 	}
 }
 

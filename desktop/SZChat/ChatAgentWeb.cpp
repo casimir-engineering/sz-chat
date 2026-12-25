@@ -1,4 +1,5 @@
 #include "ChatAgentWeb.h"
+#include "ChatFindPictureWeb.h"
 
 #include "DesktopPch.h"
 
@@ -360,7 +361,7 @@ QString Web::address(const QString &raw) {
 	return url.toString(QUrl::FullyEncoded);
 }
 
-Task<Web::Answer> Web::get(RunPtr run, QString raw, int patience) {
+Task<Web::Answer> Web::get(RunPtr run, QString raw, int patience, QString home) {
 	auto next = address(raw);
 	if (next.isEmpty()) throw Refusal{ u"This address can’t be opened. Only public https pages can."_q };
 	auto since = QElapsedTimer();
@@ -402,6 +403,7 @@ Task<Web::Answer> Web::get(RunPtr run, QString raw, int patience) {
 		if (got.status == 301 || got.status == 302 || got.status == 303 || got.status == 307 || got.status == 308) {
 			next = resolved(next, got.target);
 			if (next.isEmpty()) throw Refusal{ u"%1 leads to an address that can’t be opened."_q.arg(host) };
+			if (!home.isEmpty() && !ChatUi::PictureWeb::within(next, home)) throw Refusal{ u"%1 sent this elsewhere."_q.arg(host) };
 			continue;
 		}
 		throw Refusal{ (got.status == 404 || got.status == 410 ? u"%1 has no such page."_q
@@ -425,6 +427,7 @@ Task<WebPage> Web::page(RunPtr run, QString address) {
 	co_return page;
 }
 
+// Some words, such as “!w”, make a search site send all of them on to another website. That is not followed.
 // Where the first search site can’t be reached at all, nobody has to wait for it more than once.
 Task<QList<WebLink>> Web::search(RunPtr run, QString words) {
 	const auto query = QString::fromLatin1(QUrl::toPercentEncoding(words.trimmed().left(300)));
@@ -435,7 +438,7 @@ Task<QList<WebLink>> Web::search(RunPtr run, QString words) {
 		auto found = Found();
 		try {
 			const auto answer = co_await get(run, (second ? u"https://www.bing.com/search?q="_q : u"https://html.duckduckgo.com/html/?q="_q) + query,
-				i ? kPatience : 6000);
+				i ? kPatience : 6000, second ? u"bing.com"_q : u"duckduckgo.com"_q);
 			auto read = apart<Found>(run, [answer, second] {
 				const auto html = decoded(answer.bytes, answer.type);
 				// A site that wants to know whether a person asks gave no answer. That is never got around.

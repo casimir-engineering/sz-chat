@@ -34,8 +34,9 @@ QString itemId(const QJsonObject &item) {
 
 }
 
-bool ChatWindow::State::Agent::usable(const Tool &tool) const {
-	return tool.name != u"call" || flag(s->engine->state(), "available");
+std::optional<Tool> ChatWindow::State::Agent::fit(const Tool &tool) const {
+	if (!rights().can(tool.ability) || (tool.name == u"call" && !flag(s->engine->state(), "available"))) return std::nullopt;
+	return rights().can(u"web"_q) ? tool : tool.offline();
 }
 
 QString ChatWindow::State::Agent::title(const QString &chat) const {
@@ -90,6 +91,30 @@ QStringList ChatWindow::State::Agent::matching(const QVariantMap &given) const {
 	return result;
 }
 
+bool ChatWindow::State::Agent::bare(const QString &chat) const {
+	return linkedRef(chat) && chats.contains(chat) && chats.constFind(chat)->at <= 0;
+}
+
+// Linked apps don’t always hand over what was written before.
+void ChatWindow::State::Agent::addGaps(QJsonObject &told, const QStringList &asked) {
+	auto empty = QJsonArray();
+	auto count = 0;
+	auto tabs = QStringList();
+	for (const auto &chat : asked) {
+		if (!linkedRef(chat)) continue;
+		if (bare(chat) && ++count <= 60) empty.append(refs.chat(chat));
+		const auto tab = chats.value(chat).tab;
+		if (!tab.isEmpty() && !tabs.contains(tab)) tabs.append(tab);
+	}
+	if (count) {
+		told.insert(u"no_messages_here"_q, empty);
+		told.insert(u"no_messages_here_count"_q, count);
+	}
+	if (!tabs.isEmpty()) {
+		told.insert(u"older_messages"_q, u"Older messages of chats from %1 may not be in SZ Chat yet. The person can look for them in that app."_q.arg(tabs.join(u", "_q)));
+	}
+}
+
 QJsonObject ChatWindow::State::Agent::findChats(const QVariantMap &given) {
 	const auto query = given[u"words"_q].toString();
 	const auto own = said(query);
@@ -119,6 +144,7 @@ QJsonObject ChatWindow::State::Agent::findChats(const QVariantMap &given) {
 		if (chat.muted) row.insert(u"muted"_q, true);
 		if (chat.blocked) row.insert(u"blocked"_q, true);
 		if (chat.at > 0) row.insert(u"last_message"_q, QDateTime::fromMSecsSinceEpoch(chat.at).date().toString(Qt::ISODate));
+		if (bare(ref)) row.insert(u"no_messages_here"_q, true);
 		auto within = QJsonArray();
 		for (const auto &folder : all.items) if (folder.chats.contains(ref)) within.append(folder.name);
 		if (!within.isEmpty()) row.insert(u"folders"_q, within);
@@ -127,8 +153,11 @@ QJsonObject ChatWindow::State::Agent::findChats(const QVariantMap &given) {
 	auto result = QJsonObject{ { u"chats"_q, list }, { u"total"_q, hits.size() } };
 	if (!shown.isEmpty()) refs.personal = true;
 	if (hits.size() > from + shown.size()) result.insert(u"more_from"_q, from + shown.size());
-	if (unnamed) result.insert(u"note"_q, u"You may not read the names of %1 of these. Act on them without names, or use ask_access if the task needs names."_q.arg(unnamed));
-	if (hidden) result.insert(u"not_searched"_q, u"%1 chats whose names you may not read. Search with the person’s own words, or use ask_access."_q.arg(hidden));
+	const auto may = rights().can(u"read"_q);
+	if (unnamed) result.insert(u"note"_q, (may ? u"You may not read the names of %1 of these. Act on them without names, or use ask_access if the task needs names."_q
+		: u"You may not read the names of %1 of these. Act on them without names."_q).arg(unnamed));
+	if (hidden) result.insert(u"not_searched"_q, (may ? u"%1 chats whose names you may not read. Search with the person’s own words, or use ask_access."_q
+		: u"%1 chats whose names you may not read. Search with the person’s own words."_q).arg(hidden));
 	return result;
 }
 
@@ -214,9 +243,12 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::readChat(Run run, QString
 		if (const auto offered = messageActions(item); !offered.isEmpty()) row.insert(u"actions"_q, offered);
 		rows.append(row);
 	}
+	const auto fewer = rows.size() < count;
 	while (rows.size() > count) rows.removeFirst();
 	refs.personal = true;
-	co_return QJsonObject{ { u"name"_q, title(chat) }, { u"messages_oldest_first"_q, rows } };
+	auto result = QJsonObject{ { u"name"_q, title(chat) }, { u"messages_oldest_first"_q, rows } };
+	if (fewer) addGaps(result, { chat });
+	co_return result;
 }
 
 // A few messages of many chats at once, short.
@@ -255,6 +287,7 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::readLast(Run run, QString
 		result.insert(u"note"_q, u"Read those of not_read with another call."_q);
 	}
 	if (!closed.isEmpty()) result.insert(u"not_allowed"_q, closed);
+	if (std::ranges::any_of(first, [this](const QString &one) { return bare(one); })) addGaps(result, first);
 	co_return result;
 }
 
@@ -276,6 +309,15 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::search(Run run, QString q
 	}
 	refs.personal = true;
 	auto result = QJsonObject{ { u"found"_q, hits } };
+	// Where it looked, so that the answer can say so.
+	auto looked = chat.isEmpty() ? order : QStringList{ chat };
+	looked.removeIf([this](const QString &ref) { return !reads(ref); });
+	auto searched = QJsonArray();
+	auto count = 0;
+	for (const auto &ref : looked) if (!bare(ref) && ++count <= 30) searched.append(refs.chat(ref));
+	result.insert(u"searched"_q, searched);
+	result.insert(u"searched_count"_q, count);
+	addGaps(result, looked);
 	const auto closed = std::ranges::count_if(order, [this](const QString &ref) { return !reads(ref); });
 	if (chat.isEmpty() && closed) result.insert(u"not_searched"_q, u"%1 chats you may not read. Use ask_access if the task needs them."_q.arg(closed));
 	co_return result;
@@ -367,7 +409,9 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::prepare(Run run, QString too
 			result.must = true;
 			result.title = tr("Put %1 into “%2”?").arg(several(more), folder.name);
 			const auto one = more.size() == 1;
-			result.detail = !rights().reads() ? (one ? tr("I can see the names of the chats in this folder, so I could see this one too.")
+			result.detail = !rights().can(u"read"_q) ? (one ? tr("If you let me read chats again, I could read it too.")
+					: tr("If you let me read chats again, I could read these too."))
+				: !rights().reads() ? (one ? tr("I can see the names of the chats in this folder, so I could see this one too.")
 					: tr("I can see the names of the chats in this folder, so I could see these too."))
 				: one ? tr("I may read the chats in this folder, so I could read it too.")
 				: tr("I may read the chats in this folder, so I could read them too.");
@@ -694,7 +738,8 @@ Prepared ChatWindow::State::Agent::plan(const QVariantMap &given) {
 		if (const auto folder = base.with(step.folder)) for (const auto &chat : opened(*folder, step.add)) widened.append(title(chat));
 	}
 	widened.removeDuplicates();
-	if (!widened.isEmpty()) details.append((rights().reads() ? tr("I may read some of these folders, so I could then also read: %1.")
+	if (!widened.isEmpty()) details.append((!rights().can(u"read"_q) ? tr("If you let me read chats again, I could then also read: %1.")
+		: rights().reads() ? tr("I may read some of these folders, so I could then also read: %1.")
 		: tr("I can see the names of the chats in some of these folders, so I could then also see: %1.")).arg(widened.join(u", "_q)));
 	auto result = Prepared();
 	result.title = sorted.isEmpty() ? tr("Arrange your folders like this?")

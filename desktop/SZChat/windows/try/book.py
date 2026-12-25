@@ -79,5 +79,19 @@ def _():
     shot("first-message")
 
 
+@step("a chat without messages")
+def _():
+    app.thread("quiet", title="Quiet bay", group=True, can_reply=True, features=("photo", "quote", "react"))
+    time.sleep(5)
+    keyboard.send_keys("{ESC}")
+    time.sleep(1)
+    say("in the list:", [n for n in names() if "Quiet" in n])
+    shot("quiet-list")
+    screen.chat("Quiet bay", 15)
+    time.sleep(1.5)
+    say("in it:", [n for n in names() if "No messages" in n or "Older ones" in n or "Start the" in n])
+    shot("quiet")
+
+
 say("FAILED: " + ", ".join(failed) if failed else "all steps done")
 os._exit(0)

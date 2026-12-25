@@ -440,7 +440,7 @@ protected:
 		if (!_quote.sender.isEmpty()) {
 			p.setFont(ChatUi::font(st::small, true));
 			p.setPen(accent);
-			p.drawText(line, Qt::AlignVCenter, p.fontMetrics().elidedText(_quote.sender, Qt::ElideRight, line.width()));
+			p.drawText(line, Qt::AlignVCenter, p.fontMetrics().elidedText(legible(_quote.sender), Qt::ElideRight, line.width()));
 			line.translate(0, line.height());
 		}
 		p.setFont(ChatUi::font(st::small));
@@ -475,6 +475,21 @@ public:
 		return _place.state == Place::State::Here;
 	}
 
+	// One of several in a frame, which it fills.
+	void setTile(QSize size) {
+		_tile = true;
+		setFixedSize(size);
+	}
+
+	void setPicking(bool picked) {
+		_picking = true;
+		_picked = picked;
+		setCursor(Qt::PointingHandCursor);
+		setFocusPolicy(Qt::TabFocus);
+		setCheckable(true);
+		setChecked(picked);
+	}
+
 	QJsonObject take() {
 		const auto result = takeOffer(_place);
 		update();
@@ -490,13 +505,14 @@ protected:
 		auto p = QPainter(this);
 		p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
 		auto shape = QPainterPath();
-		shape.addRoundedRect(rect(), st::gap, st::gap);
+		shape.addRoundedRect(rect(), _tile ? st::unit : st::gap, _tile ? st::unit : st::gap);
 		p.setClipPath(shape);
 		// Dark parts of a transparent picture would vanish in the dark theme.
 		if (_clear && QColor(window()->property("surface").toString()).lightness() < 128) p.fillRect(rect(), QColor(0xCFD8E0));
 		const auto empty = _picture.isNull();
 		const auto comes = empty && _place.state != Place::State::Here && _place.state != Place::State::Failed;
 		if (empty) drawEmpty(p, rect(), comes);
+		else if (_tile) p.drawPixmap(rect(), _picture, middle());
 		else p.drawPixmap(rect(), _picture);
 		const auto side = std::min(48, std::min(width(), height()));
 		drawSignOf(p, QRectF(rect().center() + QPointF(1 - side, 1 - side) / 2, QSizeF(side, side)), _place, _play);
@@ -507,10 +523,24 @@ protected:
 		} else if (!_about.isEmpty()) {
 			drawWords(p, _about, Qt::AlignLeft | Qt::AlignTop);
 		}
+		if (_picking) {
+			if (_picked) p.fillRect(rect(), QColor(0, 0, 0, 90));
+			const auto mark = QRectF(width() - 26, 6, 20, 20);
+			p.setPen(QPen(Qt::white, 2));
+			p.setBrush(_picked ? palette().color(QPalette::Highlight) : QColor(0, 0, 0, 60));
+			p.drawEllipse(mark);
+			if (_picked) TelegramUi::icon(u"tick"_q, Qt::white).paint(&p, mark.adjusted(4, 5, -4, -5).toRect());
+		}
 		if (comes || (_place.state == Place::State::Busy && _place.done < 0)) drawAgain(this);
 	}
 
 private:
+	// As much of the picture as fits this shape.
+	QRect middle() const {
+		auto part = QSizeF(size()).scaled(_picture.size(), Qt::KeepAspectRatio).toSize();
+		return QRect(QPoint((_picture.width() - part.width()) / 2, (_picture.height() - part.height()) / 2), part);
+	}
+
 	// On a dark ground, so that they can be read on every picture.
 	void drawWords(QPainter &p, const QString &words, Qt::Alignment where) {
 		const auto room = rect().adjusted(st::gap, st::gap, -st::gap, -st::gap);
@@ -528,6 +558,7 @@ private:
 	Place _place;
 	bool _play = false;
 	QString _about;
+	bool _tile = false, _picking = false, _picked = false;
 
 };
 
@@ -651,11 +682,13 @@ QString lengthOf(const QJsonObject &item) {
 	return seconds > 0 ? u"%1:%2"_q.arg(seconds / 60).arg(seconds % 60, 2, 10, QChar(u'0')) : QString();
 }
 
-QWidget *picture(const QJsonObject &item, int limit, const Place &place, bool sticker) {
+QWidget *picture(const QJsonObject &item, int limit, const Place &place, bool sticker, QSize tile = {}) {
 	const auto ratio = qApp->devicePixelRatio();
 	const auto kind = str(obj(item, "coming"), "kind");
 	const auto video = str(item, "media") == u"video" || kind == u"video";
-	const auto bound = sticker ? QSize(160, 160) : QSize(std::min(limit - 2 * st::bubbleSide, st::sideMin), st::sideWidth);
+	// Among others only its middle is shown, so it has to be larger than its place.
+	const auto bound = !tile.isEmpty() ? QSize(std::max(tile.width(), 2 * tile.height()), std::max(tile.height(), 2 * tile.width()))
+		: sticker ? QSize(160, 160) : QSize(std::min(limit - 2 * st::bubbleSide, st::sideMin), st::sideWidth);
 	auto image = ChatPreview::thumbnail(filePath(item), bound * ratio);
 	const auto small = obj(item, kind.isEmpty() ? "thumbnail" : "coming");
 	const auto full = !image.isNull();
@@ -685,7 +718,14 @@ QWidget *picture(const QJsonObject &item, int limit, const Place &place, bool st
 	}
 	auto about = video ? lengthOf(item) : QString();
 	if (const auto bytes = str(obj(item, "file"), "size_label"); place.state == Place::State::Waiting && !bytes.isEmpty()) about += (about.isEmpty() ? QString() : u" · "_q) + bytes;
-	return new PictureBox(empty ? QPixmap() : image, size, spoken, clear, place, video && !flag(item, "too_big"), about);
+	if (!tile.isEmpty()) {
+		const auto progress = obj(item, "progress");
+		if (place.state == Place::State::Here && flag(progress, "determinate")) about = QString::number(qRound(100 * progress[u"fraction"].toDouble())) + u'%';
+		for (const auto value : item[u"reactions"].toArray()) about += (about.isEmpty() ? QString() : u" "_q) + str(value.toObject(), "emoji");
+	}
+	const auto result = new PictureBox(empty ? QPixmap() : image, size, spoken, clear, place, video && !flag(item, "too_big"), about);
+	if (!tile.isEmpty()) result->setTile(tile);
+	return result;
 }
 
 // A line of its own in the chat, such as the day. As wide as its words need, up to `limit`, and narrower with the chat.
@@ -838,6 +878,20 @@ void addVoiceLine(QVBoxLayout *column, const Bubble &options, bool there) {
 
 }
 
+QSize albumShape(const QJsonObject &item, bool inPlace) {
+	const auto state = str(item, "state");
+	if (str(item, "kind") != u"transfer" || flag(item, "sticker") || flag(item, "too_big") || !obj(item, "coming").isEmpty()
+		|| !(isPicture(item) || (inPlace && str(item, "media") == u"video"))
+		|| signOf(item) == u"failed" || state == u"failed" || state == u"declined" || state == u"cancelled") return {};
+	const auto place = placeOf(item, inPlace);
+	const auto path = filePath(item);
+	// One that has something to say or to ask stands by itself.
+	if (place.state == Place::State::Failed || (place.state == Place::State::Here && path.isEmpty())) return {};
+	const auto small = obj(item, "thumbnail");
+	const auto size = QSize(small[u"width"].toInt(), small[u"height"].toInt());
+	return !size.isEmpty() ? size : ChatPreview::thumbnail(path, QSize(st::sideMin, st::sideWidth) * qApp->devicePixelRatio()).size();
+}
+
 QStringList searchTerms(const QString &query) {
 	auto result = folded(query).text.simplified().split(u' ', Qt::SkipEmptyParts);
 	result.removeDuplicates();
@@ -880,12 +934,14 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	if (answered.isEmpty() && !quote.text.isEmpty()) answered = translatedQuote(item);
 	if (answered.isEmpty() && !quote.text.isEmpty()) answered = str(item, "quote_translation");
 	if (!options.original && !answered.isEmpty()) quote.text = answered;
-	const auto path = filePath(item);
-	const auto place = placeOf(item, options.inPlace);
+	const auto album = options.album;
+	const auto tile = !options.tile.isEmpty();
+	const auto path = album ? QString() : filePath(item);
+	const auto place = album ? Place() : placeOf(item, options.inPlace);
 	const auto coming = str(obj(item, "coming"), "kind");
 	const auto small = coming == u"sticker" || flag(item, "sticker");
-	const auto image = !coming.isEmpty() || (file && (isPicture(item) || (options.inPlace && str(item, "media") == u"video")))
-		? picture(item, limit, place, small) : nullptr;
+	const auto image = album ? album : !coming.isEmpty() || (file && (isPicture(item) || (options.inPlace && str(item, "media") == u"video")))
+		? picture(item, limit, place, small, options.tile) : nullptr;
 	const auto sticker = image && small;
 	// Words that belong to it need the bubble to be readable.
 	const auto bare = sticker && quote.text.isEmpty() && quote.sender.isEmpty() && quote.body.isEmpty() && !options.note;
@@ -896,8 +952,13 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	const auto column = new QVBoxLayout(card);
 	column->setContentsMargins(st::bubbleSide, st::gap, st::bubbleSide, st::gap);
 	column->setSpacing(st::unit);
+	if (tile) {
+		column->setContentsMargins(0, 0, 0, 0);
+		card->setFixedSize(options.tile);
+		card->setObjectName(u"albumPhoto"_q);
+	}
 	const auto sender = str(item, "sender");
-	if (!mine && !sender.isEmpty() && !options.joined) {
+	if (!mine && !tile && !sender.isEmpty() && !options.joined) {
 		const auto who = ChatHide::personal(bare ? notice(sender, limit) : label(sender, u"section"_q, true));
 		if (options.person) {
 			who->setObjectName(u"sender"_q);
@@ -908,7 +969,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		}
 		column->addWidget(who, 0, bare ? Qt::AlignLeft : Qt::Alignment());
 	}
-	if (!quote.text.isEmpty() || !quote.sender.isEmpty()) {
+	if (!tile && (!quote.text.isEmpty() || !quote.sender.isEmpty())) {
 		const auto box = new QuoteBox(quote, !quote.item.isEmpty());
 		QObject::connect(box, &QAbstractButton::clicked, card, [=] {
 			action(u"open_quote"_q, {{ u"item_id"_q, quote.item }});
@@ -917,8 +978,12 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	}
 	if (image) {
 		column->addWidget(image, 0, sticker && mine ? Qt::AlignRight : Qt::Alignment());
-		if (const auto box = dynamic_cast<PictureBox*>(image)) QObject::connect(box, &QAbstractButton::clicked, card, [=] {
-			if (box->here()) {
+		const auto box = dynamic_cast<PictureBox*>(image);
+		if (box && tile && options.picking) box->setPicking(options.picked);
+		if (box) QObject::connect(box, &QAbstractButton::clicked, card, [=] {
+			if (tile && options.picking) {
+				action(u"pick"_q, {});
+			} else if (box->here()) {
 				if (!sticker) action(u"open_file"_q, {{ u"path"_q, path }});
 			} else if (const auto offer = box->take(); !offer.isEmpty()) {
 				action(str(offer, "action"), offer);
@@ -959,7 +1024,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	const auto voice = file && ChatVoice::available() && (str(item, "media") == u"voice" || voiceName(str(obj(item, "file"), "name")));
 	// The place itself says how far it is and does what can be done.
 	const auto placed = place.state != Place::State::Here && (image || voice);
-	if (file && !placed) {
+	if (file && !placed && !tile) {
 		const auto progress = obj(item, "progress");
 		if (flag(progress, "determinate")) {
 			const auto bar = new QProgressBar();
@@ -973,7 +1038,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	}
 	const auto shared = obj(item, "card");
 	const auto said = voice && quote.body.isEmpty() ? voiceWords(item) : QString();
-	const auto words = !shared.isEmpty() ? str(shared, "caption") : said.isEmpty() ? quote.body : said;
+	const auto words = tile ? QString() : !shared.isEmpty() ? str(shared, "caption") : said.isEmpty() ? quote.body : said;
 	const auto meaning = translated(item);
 	const auto doubtful = flag(obj(item, "translation"), "uncertain");
 	const auto switched = !meaning.isEmpty() && !doubtful && !options.original;
@@ -989,7 +1054,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		column->addWidget(sharedCard(item, std::min(limit - 2 * st::bubbleSide, st::sideWidth), [=](QString command) { action(command, {}); }));
 	}
 	const auto reactions = item[u"reactions"].toArray();
-	if (!reactions.isEmpty()) {
+	if (!reactions.isEmpty() && !tile) {
 		auto row = static_cast<QHBoxLayout*>(nullptr);
 		auto used = 0;
 		for (const auto value : reactions) {
@@ -1065,7 +1130,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		if (const auto state = obj(item, "translation"); str(state, "reason") == u"language" && str(state, "state") == u"failed") {
 			add(QObject::tr("Download %1 to translate…").arg(spokenLanguage(str(state, "from"))), u"translate_again"_q);
 		}
-		if (options.forward && (text || !path.isEmpty())) add(QObject::tr("Forward…"), u"forward"_q);
+		if (options.forward && (text || album || !path.isEmpty())) add(QObject::tr("Forward…"), u"forward"_q);
 		if (!path.isEmpty()) {
 			menu->addSeparator();
 			add(QObject::tr("Open"), u"open_file"_q);
@@ -1079,6 +1144,12 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 			const auto offer = value.toObject();
 			const auto command = str(offer, "action");
 			const auto declines = placed && command == u"decline_offer";
+			if (tile && (command == u"cancel_transfer" || command == u"cancel_message" || command == u"retry_item")) {
+				menu->addAction(str(offer, "label"), card, [=] { action(command, offer); })->setObjectName(command + u"Action"_q);
+				continue;
+			}
+			// All of them can’t be taken back at once.
+			if (album && command == u"recall_message") continue;
 			if (command != u"recall_message" && command != u"edit_message" && !declines) continue;
 			menu->addAction(declines ? str(offer, "label") : command == u"edit_message" ? QObject::tr("Edit") : QObject::tr("Delete for everyone…"), card,
 				[=] { action(command, offer); })->setObjectName(command + u"Action"_q);
@@ -1095,13 +1166,13 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	const auto state = str(obj(item, "status"), "state");
 	// The sign says it. Only what one can’t see from it stays in words: why not, and when.
 	auto meta = sign == u"sent" || sign == u"read" || (sign == u"waiting" && state != u"queued" && str(item, "kind") != u"transfer") ? QString() : status;
-	if (placed || ((image || voice) && !path.isEmpty() && !mine)) meta.clear();
+	if (placed || ((image || voice) && (album || !path.isEmpty()) && !mine)) meta.clear();
 	// SZ Chat’s own folder: its name tells a person nothing.
 	if (!mine && QDir::fromNativeSeparators(path).contains(u"/SZChat/Friends/"_q)) meta.clear();
 	if (flag(item, "edited")) meta.prepend(QObject::tr("Edited") + (meta.isEmpty() ? QString() : u" · "_q));
 	const auto stamp = timeLabel(item);
 	if (!stamp.isEmpty()) meta += (meta.isEmpty() ? QString() : u"   "_q) + stamp;
-	if (!meta.isEmpty() || !sign.isEmpty()) {
+	if (!tile && (!meta.isEmpty() || !sign.isEmpty())) {
 		const auto last = column->count() ? column->itemAt(column->count() - 1)->widget() : nullptr;
 		if (body && last == body) {
 			body->setTime(new TimeText(meta, sign));
@@ -1112,7 +1183,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	for (const auto value : offers) {
 		const auto offer = value.toObject();
 		const auto command = str(offer, "action");
-		if (placed) continue;
+		if (placed || tile || album) continue;
 		if (command != u"accept_offer" && command != u"decline_offer"
 			&& command != u"retry_item" && command != u"cancel_transfer"
 			&& command != u"cancel_message" && command != u"fetch_from_device" && command != u"fetch_from_friend") continue;
@@ -1121,9 +1192,19 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 			[=] { action(command, offer); });
 		column->addWidget(control);
 	}
+	if (tile) {
+		// Only the photo goes into the frame.
+		card->setParent(nullptr);
+		delete root;
+		return card;
+	}
 	if (options.picking) {
 		line->addWidget(new PickMark(options.picked), 0, Qt::AlignVCenter);
-		card->setAttribute(Qt::WA_TransparentForMouseEvents);
+		// In an album each photo can be chosen too.
+		if (!album) card->setAttribute(Qt::WA_TransparentForMouseEvents);
+		else for (const auto part : card->findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) {
+			if (part != album) part->setAttribute(Qt::WA_TransparentForMouseEvents);
+		}
 		root->setCursor(Qt::PointingHandCursor);
 		root->pick = [=] { action(u"pick"_q, {}); };
 	}

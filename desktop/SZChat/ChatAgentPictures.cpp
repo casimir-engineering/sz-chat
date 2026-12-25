@@ -118,8 +118,8 @@ ChatAgent::Task<FoundImage> ChatWindow::State::Agent::findPicture(Run run, QStri
 	auto since = QElapsedTimer();
 	since.start();
 	// A website in the words of a search is not opened. Only as an address was it asked about.
-	const auto what = onSite ? PictureWeb::Search{ .words = words, .query = siteOf(words) + u" logo"_q, .site = words }
-		: PictureWeb::Search{ .words = {}, .query = PictureWeb::simpleQuery(words), .site = {} };
+	const auto what = onSite ? PictureWeb::Search{ .words = words, .query = siteOf(words) + u" logo"_q, .site = words, .openverse = false }
+		: PictureWeb::Search{ .words = {}, .query = PictureWeb::simpleQuery(words), .site = {}, .openverse = false };
 	const auto job = Job();
 	auto wait = Wait<Found>(run, [at = job.object, what](std::function<void(Found)> done) {
 		PictureWeb::find(at, what, [done](QList<FoundPicture> found, bool reached) { done({ found, reached }); });

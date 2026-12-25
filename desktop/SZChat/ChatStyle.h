@@ -39,6 +39,10 @@ bool flag(const QJsonObject &data, const char *key);
 QString route(const QJsonObject &data);
 QString timeLabel(const QJsonObject &item);
 QString token();
+// A name as it is drawn: without the signs this computer has no picture for. Never for what is kept, sent or looked up.
+QString legible(const QString &text);
+// The mark of a folder at the lower right of its picture. It stands out of the picture a little.
+void drawFolderMark(QPainter &p, QRectF picture, bool dark);
 void drawApp(QPainter &p, QRectF box, const QString &source, const QString &name);
 // New widgets in a layout show only later. This avoids an empty frame in between.
 void showAll(QLayout *layout);
@@ -65,6 +69,9 @@ public:
 	// What isn’t a person has an icon in place of initials, until it has a picture.
 	void setIcon(const QString &icon, QColor color, QColor ink);
 	void setPicture(const QImage &picture);
+	// A folder with a picture of its own leaves room for its mark, which drawFolderMark() paints over it.
+	void setFolder();
+	[[nodiscard]] bool marked() const;
 	QRegion personal() const override;
 
 protected:
@@ -78,6 +85,7 @@ private:
 	bool _alone = false;
 	QString _icon;
 	QColor _ink;
+	bool _folder = false;
 
 };
 

@@ -25,7 +25,10 @@ struct Search {
 	QString words; // What the person wrote. It can name a website.
 	QString query; // Empty: made from the words.
 	QString site; // The official website, if one is meant.
+	bool openverse = true;
 };
+// Whether an address is on this site or a part of it.
+[[nodiscard]] bool within(const QString &address, const QString &site);
 // Null if this can’t be opened: not https, not a name, or a name inside somebody’s own network.
 [[nodiscard]] QString address(const QString &text);
 [[nodiscard]] QString simpleQuery(const QString &words);
