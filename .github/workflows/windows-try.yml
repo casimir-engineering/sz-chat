@@ -2,7 +2,7 @@ name: Windows, tried out
 on:
   push:
     branches: [windows-port]
-    paths: ["desktop/SZChat/windows/try/**", "!desktop/SZChat/windows/try/group.py", "!desktop/SZChat/windows/try/voice.py", "!desktop/SZChat/windows/try/calls.py", "!desktop/SZChat/windows/try/lock.py", "!desktop/SZChat/windows/try/key.py", "!desktop/SZChat/windows/try/channel.py", "!desktop/SZChat/windows/try/relay.py", "!desktop/SZChat/windows/try/newkey.py", "!desktop/SZChat/windows/try/ends.py", "!desktop/SZChat/windows/try/toast.py", ".github/workflows/windows-try.yml"]
+    paths: ["desktop/SZChat/windows/try/**", "!desktop/SZChat/windows/try/group.py", "!desktop/SZChat/windows/try/voice.py", "!desktop/SZChat/windows/try/calls.py", "!desktop/SZChat/windows/try/lock.py", "!desktop/SZChat/windows/try/key.py", "!desktop/SZChat/windows/try/channel.py", "!desktop/SZChat/windows/try/relay.py", "!desktop/SZChat/windows/try/newkey.py", "!desktop/SZChat/windows/try/ends.py", "!desktop/SZChat/windows/try/toast.py", "!desktop/SZChat/windows/try/left.py", "!desktop/SZChat/windows/try/banner.py", ".github/workflows/windows-try.yml"]
 permissions:
   contents: read
   actions: read

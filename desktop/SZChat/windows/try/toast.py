@@ -55,13 +55,15 @@ def answer(who, text, word):
     return toast, took
 
 
-def another(text="Milk or sugar?"):
+def another(text="Milk or sugar?", then="$n.Show($t)"):
     script = """[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime] | Out-Null
 $x = New-Object Windows.Data.Xml.Dom.XmlDocument
 $x.LoadXml('<toast><visual><binding template="ToastGeneric"><text>Another program</text><text>Milk or sugar?</text></binding></visual><actions><input id="t" type="text" placeHolderContent="Reply"/><action content="Send" arguments="x" hint-inputId="t"/></actions><audio silent="true"/></toast>')
 $id = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show((New-Object Windows.UI.Notifications.ToastNotification $x))""".replace("Milk or sugar?", text)
+$n = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id)
+$t = New-Object Windows.UI.Notifications.ToastNotification $x
+""".replace("Milk or sugar?", text) + then
     subprocess.run(["powershell", "-NoProfile", "-Command", script])
 
 
