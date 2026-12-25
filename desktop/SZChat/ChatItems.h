@@ -102,11 +102,19 @@ QString accessSummary(const QJsonObject &grant);
 QString fullLanguage(const QString &code);
 // The first of the person’s own languages that is on the list.
 QString ownLanguage(const QStringList &known);
+// What our own translation does with messages.
+QString serverNote();
 bool pictureFile(const QString &path);
 // Where the file of this message is on this Mac, if it is here.
 QString filePath(const QJsonObject &item);
 // The words of a message as a person would copy them.
 QString plainText(const QJsonObject &item);
+
+// Somebody to write to. Those of a linked app have its key.
+struct Contact {
+	QString ref, name, app;
+	QString spoken, letter;
+};
 
 struct Bubble {
 	int limit = 0;
@@ -120,6 +128,8 @@ struct Bubble {
 	bool picked = false;
 	bool original = false; // Shows what was written although there is a translation.
 	bool keyless = false; // There is no key for OpenRouter.
+	bool translate = false; // This message can be translated by itself.
+	bool slow = false; // Our server takes a while for a long one.
 	bool quiet = false; // The person didn’t want to download this message’s language.
 	bool person = false; // The sender’s name opens their profile.
 	bool hears = false; // Voice messages can be written down.

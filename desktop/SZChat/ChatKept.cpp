@@ -27,6 +27,26 @@ void ChatWindow::State::loadKept() {
 	kept.archived = QSet<QString>(away.cbegin(), away.cend());
 }
 
+// Groups that were muted on this Mac alone, before the person’s other devices knew about it.
+void ChatWindow::State::shareMuted() {
+	if (!sharedMute || account.isEmpty() || !obj(inbox, "removed").isEmpty()) return;
+	const auto before = kept.muted;
+	for (const auto &ref : before) {
+		if (!ref.startsWith(u"group:"_q) || row(ref).isEmpty()) continue;
+		const auto owner = account;
+		kept.muted.remove(ref);
+		if (flag(row(ref), "muted")) {
+			saveKept();
+			continue;
+		}
+		askQuietly(u"set_muted"_q, { { u"conversation_id"_q, ref }, { u"muted"_q, true } }, [=, this](bool ok, QJsonObject) {
+			if (account != owner) return;
+			// Not reached this time. It is tried again after the next start.
+			if (ok) saveKept();
+		});
+	}
+}
+
 void ChatWindow::State::saveKept() {
 	if (account.isEmpty()) return;
 	auto settings = QSettings();
@@ -40,11 +60,11 @@ QJsonObject ChatWindow::State::row(const QString &ref) const {
 }
 
 bool ChatWindow::State::muted(const QString &ref) const {
-	return linkedRef(ref) ? flag(contact(ref), "muted") : kept.muted.contains(ref);
+	return linkedRef(ref) || (sharedMute && ref.startsWith(u"group:"_q)) ? flag(row(ref), "muted") : kept.muted.contains(ref);
 }
 
 void ChatWindow::State::setMuted(const QString &ref, bool on) {
-	if (linkedRef(ref)) {
+	if (linkedRef(ref) || (sharedMute && ref.startsWith(u"group:"_q))) {
 		send(u"set_muted"_q, { { u"conversation_id"_q, ref }, { u"muted"_q, on } });
 		return;
 	}

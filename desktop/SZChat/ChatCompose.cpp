@@ -165,7 +165,12 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 	picked.copy = control(u"copyPicks"_q, tr("Copy"), [this] { copyItems(picked.keys); });
 	picked.forward = control(u"forwardPicks"_q, tr("Forward…"), [this] { forward(picked.keys); });
 	picked.remove = control(u"deletePicks"_q, tr("Delete…"), [this] { removeItems(picked.keys); });
-	for (const auto each : { picked.copy, picked.forward, picked.remove }) picks->addWidget(each);
+	picked.translate = control(u"translatePicks"_q, tr("Translate"), [this] {
+		const auto keys = picked.keys;
+		stopPicking();
+		translateMessages(keys);
+	});
+	for (const auto each : { picked.copy, picked.translate, picked.forward, picked.remove }) picks->addWidget(each);
 	picks->addWidget(control(u"stopPicking"_q, tr("Cancel"), [this] { stopPicking(); }));
 	picked.bar->hide();
 	chat->addWidget(picked.bar);

@@ -117,6 +117,14 @@ bool ChatWindow::State::findNew() {
 	return true;
 }
 
+QWidget *ChatWindow::State::lineOf(const QString &key) const {
+	for (auto i = 0; i < messages->count() && !key.isEmpty(); ++i) {
+		const auto line = messages->itemAt(i)->widget();
+		if (line && line->property("item").toString() == key) return line;
+	}
+	return nullptr;
+}
+
 // What arrived while the person reads further up.
 void ChatWindow::State::noteNew(bool atEnd) {
 	const auto items = shownItems();
@@ -135,6 +143,24 @@ void ChatWindow::State::noteNew(bool atEnd) {
 	fresh.last = last;
 }
 
+// Only so many of the newest messages are there at first. More come before the person gets to the top,
+// and before new ones push out what they are reading.
+void ChatWindow::State::loadAbove() {
+	const auto items = shownItems();
+	if (items.isEmpty() || fresh.opening || place.waiting || !flag(conversation, "has_earlier")) return;
+	if (history->verticalScrollBar()->value() > history->viewport()->height()) return;
+	auto first = QString();
+	for (const auto value : items) {
+		// The line with the day keeps its key wherever it goes.
+		if (str(value.toObject(), "kind") == u"day") continue;
+		first = itemKey(value.toObject());
+		break;
+	}
+	if (first.isEmpty() || first == place.asked) return;
+	place.asked = first;
+	askQuietly(u"load_earlier"_q, {{ u"subscription"_q, chatToken }}, [](bool, QJsonObject) {});
+}
+
 void ChatWindow::State::showDown() {
 	if (!latest || id.isEmpty()) return;
 	const auto bar = history->verticalScrollBar();
@@ -145,7 +171,7 @@ void ChatWindow::State::showDown() {
 		fresh.from.clear();
 	} else if (!fresh.from.isEmpty()) {
 		const auto end = bar->value() + history->viewport()->height();
-		auto counting = false;
+		auto counting = !lineOf(fresh.from);
 		for (auto i = 0; i < messages->count(); ++i) {
 			const auto line = messages->itemAt(i)->widget();
 			const auto key = line ? line->property("item").toString() : QString();
@@ -156,4 +182,5 @@ void ChatWindow::State::showDown() {
 	}
 	static_cast<Down*>(latest)->setCount(count);
 	latest->setVisible(later || away);
+	if (away) loadAbove();
 }

@@ -275,8 +275,8 @@ void ChatWindow::State::addTranslate(QVBoxLayout *box, const QString &ref) {
 		where->setText(engine == u"openrouter"
 			? (on ? tr("Messages others write here go to OpenRouter and the company behind the model.")
 				: tr("Messages others write here will go to OpenRouter and the company behind the model."))
-			: engine == u"relay" ? (on ? tr("Messages others write here go through our relay to Microsoft.")
-				: tr("Messages others write here will go through our relay to Microsoft.")) : QString());
+			: engine == u"relay" ? (on ? tr("Messages others write here are sent to our server, which translates them and doesn’t keep them.")
+				: tr("Messages others write here will be sent to our server, which translates them and doesn’t keep them.")) : QString());
 		where->setVisible(!where->text().isEmpty());
 	};
 	info.translate = [=, now = std::make_shared<QJsonObject>(), guard = QPointer<QWidget>(view)](const QJsonObject &data) {

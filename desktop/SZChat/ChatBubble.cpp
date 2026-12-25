@@ -524,6 +524,8 @@ void addTranslation(QVBoxLayout *column, const QJsonObject &item, const Bubble &
 				: QObject::tr("Translated automatically from %1 · Show original").arg(from);
 			command = u"switch_translation"_q;
 		}
+	} else if (state == u"waiting" && options.slow) {
+		text = QObject::tr("Translating…");
 	} else if (state == u"failed") {
 		const auto reason = str(data, "reason");
 		if (reason == u"credit") {
@@ -537,7 +539,8 @@ void addTranslation(QVBoxLayout *column, const QJsonObject &item, const Bubble &
 				: reason == u"key" ? QObject::tr("OpenRouter doesn’t accept your key · Settings")
 				: reason == u"language" && options.quiet ? QString() // The message’s menu still offers it.
 				: reason == u"language" ? QObject::tr("Not translated · Download %1").arg(from)
-				: QObject::tr("Not translated · Try again");
+				: reason == u"busy" ? QObject::tr("Too many translations right now. Try again in a minute.")
+				: QObject::tr("Couldn’t translate · Try again");
 			command = u"translate_again"_q;
 		}
 	}
@@ -772,6 +775,11 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		if (!said.isEmpty()) add(QObject::tr("Copy text"), u"copy_voice_text"_q);
 		if (!meaning.isEmpty()) add(QObject::tr("Copy translation"), u"copy_translation"_q);
 		else if (image && !path.isEmpty()) add(QObject::tr("Copy picture"), u"copy"_q);
+		if (const auto state = str(obj(item, "translation"), "state"); options.translate && text && state != u"ready" && state != u"waiting"
+			&& str(obj(item, "translation"), "reason") != u"language"
+			&& std::any_of(quote.body.begin(), quote.body.end(), [](QChar c) { return c.isLetter() || c.isSurrogate(); })) {
+			add(QObject::tr("Translate"), u"translate_message"_q);
+		}
 		if (const auto state = obj(item, "translation"); str(state, "reason") == u"language" && str(state, "state") == u"failed") {
 			add(QObject::tr("Download %1 to translate…").arg(spokenLanguage(str(state, "from"))), u"translate_again"_q);
 		}

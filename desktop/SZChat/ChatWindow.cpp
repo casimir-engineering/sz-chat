@@ -98,6 +98,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	buildBody(body);
 	buildAssistantPage();
 	buildAddPage();
+	buildContacts();
 	setupPlugins();
 	buildInfo();
 	buildMessageSearch();
@@ -258,6 +259,7 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	left->addWidget(appTabs);
 	const auto folderRow = new QHBoxLayout();
 	folderRow->setContentsMargins(st::gap, st::gap, st::gap, st::gap);
+	folderRow->addWidget(control(u"contacts"_q, tr("Contacts"), [this] { contacts(); }));
 	folderButton = button(tr("Folders"), u"manageFolders"_q);
 	folderButton->hide();
 	connect(folderButton, &QPushButton::clicked, this, [this] { manageFolders(); });
@@ -365,6 +367,7 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	connect(close, &QPushButton::clicked, this, &State::closeConversation);
 	top->addWidget(close);
 	chat->addWidget(header);
+	buildTranslateBar(chat);
 	wall = new Wallpaper();
 	const auto backdrop = new QVBoxLayout(wall);
 	backdrop->setContentsMargins(0, 0, 0, 0);
@@ -486,6 +489,8 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	linking.busy = false;
 	callbacks.clear();
 	translation.quiet.clear();
+	translation.state = {};
+	forgetContacts();
 	voiceText.stages.clear();
 	voiceText.fetching.clear();
 	translation.chat.clear();
@@ -558,6 +563,8 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	ownerGroups = capabilities.contains(u"groups.owner"_q);
 	changesGroups = capabilities.contains(u"groups.change"_q);
 	translation.supported = capabilities.contains(u"translate.v1"_q);
+	sharedMute = capabilities.contains(u"groups.mute"_q);
+	translation.single = translation.supported && capabilities.contains(u"translate.v2"_q);
 	translationSettingsButton->setVisible(translation.supported);
 	voiceText.supported = capabilities.contains(u"voice.text.v1"_q) && ChatListener::offered();
 	languagesButton->setVisible(voiceText.supported || (translation.supported && ChatTranslator::offered()));
@@ -639,6 +646,7 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 					loadFolders();
 					loadAssistantAgents();
 				}
+				loadTranslation();
 				watchChannels();
 			}
 		}
@@ -666,6 +674,7 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		drawn.remove(u"plugins_revision"_q);
 		drawn.remove(u"feedback_revision"_q);
 		drawn.insert(u"linked"_q, plugin.rows);
+		if (pages->currentWidget() == book.page && !book.again.isActive()) loadContacts();
 		if (drawn == drawnList) return;
 		drawnList = drawn;
 		renderDevices();
@@ -695,6 +704,7 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		if (joining() != before) refreshList();
 	} else if (key == groupToken && view == u"groups") {
 		groupList = data;
+		shareMuted();
 		updateBadge();
 		openDeferredAlert();
 		refreshList();
