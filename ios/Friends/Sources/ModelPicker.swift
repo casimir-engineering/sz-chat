@@ -5,7 +5,14 @@ struct RouterModel: Identifiable, Equatable {
     let name: String
     let maker: String
     var price: String
-    var detail: String { [maker,price].filter { !$0.isEmpty }.joined(separator:" · ") }
+    var created = 0
+    /// How much it reads at once, in tokens.
+    var context: Int?
+    private var month: String {
+        created == 0 ? "" : Date(timeIntervalSince1970:TimeInterval(created))
+            .formatted(.dateTime.month(.abbreviated).year().locale(Locale(identifier:"en")))
+    }
+    var detail: String { [maker,month,price].filter { !$0.isEmpty }.joined(separator:" · ") }
 
     /// Models the assistant can use: they read and write text, and nothing else comes out.
     static func read(_ data: Data) -> [RouterModel]? {
@@ -19,7 +26,7 @@ struct RouterModel: Identifiable, Equatable {
         return list(usable) { price($0.object("pricing")) }
     }
 
-    /// By maker and name, each once.
+    /// The newest first, each once.
     static func list(_ rows: [JSON], price: (JSON) -> String = { _ in "" }) -> [RouterModel] {
         var makers = [String:String]()
         for row in rows {
@@ -32,8 +39,10 @@ struct RouterModel: Identifiable, Equatable {
             guard seen.insert(id).inserted else { return nil }
             let parts = split(row.text("name"))
             return RouterModel(id:id,name:parts.name,maker:parts.maker.isEmpty ? makers[family(id)] ?? "" : parts.maker,
-                               price:price(row))
+                               price:price(row),created:(row["created"] as? NSNumber)?.intValue ?? 0,
+                               context:(row["context_length"] as? NSNumber)?.intValue)
         }.sorted {
+            if $0.created != $1.created { return $0.created > $1.created }
             let order = $0.maker.localizedStandardCompare($1.maker)
             return order == .orderedSame ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : order == .orderedAscending
         }
@@ -67,6 +76,8 @@ struct RouterModel: Identifiable, Equatable {
 /// OpenRouter's public list. No key goes with it, and it is kept only until the app closes.
 @MainActor class RouterModels: ObservableObject {
     static let shared = RouterModels()
+    /// What the list says of a model, if it was read already.
+    static func known(_ id: String) -> RouterModel? { shared.models?.first { $0.id == id } }
     @Published var models: [RouterModel]?
     @Published private(set) var failed = false
     private var loading = false

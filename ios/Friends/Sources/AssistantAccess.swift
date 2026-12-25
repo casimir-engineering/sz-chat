@@ -38,7 +38,7 @@ struct AgentChooser: View {
                     }
                     Button { creating = true } label: { Label("New agent",systemImage:"plus").shown() }
                 } footer: {
-                    Words("Switching clears the current conversation, key and temporary access. Each agent keeps its own model and ongoing access.")
+                    Words("Each agent has its own conversation, model and chats it can see.")
                 }
                 if let agent = session.active {
                     Button(words:"Delete this agent",role:.destructive) { deleting = agent }
@@ -64,7 +64,7 @@ struct AgentChooser: View {
                         }
                     }
                     Button("Cancel",role:.cancel) {}
-                } message: { _ in Text("This removes the agent and its access. Your chats and folders stay intact.") }
+                } message: { _ in Text("What you wrote with this agent is deleted too. Your chats and folders stay.") }
         }
     }
 }
@@ -81,13 +81,12 @@ struct ContextPicker: View {
     @State private var confirm = false
     @State private var folderQuery = ""
 
-    init(context: Binding<AssistantContext>, session: AssistantSession, profile: AssistantProfile) {
+    init(context: Binding<AssistantContext>, session: AssistantSession, profile: AssistantProfile, lasting: Bool) {
         _context = context
         self.session = session
         self.profile = profile
-        let durable = profile.scope.set && !context.wrappedValue.set
-        _keep = State(initialValue:durable)
-        _draft = State(initialValue:durable ? profile.scope : context.wrappedValue)
+        _keep = State(initialValue:lasting)
+        _draft = State(initialValue:lasting ? profile.scope : context.wrappedValue)
     }
 
     private var choices: [ChatChoice] { core.agentChoices }
@@ -102,25 +101,24 @@ struct ContextPicker: View {
         NavigationStack {
             List {
                 Section {
-                    Picker("Access duration",selection:$keep) {
-                        Words("Next prompt").tag(false)
-                        Words("Until revoked").tag(true)
+                    Picker("Can read",selection:$keep) {
+                        Words("Next message").tag(false)
+                        Words("Always").tag(true)
                     }.pickerStyle(.segmented)
                     Toggle(words:"All chats",isOn:$draft.all)
                     Toggle(words:"Chat titles",isOn:$draft.titles)
                     Toggle(words:"Latest previews",isOn:$draft.excerpts)
                     Toggle(words:"All folder names",isOn:$draft.folders)
-                    if !keep && !session.turns.isEmpty { Toggle(words:"Last 12 messages in this chat",isOn:$draft.history) }
                 } footer: {
                     VStack(alignment:.leading,spacing:6) {
                         Words("Leave titles and previews off for anonymous chat labels. Folder names include membership for selected chats only.")
-                        Text(keep ? "All chats and folders include future matches. Saving clears your key and conversation." :
-                                "Next prompt adds to ongoing access once. You’ll review the data before sending.")
+                        Text(keep ? "Chats that come later, or that you add to a folder later, are included too." :
+                                "This applies to your next message only, on top of what the agent can always see.")
                     }
                 }
                 if let problem { Text(problem).foregroundStyle(.red) }
                 if profile.scope.set {
-                    Button(words:"Revoke ongoing access",role:.destructive) { save(AssistantContext()) }
+                    Button(words:"Stop all access",role:.destructive) { save(AssistantContext()) }
                 }
                 if !draft.all {
                     if let book = core.folderBook, !book.folders.isEmpty {
@@ -156,11 +154,11 @@ struct ContextPicker: View {
                         }.disabled(session.saving)
                     }
                 }
-                .alert(draft.set ? "Allow \(profile.name) until revoked?" : "Revoke access for \(profile.name)?",isPresented:$confirm) {
-                    Button(draft.set ? "Save access" : "Revoke") { save(draft) }
+                .alert(draft.set ? "Let \(profile.name) always read this?" : "Stop all access for \(profile.name)?",isPresented:$confirm) {
+                    Button(draft.set ? "Allow" : "Stop access") { save(draft) }
                     Button("Cancel",role:.cancel) {}
                 } message: {
-                    Text(verbatim:[draft.accessDetails,"This clears your key and conversation. You’ll review every request."]
+                    Text(verbatim:[draft.accessDetails,!draft.set ? "" : "This goes to OpenRouter and the company behind the model with each message you write to this agent."]
                         .filter { !$0.isEmpty }.joined(separator:"\n\n"))
                 }
         }

@@ -290,7 +290,8 @@ impl State {
     fn notify_group_post(&mut self, post: (String, String, String, String, f64, String, i64)) {
         let (id, title, mid, text, sent, sender, seq) = post;
         let thread = format!("group:{id}");
-        if self.notify_focused(&thread) || !self.notify.may_post() || !self.store.group_post_waits(seq) {
+        let quiet = self.notify_focused(&thread) || self.group_muted(&id);
+        if quiet || !self.notify.may_post() || !self.store.group_post_waits(seq) {
             return;
         }
         let body = if self.notify.prefs.preview {

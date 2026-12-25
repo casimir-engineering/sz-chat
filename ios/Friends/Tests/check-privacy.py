@@ -176,5 +176,5 @@ assert "assistant_prepare" in session and "assistant_plan" in session
 assert "send_message" not in session and "send_group_message" not in session
 assert 'call("assistant_prepare", request.fields, showResultMessage:false' in session
 assert "UserDefaults" not in session and "AppStorage" not in session
-assert "SecureField(" in Path("Sources/AssistantChat.swift").read_text()
+assert "SecureField(" in Path("Sources/Translation.swift").read_text()
 print("Privacy regression checks passed")

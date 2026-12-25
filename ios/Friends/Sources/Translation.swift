@@ -9,6 +9,9 @@ final class Translation: ObservableObject {
     @Published private(set) var state: JSON = [:]
     /// The OpenRouter key. It leaves this device only in requests to OpenRouter.
     @Published private(set) var key = ""
+    /// There may be a key, but the Keychain doesn’t give it now.
+    @Published private(set) var keyClosed = false
+    static let closed = "Your saved key can’t be opened right now."
     /// Another number when messages that could not be translated may work now.
     @Published private(set) var revision = 0
     private var device: AnyObject?
@@ -71,17 +74,17 @@ final class Translation: ObservableObject {
             return await translator.answer(job)
         case "openrouter":
             if key.isEmpty { readKey() }
-            guard !key.isEmpty else { result["error"] = "key"; return result }
+            guard !key.isEmpty else { result["error"] = keyClosed ? "offline" : "key"; return result }
             do { result["content"] = try await AssistantNetwork.send(body:job.object("body"),key:key) }
             catch let problem as AssistantNetwork.Failure {
                 switch problem {
-                case .invalidKey, .forbidden: result["error"] = "key"
+                case .invalidKey: result["error"] = "key"
                 case .credit: result["error"] = "credit"
                 case .busy(let wait):
                     result["error"] = "busy"
                     result["retry_after"] = wait
                 case .offline: result["error"] = "offline"
-                case .refused, .invalidReply: result["error"] = "failed"
+                case .refused, .forbidden, .invalidReply: result["error"] = "failed"
                 }
             } catch { result["error"] = "offline" }
             return result
@@ -106,7 +109,11 @@ final class Translation: ObservableObject {
         guard !core.folderAccount.isEmpty else { return }
         var found: CFTypeRef?
         let status = SecItemCopyMatching(query.merging([kSecReturnData as String:true]) { a,_ in a } as CFDictionary,&found)
-        let next = status == errSecSuccess ? (found as? Data).map { String(decoding:$0,as:UTF8.self) } ?? "" : ""
+        let closed = status != errSecSuccess && status != errSecItemNotFound
+        if keyClosed != closed { keyClosed = closed }
+        // One that was read before still works.
+        guard !closed else { return }
+        let next = (found as? Data).map { String(decoding:$0,as:UTF8.self) } ?? ""
         if key != next { key = next }
     }
 
@@ -139,6 +146,12 @@ final class Translation: ObservableObject {
     static func onRequest(_ item: JSON) -> Bool {
         guard item.text("direction") == "in", item.object("translation").isEmpty, item.object("card").isEmpty else { return false }
         return (4001...8000).contains(item.text(item.text("kind") == "transfer" ? "caption" : "text").unicodeScalars.count)
+    }
+
+    /// The language this device doesn’t have for a message.
+    static func missing(_ item: JSON) -> String? {
+        let translation = item.object("translation")
+        return translation.text("state") == "failed" && translation.text("reason") == "language" ? translation.text("from").nonempty : nil
     }
 
     static func name(_ language: String) -> String {
@@ -268,6 +281,7 @@ struct TranslationLine: View {
             return original ? ("","Show translation",.switched) : (from,"Show original",.switched)
         case "failed":
             switch translation.text("reason") {
+            case "language" where DeclinedLanguages.has(translation.text("from")): return nil
             case "language": return ("Not translated","Download \(language)",.download(translation.text("from")))
             case "key": return (own.key.isEmpty ? "Add your OpenRouter key to translate" : "OpenRouter doesn’t accept your key","Settings",.settings)
             case "credit": return ("Your OpenRouter credit is used up","",nil)
@@ -347,7 +361,6 @@ struct TranslationSettings: View {
     @State private var problem: String?
     @State private var question: Question?
     @State private var chosenModel = ""
-    @State private var typed = ""
 
     private var state: JSON { own.state }
     private var on: Bool { state.flag("on") }
@@ -371,6 +384,11 @@ struct TranslationSettings: View {
                     Toggle(words:"Translate messages",isOn:Binding(get:{ on || question?.turnsOn == true },set:turn))
                 } footer: { Words("Messages in other languages appear in yours. You can always see the original.") }
                 if on { choices }
+                if #available(iOS 26, *) {
+                    Section { NavigationLink(words:"Languages on this device") { LanguagesHere() } } footer: {
+                        Words("A language is only downloaded when you choose it.")
+                    }
+                }
             }
         }
         .disabled(busy)
@@ -381,7 +399,6 @@ struct TranslationSettings: View {
             if !chosenModel.isEmpty, chosenModel != state.text("model") { question = Question(engine:"openrouter",model:chosenModel) }
             chosenModel = ""
         }
-        .onDisappear { if Translation.valid(typed.trimmingCharacters(in:.whitespacesAndNewlines)) { saveKey() } }
         .alert(question?.engine == "relay" ? "Send messages to Microsoft?" : "Send messages to OpenRouter?",
                isPresented:Binding(get:{ question != nil },set:{ if !$0 { question = nil } }),presenting:question) { asked in
             Button(asked.engine == "relay" ? "Use Microsoft" : "Use OpenRouter") { agree(asked) }
@@ -443,19 +460,8 @@ struct TranslationSettings: View {
                 } label: {
                     LabeledContent { Text(verbatim:modelName(state.text("model"))) } label: { Words("Model") }
                 }
-                if own.key.isEmpty {
-                    SecureField(ScreenCover.own("OpenRouter key"),text:$typed).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .submitLabel(.done).onSubmit(saveKey)
-                    if !typed.isEmpty { Button(words:"Save key",action:saveKey) }
-                } else {
-                    LabeledContent { Words("Saved") } label: { Words("OpenRouter key") }
-                    Button(words:"Forget key",role:.destructive) { if !own.keep("") { problem = "Couldn’t forget the key. Try again." } }
-                }
-            } header: { Words("OpenRouter") } footer: {
-                if own.key.isEmpty {
-                    Words("Create a key at openrouter.ai/keys. It’s saved only on this device. Translations and pictures you generate use its credit.")
-                } else { Words("Your key is saved only on this device. Translations and pictures you generate use its credit.") }
-            }
+            } header: { Words("OpenRouter") }
+            RouterKey()
         }
     }
 
@@ -513,11 +519,47 @@ struct TranslationSettings: View {
         if asked.turnsOn { fields["on"] = true; fields["to"] = to }
         set(fields)
     }
+}
 
-    private func saveKey() {
+/// The one OpenRouter key, for everything that needs it.
+struct RouterKey: View {
+    @ObservedObject private var own = Translation.shared
+    @State private var typed = ""
+    @State private var problem: String?
+    @State private var forgetting = false
+
+    var body: some View {
+        Section {
+            if own.key.isEmpty && own.keyClosed {
+                Text(Translation.closed)
+                Button(words:"Try again") { own.readKey() }
+            } else if own.key.isEmpty {
+                SecureField(ScreenCover.own("OpenRouter key"),text:$typed).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .submitLabel(.done).onSubmit(save)
+                    .onDisappear { if Translation.valid(typed.trimmingCharacters(in:.whitespacesAndNewlines)) { save() } }
+                if !typed.isEmpty { Button(words:"Save key",action:save) }
+            } else {
+                LabeledContent { Words("Saved") } label: { Words("OpenRouter key") }
+                Button(words:"Forget key",role:.destructive) { forgetting = true }
+                    .alert("Forget your OpenRouter key?",isPresented:$forgetting) {
+                        Button("Forget key",role:.destructive) { problem = own.keep("") ? nil : "Couldn’t forget the key. Try again." }
+                        Button("Cancel",role:.cancel) {}
+                    } message: { Text("The assistant, translations with OpenRouter and generated pictures stop working on this device until you enter a key again.") }
+            }
+            if let problem { Text(problem).foregroundStyle(.red) }
+        } footer: {
+            if own.key.isEmpty && own.keyClosed { EmptyView() }
+            else if own.key.isEmpty {
+                Words("Create a key at openrouter.ai/keys. It’s saved only on this device. The assistant, translations and pictures you generate use its credit.")
+            } else { Words("Your key is saved only on this device. The assistant, translations and pictures you generate use its credit.") }
+        }
+        .onAppear { if own.key.isEmpty { own.readKey() } }
+    }
+
+    private func save() {
         let key = typed.trimmingCharacters(in:.whitespacesAndNewlines)
         guard Translation.valid(key) else { problem = "That isn’t an OpenRouter key. Copy it again from openrouter.ai/keys."; return }
-        if own.keep(key) { typed = "" } else { problem = "Couldn’t save the key. Try again." }
+        if own.keep(key) { typed = ""; problem = nil } else { problem = "Couldn’t save the key. Try again." }
     }
 }
 

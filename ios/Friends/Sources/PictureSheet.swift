@@ -248,7 +248,7 @@ private struct GeneratePicture: View {
     @FocusState private var writing: Bool
 
     private var model: String { list.chosen(last) }
-    private var key: String { translation.key.nonempty ?? core.assistant.key.trimmingCharacters(in:.whitespacesAndNewlines) }
+    private var key: String { translation.key }
 
     private func make() {
         writing = false
@@ -327,7 +327,7 @@ private struct GeneratePicture: View {
             SecureField("OpenRouter key",text:$typed)
             Button("Cancel",role:.cancel) { typed = "" }
             Button("Save",action:keep).disabled(!Translation.valid(typed.trimmingCharacters(in:.whitespacesAndNewlines)))
-        } message: { Text("Create a key at openrouter.ai/keys. It’s saved only on this device. Translations and pictures you generate use its credit.") }
+        } message: { Text("Create a key at openrouter.ai/keys. It’s saved only on this device. The assistant, translations and pictures you generate use its credit.") }
         .alert("Couldn’t save the key. Try again.",isPresented:$keyProblem) { Button("OK") {} }
     }
 }

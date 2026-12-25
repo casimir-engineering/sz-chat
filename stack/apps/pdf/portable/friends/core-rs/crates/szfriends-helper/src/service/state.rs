@@ -41,8 +41,8 @@ impl State {
         let translate = translate::Translate::load(&store);
         #[cfg(feature = "translate")]
         if translate.is_on() {
-            capabilities.push(translate::CAPABILITY.to_owned());
-            capabilities.push(translate::voice::CAPABILITY.to_owned());
+            let own = [translate::CAPABILITY, translate::SECOND, translate::voice::CAPABILITY];
+            capabilities.extend(own.map(str::to_owned));
         }
         #[cfg(feature = "feedback")]
         let feedback = feedback::Feedback::load(&store);

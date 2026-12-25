@@ -38,6 +38,7 @@ pub mod search;
 mod segments;
 mod settings;
 mod shared;
+mod shelf;
 mod strings;
 pub mod text;
 pub mod time;

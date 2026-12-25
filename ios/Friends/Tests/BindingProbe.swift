@@ -127,15 +127,13 @@ struct BindingProbe: App {
     private func agents() {
         let session = core.assistant
         let previous = session.active
-        session.key = "test-only"
         session.turns = [AssistantTurn(outgoing:true,text:"Private")]
         session.save(nil,name:"Test agent",model:AssistantSession.defaultModel,grant:AssistantContext(all:true,titles:true),core:core) { error in
             guard error == nil, let agent = session.active, agent.id != previous?.id, agent.scope.all,
-                  session.key.isEmpty, session.turns.isEmpty else { finish("Agent isolation failed"); return }
-            session.key = "temporary"
+                  session.turns.isEmpty else { finish("Agent isolation failed"); return }
             session.save(agent,name:agent.name,model:agent.model,grant:AssistantContext(),core:core) { error in
                 guard error == nil, let revoked = session.active, revoked.id == agent.id, revoked.version > agent.version,
-                      !revoked.scope.set, session.key.isEmpty else { finish("Revoke failed"); return }
+                      !revoked.scope.set else { finish("Revoke failed"); return }
                 session.delete(revoked,core:core) { error in
                     guard error == nil, session.active == previous, session.agents.count == 1 else {
                         finish("Delete failed"); return

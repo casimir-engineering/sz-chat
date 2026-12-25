@@ -25,8 +25,10 @@ enum AssistantNetwork {
 
         var text: String {
             switch self {
-            case .invalidKey: return "Check your OpenRouter key."
-            case .refused, .forbidden, .credit, .busy: return "OpenRouter couldn’t run this model with the required privacy settings. Check your model and credits."
+            case .invalidKey: return "OpenRouter doesn’t accept your key."
+            case .credit: return "Your OpenRouter credit is used up."
+            case .busy: return "OpenRouter is busy. Try again in a moment."
+            case .refused, .forbidden: return "OpenRouter couldn’t run this model with the required privacy settings. Choose another model."
             case .invalidReply: return "The reply was incomplete or invalid. Nothing changed."
             case .offline: return "Couldn’t reach OpenRouter. Check your connection."
             }
@@ -88,6 +90,7 @@ enum AssistantNetwork {
         case 402: throw Failure.credit
         case 403: throw Failure.forbidden
         case 429: throw Failure.busy(http.value(forHTTPHeaderField:"Retry-After").flatMap(Int.init))
+        case 500...599: throw Failure.busy(nil)
         default: break
         }
         guard http.statusCode == 200, http.expectedContentLength <= 1048576 else { throw Failure.refused }

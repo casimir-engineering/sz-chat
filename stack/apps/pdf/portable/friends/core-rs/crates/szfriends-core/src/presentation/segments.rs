@@ -53,7 +53,7 @@ fn starts_word(text: &str, at: usize) -> bool {
 }
 
 /// The next link at or after byte `from`: (start, end, url).
-fn next_link(text: &str, from: usize) -> Option<(usize, usize, String)> {
+pub(super) fn next_link(text: &str, from: usize) -> Option<(usize, usize, String)> {
     let lower = text.to_ascii_lowercase();
     let mut at = from;
     while at < text.len() {

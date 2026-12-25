@@ -8,6 +8,7 @@ mod connect;
 mod media;
 mod more;
 mod person;
+pub(super) mod shelf;
 
 use super::{hex, intents::Answer, State};
 pub(super) use connect::{pass, put_away, resume, silent, Connects};

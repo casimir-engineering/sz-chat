@@ -2,12 +2,14 @@
 //! per-friend outbox. Large distributions materialize that outbox a page at a time.
 use super::{intents::Answer, Input, State};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 use szfriends_core::{
     intents::IntentError,
     store::changes::What,
     store::groups::{LATER, NEEDS_UPDATE},
+    store::linked,
     store::{OutboxEvent, OutboxKind, OutboxState, StoreError},
     wire::{tag, Frame, FrameType, Pattern},
 };
@@ -20,6 +22,11 @@ fn error(e: StoreError) -> IntentError {
         StoreError::Invalid(_) | StoreError::Constraint | StoreError::IdentityMismatch => "not_allowed",
         _ => "internal",
     })
+}
+
+fn mute_name(gid: &str) -> String {
+    let digest = Sha256::digest(format!("group\0{gid}").as_bytes());
+    format!("{}{}", linked::MUTE, hex::encode(&digest[..20]))
 }
 
 /// Durable work lives in the outbox. Coalesce only the wakeups of already active
@@ -403,6 +410,44 @@ impl State {
         })?;
         self.group_changed(targets);
         Ok(json!({}))
+    }
+
+    /// Muted on one of the person's devices, on all of them: told like a friend's chat ([`linked::MUTE`]).
+    pub(super) fn mute_group(&mut self, gid: &str, req: &Value) -> Answer {
+        let muted = req["muted"].as_bool().ok_or_else(|| IntentError::field("invalid_field", "muted"))?;
+        let c = self.store.connection();
+        let here = "SELECT EXISTS(SELECT 1 FROM group_threads WHERE gid=?1)";
+        // No table: nobody made a group yet.
+        if !c.query_row(here, [gid], |r| r.get(0)).unwrap_or(false) {
+            return Err(IntentError::new("not_found"));
+        }
+        let at = (szfriends_core::store::unix_now() * 1000.0) as i64;
+        linked::mark_read(c, &mute_name(gid), (at & !1) + i64::from(muted)).map_err(error)?;
+        self.changed();
+        Ok(json!({}))
+    }
+    pub(super) fn group_muted(&self, gid: &str) -> bool {
+        linked::is_muted(self.store.connection(), &mute_name(gid))
+    }
+    pub(super) fn describe_mute(&self, group: &mut Value) {
+        let muted = group["group_id"].as_str().is_some_and(|gid| self.group_muted(gid));
+        group["muted"] = json!(muted);
+    }
+    /// The muted groups with everybody whose device may bring their messages here, as `mailbox/quiet.rs` names them.
+    pub(super) fn muted_groups(&self) -> Vec<(String, String)> {
+        let c = self.store.connection();
+        let all = "SELECT gid,conv FROM group_members WHERE conv IS NOT NULL";
+        let rows = c.prepare(all).and_then(|mut q| {
+            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<(String, String)>>>()
+        });
+        let mut muted = HashMap::new();
+        let mut out = vec![];
+        for (gid, conversation) in rows.unwrap_or_default() {
+            if *muted.entry(gid.clone()).or_insert_with(|| self.group_muted(&gid)) {
+                out.push((conversation, format!("group\0{gid}")));
+            }
+        }
+        out
     }
 
     /// A member took a message back: what a notification said of it goes.
