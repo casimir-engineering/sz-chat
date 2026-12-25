@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25...3.31)
 project(SZChat VERSION 0.5.0 LANGUAGES CXX)
-set(SZCHAT_BUILD 95)
+set(SZCHAT_BUILD 96)
 option(SZCHAT_LOCAL_ONLY "Build the isolated desktop QA client" OFF)
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network Svg)
 set(CMAKE_CXX_EXTENSIONS OFF)

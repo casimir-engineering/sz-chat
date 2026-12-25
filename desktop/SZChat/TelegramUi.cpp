@@ -87,6 +87,20 @@ QIcon icon(const QString &name, QColor tint) {
 	return QIcon(result);
 }
 
+QPixmap wallpaperLines(QColor ink, qreal ratio) {
+	ratio = std::clamp(ratio, 1., 2.);
+	auto result = QPixmap(QSize(720, 1480) * ratio);
+	result.fill(Qt::transparent);
+	auto svg = QSvgRenderer(u":/szchat/wallpaper.svgz"_q);
+	auto p = QPainter(&result);
+	svg.render(&p);
+	p.setCompositionMode(QPainter::CompositionMode_SourceIn);
+	p.fillRect(result.rect(), ink);
+	p.end();
+	result.setDevicePixelRatio(ratio);
+	return result;
+}
+
 QPixmap wallpaper(bool dark, qreal dpr) {
 	constexpr auto kWallpaperCacheKb = 48 * 1024;
 	if (QPixmapCache::cacheLimit() < kWallpaperCacheKb) {
@@ -96,16 +110,10 @@ QPixmap wallpaper(bool dark, qreal dpr) {
 	const auto key = u"szchat/wall/%1/%2"_q.arg(dark).arg(ratio);
 	auto result = QPixmap();
 	if (!QPixmapCache::find(key, &result)) {
-		const auto size = QSize(720, 1480) * ratio;
-		auto svg = QSvgRenderer(u":/szchat/wallpaper.svgz"_q);
-		result = QPixmap(size);
-		result.fill(Qt::transparent);
+		result = wallpaperLines(dark ? QColor(137, 188, 228, 25) : QColor(40, 108, 97, 33), ratio);
+		result.setDevicePixelRatio(1.);
+		const auto size = result.size();
 		auto p = QPainter(&result);
-		svg.render(&p);
-		p.setCompositionMode(QPainter::CompositionMode_SourceIn);
-		p.fillRect(result.rect(), dark
-			? QColor(137, 188, 228, 25)
-			: QColor(40, 108, 97, 33));
 		p.setCompositionMode(QPainter::CompositionMode_DestinationOver);
 		auto gradient = QLinearGradient(0, 0, size.width(), 0);
 		const auto base = dark ? QColor(14, 23, 32) : QColor(211, 233, 217);

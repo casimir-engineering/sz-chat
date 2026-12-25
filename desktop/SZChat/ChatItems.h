@@ -23,6 +23,10 @@ protected:
 
 private:
 	QBrush _brush;
+	bool _dark = false;
+	QString _own; // What the person chose instead.
+	QPixmap _drawn; // That, as large as this is now.
+	QPixmap _lines; // The drawings on it.
 
 };
 

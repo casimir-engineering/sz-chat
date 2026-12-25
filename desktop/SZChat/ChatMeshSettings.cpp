@@ -1,3 +1,4 @@
+#include "ChatBackground.h"
 #include "ChatWindowState.h"
 
 #include <QtCore/QSettings>
@@ -35,6 +36,20 @@ void ChatWindow::State::meshSettings() {
 	looks->setCurrentIndex(QSettings().value(u"appearance"_q, 0).toInt());
 	box->addWidget(label(tr("Appearance"), u"section"_q));
 	box->addWidget(looks);
+	const auto behind = new QHBoxLayout();
+	behind->addWidget(label(tr("Chat background")));
+	behind->addStretch();
+	const auto background = button(ChatBackground::title(), u"chatBackground"_q);
+	background->setAccessibleName(tr("Chat background: %1").arg(ChatBackground::title()));
+	connect(background, &QPushButton::clicked, popup, [=, this] {
+		ChatBackground::choose(popup, palette.dark, [=, this] {
+			background->setText(ChatBackground::title());
+			background->setAccessibleName(tr("Chat background: %1").arg(ChatBackground::title()));
+			theme();
+		});
+	});
+	behind->addWidget(background);
+	box->addLayout(behind);
 	box->addWidget(label(tr("Mesh relay"), u"section"_q));
 	box->addWidget(label(tr("Forward encrypted messages for nearby devices."), u"meta"_q, true));
 	const auto friends = settingCheck(box, u"friends"_q, tr("SZ Chat"), flag(initial, "friends"));

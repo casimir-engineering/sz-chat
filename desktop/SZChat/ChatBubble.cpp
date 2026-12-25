@@ -355,8 +355,7 @@ protected:
 		if (event->type() == QEvent::MouseButtonPress && object->isWidgetType()) {
 			const auto widget = static_cast<QWidget*>(object);
 			const auto left = static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton;
-			if (left && widget != this && !isAncestorOf(widget) && !widget->isAncestorOf(this)
-				&& !qobject_cast<QMenu*>(widget)) choose(0, 0);
+			if (left && widget != this && !isAncestorOf(widget) && !qobject_cast<QMenu*>(widget)) choose(0, 0);
 		}
 		return QLabel::eventFilter(object, event);
 	}
