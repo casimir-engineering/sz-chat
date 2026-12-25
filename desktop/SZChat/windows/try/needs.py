@@ -34,7 +34,9 @@ taps, asked = [], store.asked
 
 def hear(item, device):
     if item.get("action") == "resolve" or not item.get("thread_id"):
-        taps.append((round(time.monotonic() - began, 1), item.get("action"), item.get("event_id")))
+        # Handed over again and again until it is answered, which nobody does here: one number is one click.
+        if item["reply_id"] not in [t[0] for t in taps]:
+            taps.append((item["reply_id"], round(time.monotonic() - began, 1), item.get("event_id")))
         return None
     return asked(item, device)
 

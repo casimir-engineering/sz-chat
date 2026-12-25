@@ -6,29 +6,8 @@ on:
 permissions:
   contents: read
   actions: read
-# Try 114100
+# Try 114936
 jobs:
-  translate:
-    runs-on: windows-2022
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { persist-credentials: false }
-      - shell: bash
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          gh run download 51717520077 -n helper -D out/helper
-          gh run download 51717520077 -n installer -D out/release
-          curl -fsSL -o out/50.exe https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.49/SZChat-windows-x64.exe
-          echo "7139ce9ac5dc10f302aed95250a242aad67159c1f5494a05737486c7d1a8f0dc  out/50.exe" | sha256sum -c
-          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0
-      - shell: pwsh
-        run: |
-          $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/translate.py out/50.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with: { name: shots-translate, path: shots, retention-days: 3 }
   needs:
     runs-on: windows-2022
     timeout-minutes: 30
