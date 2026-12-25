@@ -1,5 +1,7 @@
 #include "ChatAssistantFiles.h"
 
+#include <windows.h>
+#include <roapi.h>
 #include <winrt/base.h>
 #include <winrt/Windows.Data.Pdf.h>
 #include <winrt/Windows.Foundation.h>

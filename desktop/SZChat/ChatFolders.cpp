@@ -24,6 +24,18 @@ QStringList chatIds(const QJsonObject &folder, bool below = false) {
 	return result;
 }
 
+// The linked app that all of these are from.
+template <typename Chats>
+QString commonApp(const Chats &chats) {
+	auto result = QString();
+	for (const auto &chat : chats) {
+		const auto app = chat.startsWith(u"app:"_q) ? chat.section(u':', 1, 1) : QString();
+		if (app.isEmpty() || (!result.isEmpty() && app != result)) return {};
+		result = app;
+	}
+	return result;
+}
+
 QJsonArray array(const QStringList &items) {
 	auto result = QJsonArray();
 	for (const auto &item : items) result.append(item);
@@ -107,13 +119,7 @@ int ChatWindow::State::loudChats(const QString &key) const {
 
 // The linked app that every chat in a folder is from, also the chats this device doesn’t show at the moment.
 QString ChatWindow::State::chatsFrom(const QString &folder) const {
-	auto result = QString();
-	for (const auto &chat : chatIds(this->folder(folder), true)) {
-		const auto app = chat.startsWith(u"app:"_q) ? chat.section(u':', 1, 1) : QString();
-		if (app.isEmpty() || (!result.isEmpty() && app != result)) return {};
-		result = app;
-	}
-	return result;
+	return commonApp(chatIds(this->folder(folder), true));
 }
 
 // A folder stands where the person put it, together with the folders in it. If they never said, it is in the tab of the app
@@ -128,6 +134,89 @@ QString ChatWindow::State::tabOf(QString folder) const {
 	if (chosen == kChats) return {};
 	const auto app = chosen.isEmpty() ? chatsFrom(folder) : chosen;
 	return linkedApp(app).isEmpty() ? QString() : app;
+}
+
+// These changes, and before them what keeps folders in their tab. One that the person never put into a tab is where its chats
+// say, and without this a friend’s chat would take it out of the app’s tab. An empty one still goes by its first chats.
+// `fresh`: made a moment ago by the same plan, so nobody has seen them anywhere yet.
+QJsonArray ChatWindow::State::staying(const QJsonArray &actions, const QSet<QString> &fresh) const {
+	if (!tabFolders || appTabs->count() < 2) return actions;
+	struct One {
+		QString parent;
+		QSet<QString> chats;
+	};
+	const auto set = [](const QStringList &list) { return QSet<QString>(list.cbegin(), list.cend()); };
+	const auto folders = folderState[u"folders"_q].toArray();
+	auto now = QHash<QString, One>();
+	for (const auto value : folders) {
+		const auto id = value[u"id"].toString();
+		now.insert(id, { parentOf(id), set(chatIds(value.toObject())) });
+	}
+	const auto below = [&](const QString &top) {
+		auto result = QSet<QString>(), seen = QSet<QString>();
+		auto next = QStringList{ top };
+		while (!next.isEmpty()) {
+			const auto id = next.takeLast();
+			if (seen.contains(id) || !now.contains(id)) continue;
+			seen.insert(id);
+			result.unite(now[id].chats);
+			for (auto i = now.cbegin(); i != now.cend(); ++i) if (i->parent == id) next.append(i.key());
+		}
+		return result;
+	};
+	auto before = QHash<QString, QSet<QString>>();
+	for (const auto value : folders) {
+		const auto id = value[u"id"].toString();
+		if (parentOf(id).isEmpty()) before.insert(id, below(id));
+	}
+	auto placed = fresh, emptied = QSet<QString>();
+	for (auto i = qsizetype(); i != actions.size(); ++i) {
+		const auto action = actions.at(i).toObject();
+		const auto op = str(action, "op"), parent = str(action, "parent_id");
+		const auto chats = set(chatIds(action));
+		const auto id = op == u"create" ? u"new %1"_q.arg(i) : str(action, "folder_id");
+		if (op == u"create") {
+			now.insert(id, { parent, chats });
+			continue;
+		}
+		if (!now.contains(id)) continue;
+		if (op == u"place") {
+			now[id].parent = parent;
+			placed.insert(id);
+		} else if (op == u"add") now[id].chats.unite(chats);
+		else if (op == u"remove") now[id].chats.subtract(chats);
+		else if (op == u"set") now[id].chats = chats;
+		else if (op == u"delete") {
+			// The folders in it go where it is.
+			const auto outer = now.take(id).parent;
+			for (auto &one : now) {
+				if (one.parent != id) continue;
+				one.parent = outer;
+				if (outer.isEmpty()) emptied.insert(id);
+			}
+		}
+	}
+	const auto home = [this](const QSet<QString> &chats) {
+		const auto app = commonApp(chats);
+		return linkedApp(app).isEmpty() ? QString() : app;
+	};
+	auto result = QJsonArray();
+	auto index = -1;
+	for (const auto value : folders) {
+		const auto data = value.toObject();
+		const auto id = str(data, "id");
+		if (!parentOf(id).isEmpty()) continue;
+		++index;
+		const auto all = set(chatIds(data, true));
+		if (!str(data, "tab").isEmpty() || all.isEmpty() || placed.contains(id)) continue;
+		const auto here = home(all);
+		if (now.contains(id) ? home((all - before[id]) + below(id)) == here : !emptied.contains(id)) continue;
+		// The library takes 512 at once.
+		if (result.size() + actions.size() >= 512) break;
+		result.append(QJsonObject{ { u"op"_q, u"place"_q }, { u"folder_id"_q, id }, { u"tab"_q, here.isEmpty() ? QString(kChats) : here }, { u"index"_q, index } });
+	}
+	for (const auto action : actions) result.append(action);
+	return result;
 }
 
 // The app whose tab is open, also while one of the folders in it is.
@@ -431,7 +520,7 @@ void ChatWindow::State::manageFolders(const QStringList &with, const QString &on
 		const auto above = outOf(id);
 		const auto request = host->send(u"chat_folders_apply"_q, {
 			{ u"revision"_q, folderRevision }, { u"agent"_q, false },
-			{ u"actions"_q, QJsonArray{QJsonObject{{u"op"_q, u"delete"_q}, {u"folder_id"_q, id}}} }
+			{ u"actions"_q, staying({ QJsonObject{{u"op"_q, u"delete"_q}, {u"folder_id"_q, id}} }) }
 		});
 		callbacks.insert(request, [=, this, guard = QPointer<QDialog>(popup)](bool ok, QJsonObject result) {
 			if (!guard) return;
@@ -488,7 +577,7 @@ void ChatWindow::State::manageFolders(const QStringList &with, const QString &on
 			}
 		}
 		const auto request = host->send(u"chat_folders_apply"_q, {
-			{ u"revision"_q, folderRevision }, { u"agent"_q, false }, { u"actions"_q, actions }
+			{ u"revision"_q, folderRevision }, { u"agent"_q, false }, { u"actions"_q, staying(actions) }
 		});
 		callbacks.insert(request, [=, this, guard = QPointer<QDialog>(popup)](bool ok, QJsonObject result) {
 			if (!guard) return;

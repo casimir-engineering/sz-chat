@@ -795,9 +795,9 @@ void ChatCallPanel::updateButtons() {
 	_view->setAccessibleName(viewText);
 	_view->setIcon(TelegramUi::icon(_wantView ? u"close"_q : u"viewer"_q, QColor(0x15304A)));
 	_confirm->setVisible(_confirmScreen);
-	auto note = incoming && multiple
-		? tr("%1 mixes voices. Answering shares your microphone with the group. Members may connect directly if the host leaves.").arg(str(_call, "host_name"))
-		: incoming && group ? tr("%1 hosts this call. Answering shares your microphone with the group.").arg(str(_call, "host_name"))
+	const auto host = str(_call, "host_name");
+	auto note = incoming && (multiple || group)
+		? (host.isEmpty() ? tr("Someone in the group started this call.") : tr("%1 started this call.").arg(host))
 		: incoming ? tr("Answering turns on your microphone. Audio continues when minimized.")
 		: outgoing ? tr("Your microphone starts when they answer.")
 		: _confirmScreen && group ? tr("Everyone in the call can see what you share, including new arrivals. Sharing continues when minimized.")

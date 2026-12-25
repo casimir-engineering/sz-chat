@@ -873,9 +873,11 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::planFolders(Run run, std::sha
 		const auto way = [=, this](const Folders &now) { return plan->back(now, [this](const QString &chat) { return chats.contains(chat); }); };
 		(void)co_await apply(again, way);
 	};
+	auto known = QSet<QString>();
+	for (const auto &one : folders().items) known.insert(one.id);
 	auto failed = QString();
 	try {
-		co_await plan->run([=, this](std::function<QJsonArray(const Folders&)> make) { return apply(run, std::move(make)); });
+		co_await plan->run([=, this](std::function<QJsonArray(const Folders&)> make) { return apply(run, std::move(make), known); });
 	} catch (const Refusal &no) {
 		failed = no.text;
 	} catch (const Refused &no) {
