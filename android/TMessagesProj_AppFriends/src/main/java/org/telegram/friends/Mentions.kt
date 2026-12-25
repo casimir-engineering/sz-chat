@@ -17,6 +17,27 @@ import org.json.JSONObject
 // What is written after an @ up to the cursor. Not within an e-mail address. Chinese keyboards have a wide @.
 private val mention = Regex("""(?<![A-Za-z0-9._%+-])[@＠]([^\s@＠]{0,40})$""")
 
+/** Somebody chosen from the list: "@[name]" is at [at] in the draft's body. */
+data class Mention(val id: String, val name: String, val at: Int) {
+    val end get() = at + 1 + name.length
+    /** It is still that name there, not the beginning of a longer one. */
+    fun stands(body: String) = body.startsWith("@$name", at) && body.getOrNull(end)?.let { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' } != true
+}
+
+/** Where the [mentions] are once the text changed from [before] to [now]. One that was changed itself is gone. */
+internal fun moved(mentions: List<Mention>, before: String, now: String): List<Mention> {
+    if (mentions.isEmpty()) return mentions
+    val start = before.commonPrefixWith(now).length
+    val end = before.length - before.drop(start).commonSuffixWith(now.drop(start)).length
+    return mentions.mapNotNull {
+        when {
+            it.end <= start -> it
+            it.at >= end -> it.copy(at = it.at + now.length - before.length)
+            else -> null
+        }
+    }
+}
+
 /** The people in a group, of a linked app or SZ Chat's own. */
 private class Mentionable(private val id: String, private val group: GroupSession?) {
     /** Everybody but the person themselves, as far as they are known. */
@@ -66,7 +87,7 @@ private class Mentionable(private val id: String, private val group: GroupSessio
 
 /** Those whose name has what is written after the @ at the [cursor]. A tap puts the name there. */
 @Composable
-internal fun MentionChoices(id: String, group: GroupSession?, body: String, cursor: Int, editor: EditText?) {
+internal fun MentionChoices(id: String, group: GroupSession?, body: String, cursor: Int, editor: EditText?, chosen: (Mention) -> Unit) {
     val members = remember(id, group) { Mentionable(id, group) }
     val at = if (cursor in 1..body.length) mention.find(body.substring(0, cursor)) else null
     LaunchedEffect(members, at != null) { if (at != null) members.load() }
@@ -81,7 +102,9 @@ internal fun MentionChoices(id: String, group: GroupSession?, body: String, curs
     if (matches.isNotEmpty()) LazyColumn(Modifier.fillMaxWidth().heightIn(max = 190.dp)) {
         items(matches) { person ->
             val name = person.string("name")
-            Row(Modifier.fillMaxWidth().clickable { editor?.putMention(name, at.range.first, cursor) }
+            Row(Modifier.fillMaxWidth().clickable {
+                if (editor?.putMention(name, at.range.first, cursor) == true) chosen(Mention(person.string("id"), name, at.range.first))
+            }
                 .padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                 FriendsAvatar(person.optJSONObject("avatar") ?: remember(name) { initialsAvatar(name) }, 32.dp)
                 Text(name, Modifier.padding(start = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -91,8 +114,8 @@ internal fun MentionChoices(id: String, group: GroupSession?, body: String, curs
 }
 
 /** Puts [name] in place of what is written from the @ to the cursor, with one space after it. */
-private fun EditText.putMention(name: String, from: Int, to: Int) {
-    if (to > length()) return
+private fun EditText.putMention(name: String, from: Int, to: Int): Boolean {
+    if (to > length()) return false
     beginBatchEdit()
     try {
         clearComposingText()
@@ -100,4 +123,5 @@ private fun EditText.putMention(name: String, from: Int, to: Int) {
         text.replace(from, to, if (spaced) "@$name" else "@$name ")
         setSelection(from + name.length + 2)
     } finally { endBatchEdit() }
+    return true
 }

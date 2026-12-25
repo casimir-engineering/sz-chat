@@ -193,7 +193,7 @@ internal class Finder(private val context: Context, private val scope: Coroutine
                             catch (_: Exception) { null }
                         } ?: return@launch
                         if (minOf(image.width, image.height) < 24 || maxOf(image.width, image.height) < 48) return@launch
-                        val print = withContext(Dispatchers.Default) { print(image) }
+                        val print = withContext(Dispatchers.Default) { if (empty(image)) null else print(image) } ?: return@launch
                         if (found.size >= PictureSearch.SHOWN || print in ready) return@launch
                         ready[index] = print
                         one.preview = image
@@ -209,6 +209,14 @@ internal class Finder(private val context: Context, private val scope: Coroutine
         }
         job = own
         own.start()
+    }
+
+    /** One colour all over, such as the small picture of a white logo on white. */
+    private fun empty(image: Bitmap): Boolean {
+        val small = Bitmap.createScaledBitmap(image, 64, 64, true)
+        val points = IntArray(4096).also { small.getPixels(it, 0, 64, 0, 0, 64, 64) }
+        if (small !== image) small.recycle()
+        return listOf(24, 16, 8, 0).all { part -> points.maxOf { it ushr part and 255 } - points.minOf { it ushr part and 255 } < 12 }
     }
 
     private fun print(image: Bitmap): Long {

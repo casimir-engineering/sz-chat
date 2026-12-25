@@ -27,8 +27,16 @@ internal fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String, 
     val contacts = remember(inbox) { inbox?.entries("rows")?.associateBy { it.string("conversation_id") }.orEmpty() }
     val guest = distributed(data) && !data.optBoolean("is_creator")
     val first = remember(data) { firstGroupMembers(data) }
+    var changes by remember(feed) { mutableIntStateOf(0) }
+    var removing by remember(feed) { mutableStateOf<JSONObject?>(null) }
+    removing?.let { member ->
+        AskFirst(member.getJSONObject("remove_confirm"), "Couldn’t remove this person. Try again.", { removing = null }) {
+            feed.changeMembers(remove = listOf(member.string("conversation_id")))
+            changes++
+        }
+    }
     // Dropping the old scope also cancels pending pages after a roster change.
-    key(data.string("group_id"), guest, data.optInt("joined_count"), data.optInt("member_count"),
+    key(changes, data.string("group_id"), guest, data.optInt("joined_count"), data.optInt("member_count"),
         data.optBoolean("has_more_members"), first.size) {
         val scope = rememberCoroutineScope()
         val extra = remember { mutableStateListOf<JSONObject>() }
@@ -38,7 +46,7 @@ internal fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String, 
         var failed by remember { mutableStateOf(false) }
         val rows = remember(first, extra.size, filter) {
             val people = first + extra
-            people.filter { found(filter, if (it.optBoolean("self")) "You" else it.string("name").ifBlank { "Member" }) }
+            people.filter { !it.optBoolean("left") && found(filter, if (it.optBoolean("self")) "You" else it.string("name").ifBlank { "Member" }) }
         }
         suspend fun load() {
             if (loading) return
@@ -64,7 +72,8 @@ internal fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String, 
             above?.let { item { it() } }
             item {
                 if (heading.isNotEmpty()) Text(heading, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                Text(groupExplanation(data), Modifier.padding(top = 8.dp), fontSize = 15.sp, lineHeight = 20.sp)
+                Text(if (groupOver(data)) groupNotice(data).orEmpty() else groupExplanation(data), Modifier.padding(top = 8.dp), fontSize = 15.sp, lineHeight = 20.sp)
+                data.string("members_note").takeIf { it.isNotBlank() }?.let { Text(it, Modifier.padding(top = 4.dp), fontSize = 15.sp, lineHeight = 20.sp) }
                 if (guest) Text("Only the creator sees the full list.", Modifier.padding(top = 4.dp),
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = .78f), fontSize = 14.sp)
                 if (data.string("state") == "invited" && groupsOnOneDevice()) Text(GROUP_DEVICE_LIMIT, Modifier.padding(top = 6.dp), fontSize = 14.sp)
@@ -75,7 +84,8 @@ internal fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String, 
             }
             items(rows) { member ->
                 val row = contacts[member.string("conversation_id")]
-                GroupMember(member, row, inbox) {
+                GroupMember(member, row, inbox, if ("remove" in feed.membership && member.optBoolean("can_remove") && member.optJSONObject("remove_confirm") != null)
+                    ({ removing = member }) else null) {
                     showPerson(PersonRef("group:" + data.string("group_id"), if (member.optBoolean("self")) "you" else member.string("conversation_id"),
                         if (member.optBoolean("self")) "You" else member.string("name").ifBlank { "Member" }, it))
                 }
@@ -116,7 +126,7 @@ private fun RenameGroup(old: String, close: () -> Unit, save: suspend (String) -
 }
 
 @Composable
-private fun GroupMember(member: JSONObject, row: JSONObject?, inbox: JSONObject?, open: (JSONObject?) -> Unit) {
+private fun GroupMember(member: JSONObject, row: JSONObject?, inbox: JSONObject?, remove: (() -> Unit)?, open: (JSONObject?) -> Unit) {
     val self = member.optBoolean("self")
     val name = if (self) "You" else member.string("name").ifBlank { "Member" }
     val avatar = if (self) inbox?.optJSONObject("footer")?.optJSONObject("avatar") else row?.optJSONObject("avatar")
@@ -133,6 +143,7 @@ private fun GroupMember(member: JSONObject, row: JSONObject?, inbox: JSONObject?
                 else -> "Invited"
             }, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        remove?.let { TelegramButton(R.drawable.msg_cancel, "Remove $name from the group", onClick = it) }
     }
 }
 
@@ -145,24 +156,36 @@ internal fun GroupInfo(id: String, groups: GroupFeed?, back: () -> Unit, message
     val title = summary?.string("title").orEmpty().ifBlank { "Group" }
     var renaming by remember { mutableStateOf(false) }
     var changing by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
+    if (adding && data != null && "add" in feed.membership) {
+        AddPeople(data, feed) { adding = false }
+        return
+    }
     val face = summary?.optJSONObject("avatar")
     val picture: @Composable (Dp) -> Unit = { size ->
         ChatAvatar(remember(face?.toString()) { JSONObject().put("kind", "group").putOpt("avatar", face) }, size)
     }
+    // Then there is nothing left to change or to be quiet about.
+    val over = groupOver(summary)
     val top: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
-            if (feed != null && "picture" in feed.changeable) PictureButton(true, { changing = true }, 36.dp) { picture(132.dp) } else picture(132.dp)
+            if (!over && feed != null && "picture" in feed.changeable) PictureButton(true, { changing = true }, 36.dp) { picture(132.dp) } else picture(132.dp)
             Text(title, fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
             summary?.let { Text(groupSummary(it), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(message) { Text("Message") }
-                if (feed != null && "rename" in feed.changeable) TextButton({ renaming = true }) { Text("Rename group") }
+                if (!over && feed != null && "rename" in feed.changeable) TextButton({ renaming = true }) { Text("Rename group") }
             }
             // Only there when the library can mute groups.
-            if (summary?.has("muted") == true && summary.string("state") !in setOf("invited", "declined")) {
+            if (!over && summary?.has("muted") == true && summary.string("state") !in setOf("invited", "declined")) {
                 var failed by remember { mutableStateOf<String?>(null) }
                 ContactSection { MuteSwitch(groupKey(id), summary.optBoolean("muted"), feed != null) { failed = it } }
                 failed?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+            if (feed != null && data != null) GroupPeopleActions(feed, data) { adding = true }
+            data?.string("files_note")?.takeIf { it.isNotBlank() }?.let {
+                Text(it, Modifier.padding(horizontal = 12.dp), textAlign = TextAlign.Center, fontSize = 13.sp, lineHeight = 17.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

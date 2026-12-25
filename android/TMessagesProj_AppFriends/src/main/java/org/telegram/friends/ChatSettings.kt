@@ -176,7 +176,7 @@ internal fun Preference(title: String, value: Boolean, note: String = "", set: (
 }
 
 @Composable
-private fun settingsAction(): (String, JSONObject) -> Unit {
+internal fun settingsAction(): (String, JSONObject) -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     return { action, fields ->
@@ -266,6 +266,7 @@ internal fun StorageSettings(settings: JSONObject?, back: () -> Unit) {
                     Text("Stored privately in SZ Chat", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            item { AutoFiles(settings) }
             if (auto != null) {
                 item { Text(auto.string("label").asLabel(), Modifier.padding(18.dp), color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold) }

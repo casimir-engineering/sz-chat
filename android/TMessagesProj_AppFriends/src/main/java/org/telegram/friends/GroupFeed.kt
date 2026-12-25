@@ -8,6 +8,7 @@ import app.shenzhen.friends.embed.SZFriends
 import app.shenzhen.friends.plugin.FriendsException
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.*
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal interface GroupSession {
@@ -27,6 +28,10 @@ internal interface GroupSession {
     /** What of the group itself can be changed here: its name ("rename"), its picture ("picture"). */
     val changeable: Set<String> get() = emptySet()
     suspend fun changeGroup(fields: JSONObject): Unit = error("Unavailable")
+    /** What this person can do about who is in the group: "add", "remove", "leave". */
+    val membership: Set<String> get() = emptySet()
+    suspend fun changeMembers(add: List<String> = emptyList(), remove: List<String> = emptyList()): Unit = error("Unavailable")
+    suspend fun leave(): Unit = error("Unavailable")
 }
 
 internal class GroupFeed(val account: String, val id: String? = null, private var anchor: String? = null) : GroupSession {
@@ -91,6 +96,22 @@ internal class GroupFeed(val account: String, val id: String? = null, private va
         FriendsHost.call("change_group", fields.put("group_id", id))
     }
 
+    override val membership get() = if ("groups.members" !in FriendsHost.helperCapabilities()) emptySet()
+        else data?.takeIf { it.has("features") }?.strings("features").orEmpty().toSet().intersect(setOf("add", "remove", "leave"))
+
+    override suspend fun changeMembers(add: List<String>, remove: List<String>) {
+        check(id != null && current())
+        FriendsHost.call("change_members", JSONObject().put("group_id", id).apply {
+            if (add.isNotEmpty()) put("add", JSONArray(add))
+            if (remove.isNotEmpty()) put("remove", JSONArray(remove))
+        })
+    }
+
+    override suspend fun leave() {
+        check(id != null && current())
+        FriendsHost.call("leave_group", JSONObject().put("group_id", id))
+    }
+
     override suspend fun answer(join: Boolean) {
         check(id != null && current() && data?.string("state") == "invited")
         FriendsHost.call(if (join) "accept_group" else "decline_group", JSONObject().put("group_id", id))
@@ -98,7 +119,7 @@ internal class GroupFeed(val account: String, val id: String? = null, private va
 
     override suspend fun send(draft: Draft) {
         check(id != null && current() && canSendGroup(data))
-        FriendsHost.call("send_group_message", groupMessage(id, draft))
+        sendToGroup(id, draft)
         if (anchor != null || data?.optBoolean("has_later") == true) seek(null)
     }
 
