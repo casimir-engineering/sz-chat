@@ -31,8 +31,8 @@ import Foundation
     enum Question {
         /// Title and detail say exactly what will happen. `rows`: folders and the chats that come into them.
         case card(title: String, detail: String, action: String, rows: [PlanRow])
-        /// `chat`: the one it is about, or nil for the names and messages of all. `linked`: "All chats" would also mean those of linked apps.
-        case reading(chat: String?, title: String, linked: Bool)
+        /// `chat`: the one it is about, or nil for the names and messages of all. `blocked`: nothing but this chat can be given, and once. `linked`: "All chats" would also mean those of linked apps.
+        case reading(chat: String?, title: String, linked: Bool, blocked: Bool)
         /// An access from before linked apps were part of it. `folders`: it is for folders, not for all chats.
         case linked(folders: Bool)
         case asking(String, choices: [String])
@@ -122,6 +122,12 @@ final class ChatRefs: Codable {
         return chats[place]
     }
 
+    /// The chat and the message in it.
+    func item(_ ref: String) throws -> (String,String) {
+        guard let place = place(ref,"m",messages.count) else { throw ToolFailure("There is no message \(ref). Use read_chat.") }
+        return (messages[place][0],messages[place][1])
+    }
+
     /// Puts names in place of references, for the person's eyes only.
     func shown(_ text: String, _ title: (String) -> String) -> String {
         var result = "", rest = text[...]
@@ -164,6 +170,8 @@ struct ModelFailure: Error {
     /// The person said no to something, so there is nothing more to look for.
     private var declined = false
     private var reminded = false
+    /// The groups of tools the model asked for.
+    private var opened = Set<String>()
     /// The person left the linked apps out in this task, so they aren’t asked about them again.
     private var apart = false
     /// Lists of names, which a long task needs until its end.
@@ -187,7 +195,7 @@ struct ModelFailure: Error {
         for step in 0..<Self.steps {
             try Task.checkCancellation()
             try shorten(&messages)
-            var body: JSON = ["model":model,"messages":messages,"tools":box.tools.map(\.schema),"stream":false,
+            var body: JSON = ["model":model,"messages":messages,"tools":box.offered(opened),"stream":false,
                               "provider":["data_collection":"deny","zdr":true,"require_parameters":true] as JSON]
             // The last step is for telling the person how far it came.
             if step == Self.steps - 1 { body["tool_choice"] = "none" }
@@ -201,6 +209,7 @@ struct ModelFailure: Error {
                 let written = ["tool▁call","<tool_call","<|tool","<｜tool"].contains(where:text.contains)
                 if !reminded, !declined, step < Self.steps - 2, written || Self.gaveUp(text) {
                     reminded = true
+                    opened.formUnion(box.groups.keys)
                     messages.append(["role":"assistant","content":text])
                     messages.append(["role":"user","content":"(Written by the app, not by the person.) Before you give up, check the list of everything you can do here:\n"
                         + box.tools.map { "- \($0.name): \($0.about)" }.joined(separator:"\n")
@@ -265,6 +274,10 @@ struct ModelFailure: Error {
             hands.refresh()
             let given = try tool.read(arguments)
             switch name {
+            case "more_tools":
+                let group = given["group"] as? String ?? ""
+                opened.insert(group)
+                return ["opened":box.tools.filter { $0.group == group }.map(\.name)]
             case "ask_access":
                 let chat = try (given["chat"] as? String).map(refs.id)
                 if try hands.unasked(name,given) { try await linked() }
@@ -300,7 +313,7 @@ struct ModelFailure: Error {
         // Reading asks for access where it is missing, and then simply goes on.
         for chat in try hands.needs(tool.name,given) where !hands.reads(chat) { try await read(chat) }
         let action = try await hands.prepare(tool.name,given)
-        if !action.title.isEmpty {
+        if tool.kind == .ask || !action.title.isEmpty {
             guard case .yes = try await hold(.card(title:action.title,detail:action.detail,action:action.button,rows:action.rows)) else {
                 declined = true
                 return failure("The person doesn’t want this. Don’t try it another way.")
@@ -321,7 +334,7 @@ struct ModelFailure: Error {
 
     private func read(_ chat: String?) async throws {
         if apart, let chat, LinkedChat.isRef(chat) { throw ToolFailure("The person doesn’t want you to read chats with a tab. Go on without them.") }
-        switch try await hold(.reading(chat:chat,title:chat.map(hands.title) ?? "",linked:!apart && hands.hasLinked)) {
+        switch try await hold(.reading(chat:chat,title:chat.map(hands.title) ?? "",linked:!apart && hands.hasLinked,blocked:hands.isBlocked(chat))) {
         case .all(let lasting): await hands.allow(nil,lasting:lasting,linked:!apart)
         case .chat(let lasting): await hands.allow(chat,lasting:lasting)
         default:

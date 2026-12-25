@@ -43,6 +43,16 @@ for swift in Path("Sources").glob("*.swift"):
         share = "UIActivityViewController(activityItems:[item],applicationActivities:nil)"
         assert code.count(share) == 1 and "guard PrivateMedia.directory(of:path) != nil" in code
         code = code.replace(share, "")
+    if swift.name == "FriendsIDScanner.swift":
+        # The person's own code, by its Share button.
+        share = "ShareLink(item:picture,"
+        assert code.count(share) == 1
+        code = code.replace(share, "")
+    if swift.name == "InviteLink.swift":
+        # The person's own invite link, by its Share button.
+        share = "ShareLink(item:link)"
+        assert code.count(share) == 1
+        code = code.replace(share, "")
     if swift.name == "PastedPictures.swift":
         # Whether there is a picture to paste, for the text menu. What is in it comes from the system after Paste.
         look = "UIPasteboard.general.hasImages"
@@ -56,7 +66,7 @@ for swift in Path("Sources").glob("*.swift"):
 client = Path("Sources/Friends.swift").read_text()
 for capability in ("files.private", "notifications.focus", "notifications.ask", "szchat.notifications"):
     assert f'"{capability}"' in client
-assert 'core.sceneChanged(active: phase == .active)' in Path("Sources/Messenger.swift").read_text()
+assert 'core.sceneChanged(active: seen)' in Path("Sources/Messenger.swift").read_text()
 assert 'let next = sceneActive ? selected : nil' in client
 assert 'call("set_focus", ["conversation_id": NSNull()]' in client
 assert 'options: [.authenticationRequired, .foreground]' in source

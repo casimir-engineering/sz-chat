@@ -3,14 +3,15 @@ import SwiftUI
 extension View {
     /// Opens the file of a message: a photo or video over the whole screen, with the others of the chat beside it,
     /// anything else on a sheet. There is nothing to it until it is asked for.
-    func opensFile(_ open: Binding<Bool>, path: String?, name: String) -> some View {
-        background { if open.wrappedValue, let path { FileOpener(path:path,name:name) { open.wrappedValue = false } } }
+    func opensFile(_ open: Binding<Bool>, path: String?, name: String, gallery: [JSON]? = nil) -> some View {
+        background { if open.wrappedValue, let path { FileOpener(path:path,name:name,gallery:gallery) { open.wrappedValue = false } } }
     }
 }
 
 private struct FileOpener: View {
     let path: String
     let name: String
+    var gallery: [JSON]?
     let closed: () -> Void
     @State private var viewer = false
     @State private var sheet = false
@@ -18,7 +19,7 @@ private struct FileOpener: View {
     var body: some View {
         Color.clear
             .coveredFull(isPresented:$viewer) {
-                MediaViewer(path:path) { still { viewer = false } }.onDisappear(perform:closed)
+                MediaViewer(path:path,gallery:gallery) { still { viewer = false } }.onDisappear(perform:closed)
             }
             .coveredSheet(isPresented:$sheet,onDismiss:closed) { PrivatePreview(path:path,name:name) }
             .onAppear {
@@ -59,6 +60,8 @@ struct MediaPage: Identifiable {
 /// The photos and videos of the chat, one after the other, oldest first.
 struct MediaViewer: View {
     let path: String
+    /// What to turn through instead of the photos of the open chat.
+    var gallery: [JSON]?
     let close: () -> Void
     @EnvironmentObject private var core: Friends
     @ObservedObject private var phone = DirectCalls.shared
@@ -78,8 +81,9 @@ struct MediaViewer: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
-    init(path: String, close: @escaping () -> Void) {
+    init(path: String, gallery: [JSON]? = nil, close: @escaping () -> Void) {
         self.path = path
+        self.gallery = gallery
         self.close = close
         _current = State(initialValue:path)
     }
@@ -90,7 +94,7 @@ struct MediaViewer: View {
     private func read(_ chat: JSON) {
         let old = Dictionary(pages.map { ($0.path,$0) }) { a,_ in a }
         var seen = Set<String>()
-        var next = chat.rows("items").compactMap { item -> MediaPage? in
+        var next = (gallery ?? chat.rows("items")).compactMap { item -> MediaPage? in
             let message = MessageContent(item)
             guard let path = message.path, !message.sticker, ["photo","video"].contains(message.media), seen.insert(path).inserted else { return nil }
             if var known = old[path] { known.item = item; return known }
@@ -142,7 +146,7 @@ struct MediaViewer: View {
         .onReceive(core.$chat) { read($0) }
         .task(id:current) {
             film.close()
-            if current == pages.first?.path && core.chat.flag("has_earlier") { core.earlier() }
+            if gallery == nil && current == pages.first?.path && core.chat.flag("has_earlier") { core.earlier() }
             // What was tapped plays at once, one that was only swiped to waits.
             if let page = MediaPage(current), page.video { await film.open(page.file,play:current == path && phone.current.state == .idle) }
         }

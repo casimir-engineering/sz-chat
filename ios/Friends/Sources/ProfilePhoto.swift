@@ -77,6 +77,8 @@ struct ProfileAvatar: View {
         Group {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
+            } else if let animal = Animals.index(avatar) {
+                AnimalPicture(index: animal, size: 86)
             } else {
                 let color = UInt32(avatar.text("color").dropFirst(), radix: 16) ?? 0x3498db
                 Circle().fill(Color(uiColor: UIColor(rgb: color)).gradient)
@@ -113,19 +115,38 @@ struct ProfilePhotoPicker: View {
     @EnvironmentObject private var core: Friends
     let avatar: JSON
     let account: String
+    /// Also asked by the button below the picture.
+    @Binding var ask: Bool
     @State private var selection: PhotosPickerItem?
     @State private var pending: ProfilePhoto?
     @State private var photoAccount = ""
     @State private var busy = false
     @State private var choosing = false
+    @State private var animals = false
+    @State private var camera = false
+    /// Offered only with the set this app has.
+    private var offersAnimals: Bool { core.profile.object("picture")["animal_set"] as? Int == Animals.set }
 
     var body: some View {
         VStack(spacing: 6) {
             RoundPicture(path:avatar.text("kind") == "image" ? avatar.text("path") : "",name:core.profile.object("name").text("value"),size:86,
-                         change:busy || !core.ready || account.isEmpty ? nil : { choosing = true }) { ProfileAvatar(avatar: avatar) }
+                         change:busy || !core.ready || account.isEmpty ? nil : { ask = true }) { ProfileAvatar(avatar: avatar) }
             if busy { ProgressView() }
         }
         .padding(.vertical, 8)
+        .alert("Change picture",isPresented:$ask) {
+            if UIImagePickerController.isSourceTypeAvailable(.camera) { Button("Take a photo") { camera = true } }
+            Button("Choose a photo") { choosing = true }
+            if offersAnimals { Button("Choose an animal") { animals = true } }
+            Button("Cancel",role:.cancel) {}
+        }
+        .coveredFull(isPresented:$camera) {
+            CameraPage(videos:false) { shot in
+                camera = false
+                if let shot { prepare(shot) }
+            }.ignoresSafeArea().screenMark("Camera")
+        }
+        .coveredSheet(isPresented:$animals) { AnimalChooser(selected:Animals.index(avatar)) }
         .photosPicker(isPresented:$choosing,selection:$selection,matching:.images)
         .onChange(of: account) {
             pending = nil
@@ -171,6 +192,25 @@ struct ProfilePhotoPicker: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button(words:"Cancel") { pending = nil }.disabled(busy) } }
                 .interactiveDismissDisabled(busy)
+            }
+        }
+    }
+
+    private func prepare(_ shot: PendingMedia) {
+        let owner = account
+        busy = true
+        Task {
+            let photo = await Task.detached(priority:.userInitiated) { (try? Data(contentsOf:shot.url)).flatMap { ProfilePhoto.prepare($0) } }.value
+            guard owner == account else { return }
+            busy = false
+            // The camera has to be gone before the next page can open.
+            await ScreenCover.settled()
+            guard owner == account else { return }
+            if let photo {
+                photoAccount = owner
+                pending = photo
+            } else {
+                core.notice = "Couldn’t prepare that photo. Choose a different image."
             }
         }
     }

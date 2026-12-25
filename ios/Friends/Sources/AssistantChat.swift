@@ -89,7 +89,7 @@ struct AssistantChat: View {
                 Button("Cancel",role:.cancel) {}
             } message: { Text("This takes back what your agents changed before the last update of SZ Chat. Your own later changes stay.") }
             .alert("OpenRouter key",isPresented:$changesKey) {
-                SecureField("OpenRouter key",text:$nextKey)
+                SecureField("OpenRouter key",text:$nextKey).textContentType(.oneTimeCode)
                 Button("Cancel",role:.cancel) { nextKey = "" }
                 Button("Save") {
                     let kept = router.keep(nextKey.trimmingCharacters(in:.whitespacesAndNewlines))
@@ -154,7 +154,7 @@ struct AssistantChat: View {
 
     private var welcome: some View {
         VStack(alignment:.leading,spacing:10) {
-            Words("Tell me what to do in SZ Chat: sort chats into folders, find a message, sum up a chat, change a setting or prepare a draft. I ask you before I do anything that can’t be undone.")
+            Words("Tell me what to do in SZ Chat: sort chats into folders, find a message, sum up a chat, change a setting or write to a friend. I ask you before anything reaches other people or can’t be undone.")
             if !told {
                 Words("What you write and the pictures you add here go to OpenRouter and the company that runs the model, together with this conversation, the names of your folders and the chats you let me read. We ask them not to keep it.")
                     .font(.subheadline).foregroundStyle(.secondary)

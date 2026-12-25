@@ -38,14 +38,15 @@ struct Avatar: View {
         if ChannelChat.isRef(row.text("conversation_id")) { ChannelIcon(size:size) }
         else { ZStack {
             Circle().fill(Color(uiColor: UIColor(rgb: color)).gradient)
-            if avatar.text("kind") == "image", let image = ChatPictures.image(avatar.text("path"),side:size > 100 ? 640 : 320) {
+            if let animal = Animals.index(avatar) { AnimalPicture(index:animal,size:size) }
+            else if avatar.text("kind") == "image", let image = ChatPictures.image(avatar.text("path"),side:size > 100 ? 640 : 320) {
                 Image(uiImage:image).resizable().scaledToFill().clipShape(Circle())
             } else if GroupChat.rawID(row.text("conversation_id")) != nil || row.flag("group") {
                 Image(systemName:"person.3.fill").shown().font(.system(size:size * 0.42))
             } else if row.text("conversation_id") == "you" {
                 Image(systemName: "bookmark").shown().font(.system(size:size * 0.42))
             } else {
-                Text(avatar.text("initials")).font(.system(size:size * 0.33,weight:.semibold))
+                Text(verbatim:NameSigns.letters(avatar.text("initials"),of:row.text("title"))).font(.system(size:size * 0.33,weight:.semibold))
             }
         }
         .frame(width: size, height: size).foregroundStyle(.white)

@@ -75,20 +75,17 @@ struct AppTabs: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         ScrollView(.horizontal) {
-            // The dots change with time alone, too.
-            TimelineView(.periodic(from:.now,by:15)) { time in
-                HStack(spacing:21) {
-                    tab(nil,time.date)
-                    ForEach(apps) { tab($0,time.date) }
-                }.padding(.horizontal)
-            }
+            HStack(spacing:21) {
+                tab(nil)
+                ForEach(apps) { tab($0) }
+            }.padding(.horizontal)
         }.scrollIndicators(.hidden).frame(maxWidth:.infinity,alignment:.leading).background(.bar)
             .coveredSheet(item:$about) { LinkSheet(app:$0) }
     }
-    private func tab(_ app: LinkedApp?, _ now: Date) -> some View {
+    private func tab(_ app: LinkedApp?) -> some View {
         let active = appID == app?.id
         let unread = app.map { $0.unread + core.ownUnread($0.id) } ?? 0
-        let link = app.flatMap { core.link($0.id,now:now) }
+        let link = app.flatMap { core.link($0.id) }
         let state = link.map { ", " + $0.title.lowercased() } ?? ""
         return Button {
             withAnimation(reduced ? nil : .snappy(duration:0.22)) { appID = app?.id }

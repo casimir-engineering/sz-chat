@@ -17,6 +17,8 @@ struct PersonProfile: View {
     var ownChat = false
     @EnvironmentObject private var core: Friends
     @State private var facts: JSON = [:]
+    @State private var starting = false
+    @State private var problem: String?
 
     /// A friend's picture is known from the list of chats.
     private var avatar: JSON {
@@ -40,10 +42,20 @@ struct PersonProfile: View {
                     }
                     if !chat.isEmpty && other {
                         Button { message(chat) } label: { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(.borderless)
+                    } else if starting || facts.flag("starting") {
+                        Words("Opening the chat…").foregroundStyle(.secondary)
+                    } else if facts.flag("can_start") && other {
+                        Button(action:start) { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(.borderless).disabled(!core.ready)
+                    }
+                    if let problem = problem ?? facts.text("error").nonempty {
+                        Text(verbatim:problem).foregroundStyle(.red).multilineTextAlignment(.center)
                     }
                 }.frame(maxWidth:.infinity).padding(.vertical,8)
             }
-            if person.member.isEmpty { TranslateChat(id:person.conversation) }
+            if person.member.isEmpty {
+                SharedMediaRow(chat:person.conversation,title:name)
+                TranslateChat(id:person.conversation)
+            }
             let username = facts.text("username"), phone = facts.text("phone")
             let more = facts.rows("details").filter { !$0.text("label").isEmpty && !$0.text("value").isEmpty }.prefix(12)
             if !(username + phone + friendsID).isEmpty || !more.isEmpty {
@@ -54,7 +66,7 @@ struct PersonProfile: View {
                     if !friendsID.isEmpty { CopyRow(title:"Friends ID",value:"@" + friendsID) }
                 }
             }
-            if chat.isEmpty && other && (facts.flag("requested") || !friendsID.isEmpty) {
+            if chat.isEmpty && other && !facts.flag("can_start") && !facts.flag("starting") && (facts.flag("requested") || !friendsID.isEmpty) {
                 if facts.flag("requested") { Section { Words("You’ve asked to be friends.").foregroundStyle(.secondary) } }
                 else {
                     Section {
@@ -63,6 +75,9 @@ struct PersonProfile: View {
                 }
             }
         }
+        // Asked for here: it opens as soon as it is there.
+        .onChange(of:chat) { _,chat in if starting && !chat.isEmpty { starting = false; message(chat) } }
+        .onChange(of:facts.text("error")) { _,error in if !error.isEmpty { starting = false } }
         .screen("Profile of a person",title:ownChat ? "Contact info" : "").navigationBarTitleDisplayMode(.inline)
         // A sharper picture can arrive while the page is open.
         .task(id:core.ready ? core.list["plugins_revision"] as? Int ?? 0 : -1) {
@@ -71,6 +86,17 @@ struct PersonProfile: View {
             var fields: JSON = ["conversation_id":person.conversation]
             if !person.member.isEmpty { fields["member_id"] = person.member }
             core.call("person",fields,showResultMessage:false,failure:{ _ in }) { facts = $0 }
+        }
+    }
+
+    private func start() {
+        starting = true
+        problem = nil
+        core.call("start_chat",["conversation_id":person.conversation,"member_id":person.member],showResultMessage:false,failure:{ _ in
+            starting = false
+            problem = "Couldn’t open the chat. Try again."
+        }) { reply in
+            if let there = reply.text("conversation_id").nonempty { starting = false; message(there) }
         }
     }
 }

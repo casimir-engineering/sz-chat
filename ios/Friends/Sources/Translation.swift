@@ -181,12 +181,13 @@ final class Translation: ObservableObject {
         let ready = item.object("translation")
         guard ready.text("state") == "ready" else { return nil }
         let text = ready.text("text")
-        guard !Draft.parse(item.text("text")).quote.isEmpty else { return ("",text) }
+        let own = item.text("kind") == "transfer" ? Draft.caption(item.text("caption")) : Draft.parse(item.text("text"))
+        guard !own.quote.isEmpty else { return ("",text) }
         // Whoever translates may lose the space after the sign, and the quote can get longer.
         let lines = text.components(separatedBy:"\n")
         let quoted = lines.prefix { $0.hasPrefix(">") || $0.hasPrefix("＞") }
         let words = lines.dropFirst(quoted.count).joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !quoted.isEmpty, !words.isEmpty else { return ("",text) }
+        guard !quoted.isEmpty, !words.isEmpty || own.body.isEmpty else { return ("",text) }
         return (quoted.map { $0.dropFirst().trimmingCharacters(in:.whitespaces) }.joined(separator:"\n"),words)
     }
 
@@ -206,7 +207,7 @@ final class Translation: ObservableObject {
         let words: String
         switch item.text("kind") {
         case "message": words = item.object("card").isEmpty && item.object("sticker").isEmpty ? item.text("text") : ""
-        case "transfer": words = item.text("caption").nonempty ?? VoiceText.words(item) ?? ""
+        case "transfer": words = Draft.caption(item.text("caption")).body.nonempty ?? VoiceText.words(item) ?? ""
         default: words = ""
         }
         return words.unicodeScalars.count <= 8000 && words.contains(where:\.isLetter)
@@ -626,7 +627,7 @@ struct RouterKey: View {
                 Text(Translation.closed)
                 Button(words:"Try again") { own.readKey() }
             } else if own.key.isEmpty {
-                SecureField(ScreenCover.own("OpenRouter key"),text:$typed).textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField(ScreenCover.own("OpenRouter key"),text:$typed).textContentType(.oneTimeCode).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .submitLabel(.done).onSubmit(save)
                     .onDisappear { if Translation.valid(typed.trimmingCharacters(in:.whitespacesAndNewlines)) { save() } }
                 if !typed.isEmpty { Button(words:"Save key",action:save) }

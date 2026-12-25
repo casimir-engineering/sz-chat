@@ -58,6 +58,11 @@ struct InfoPage: View {
         return id != "you" && !id.hasPrefix("request:") && row.text("request_direction") != "incoming"
     }
 
+    /// A request is no chat yet. It is answered or withdrawn instead.
+    static func deletes(_ row: JSON) -> Bool {
+        !row.text("conversation_id").hasPrefix("request:") && row.text("request_direction").isEmpty && row.object("waiting").text("kind") != "request"
+    }
+
     private var row: JSON {
         (core.groupRows + core.list.rows("rows")).first { $0.text("conversation_id") == place.conversation } ?? [:]
     }
@@ -73,7 +78,9 @@ struct InfoPage: View {
             if let folder = place.folder { FolderSettings(id:folder,done:removed) }
             else if ChannelChat.isRef(id) { ChannelInfo(id:id,row:row,message:message,done:removed) }
             else if GroupChat.rawID(id) != nil { GroupInfo(id:id,row:row,message:write) }
-            else if LinkedChat.isRef(id) {
+            else if !place.member.isEmpty {
+                PersonProfile(person:PersonRef(conversation:id,member:place.member,name:place.name),message:write)
+            } else if LinkedChat.isRef(id) {
                 if row.flag("group") || core.visibleChat(id).flag("group") { ChatMembersPage(id:id,row:row,members:members,message:write) }
                 else {
                     PersonProfile(person:PersonRef(conversation:id,name:core.visibleChat(id).object("header").text("title").nonempty ?? row.text("title"),
@@ -81,7 +88,7 @@ struct InfoPage: View {
                 }
             } else { ConversationDetails(id:id,message:message,onRemoved:removed) }
         }
-        .onAppear { if !over && !id.isEmpty { core.open(id,by:open.screen,since:open.path,reading:false) } }
+        .onAppear { if !over && !id.isEmpty && place.member.isEmpty { core.open(id,by:open.screen,since:open.path,reading:false) } }
         .onChange(of:core.folderAccount) { _,_ in dismiss() }
     }
 }

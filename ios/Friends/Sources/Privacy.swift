@@ -9,6 +9,7 @@ final class PrivacyDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        AppLock.shared.install()
         AppPlace.watch()
         PrivateNotifications.shared.install()
         PushWake.shared.launch()

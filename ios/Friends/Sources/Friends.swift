@@ -48,6 +48,8 @@ final class Friends: ObservableObject {
     var connectionsRefresh: DispatchWorkItem?
     @Published var scanning = false
     @Published var supportsFeedback = false
+    /// What the library offers.
+    @Published private(set) var offered = Set<String>()
     private var foldersRevision: Int?
     /// A szchat:// link from another app. It is asked about like a scanned code.
     @Published var openedLink: OpenedLink?
@@ -143,6 +145,8 @@ final class Friends: ObservableObject {
     @Published var notice: String?
     @Published private(set) var local = ChatState()
     let alertDestination = PassthroughSubject<String, Never>()
+    /// One message of a chat, from a page about that chat.
+    let showInChat = PassthroughSubject<ChatDestination, Never>()
     private(set) var vault: LocalVault?
     private var device = ""
     private var openingVault: String?
@@ -173,6 +177,63 @@ final class Friends: ObservableObject {
         watchChannels()
         reconcileRelay()
         publishFocus()
+    }
+
+    /// Under the app lock no conversation is held open, as holding one marks it read.
+    func lockChanged() {
+        guard let selected else { return }
+        if AppLock.shared.locked {
+            let there = Self.written(chat)
+            regain = there.first.map { Regain(chat:selected,oldest:$0.text("item_id"),count:there.count) }
+            if ready, let conversation { forget(conversation) }
+            selection = UUID()
+            conversation = nil
+        } else {
+            let was = regain
+            open(selected,at:chat.flag("has_later") ? chat.text("highlight_item_id").nonempty : nil,reading:reading,open:onlyOpen)
+            // Nobody jumped now.
+            JumpMark.seen = selection
+            if let was, was.chat == selected, !chat.flag("has_later") {
+                regain = was
+                DispatchQueue.main.asyncAfter(deadline:.now() + 2) { [weak self] in self?.settle(was.id) }
+            }
+        }
+    }
+
+    /// How far back the open chat was loaded before the lock.
+    private struct Regain {
+        let id = UUID()
+        let chat: String, oldest: String, count: Int
+        /// From where more was asked for since.
+        var asked = ""
+        /// What came last, and isn’t shown yet.
+        var latest: JSON?
+    }
+    private var regain: Regain?
+
+    /// The library puts a line with the date above every page. It says nothing about how far back that goes.
+    private static func written(_ chat: JSON) -> [JSON] { chat.rows("items").filter { $0.text("kind") != "day" } }
+
+    /// After unlocking, the chat stays as it was on screen until what was there is loaded again, or two seconds are
+    /// over. Otherwise somebody who had scrolled up would lose the place.
+    private func show(_ data: JSON) {
+        let rows = Self.written(data)
+        guard let was = regain, was.chat == data.text("conversation_id"), data.flag("has_earlier"), let first = rows.first?.text("item_id"),
+              rows.count < was.count, !rows.contains(where:{ $0.text("item_id") == was.oldest }) else {
+            regain = nil
+            chat = data
+            return
+        }
+        regain?.latest = data
+        guard was.asked != first else { return }
+        regain?.asked = first
+        earlier { [weak self] in self?.settle(was.id) }
+    }
+
+    private func settle(_ id: UUID) {
+        guard let was = regain, was.id == id else { return }
+        regain = nil
+        if let latest = was.latest, selected == was.chat { chat = latest }
     }
 
     @Published private(set) var savingRelay = false
@@ -242,7 +303,8 @@ final class Friends: ObservableObject {
     /// Counts up whenever what is known of the chats before they are open changes.
     private(set) var previewTurn = 0
     private var warm: [String: String] = [:]
-    private var selection = UUID()
+    /// New with every opening of a chat and every jump in it.
+    private(set) var selection = UUID()
     private var failures: [String: (JSON) -> Void] = [:]
     /// Views that were looked at once, for the Assistant. They never reach the screen.
     /// Their snapshots come before the reply that says whose they are, so they wait here, by chat.
@@ -392,6 +454,7 @@ final class Friends: ObservableObject {
                    "open_formats": PrivateMedia.formats, "locale": "en"])
         case "welcome":
             frameLimit = frame.object("limits")["max_frame_bytes"] as? Int ?? 8 * 1024 * 1024
+            offered = Set(frame["capabilities"] as? [String] ?? [])
             supportsPlugins = (frame["capabilities"] as? [String] ?? []).contains("chat.plugins")
             supportsLinkedChats = supportsPlugins && (frame["capabilities"] as? [String] ?? []).contains("chat.plugins2")
             supportsFolders = (frame["capabilities"] as? [String] ?? []).contains("chat.folders")
@@ -452,6 +515,7 @@ final class Friends: ObservableObject {
             supportsPushWake = false
             supportsPushMutes = false
             conversation = nil
+            regain = nil
             previews.removeAll()
             warm.removeAll()
             canPreview = false
@@ -519,7 +583,7 @@ final class Friends: ObservableObject {
             case "group_conversation" where supportsGroups:
                 guard let data = GroupChat.snapshot(data), selected == data.text("conversation_id") else { return }
                 conversation = frame.text("subscription")
-                chat = data.withRows("items")
+                show(data.withRows("items"))
             case "conversation_preview":
                 let id = data.text("conversation_id")
                 if warm[id] != nil { previews[id] = data }
@@ -533,9 +597,9 @@ final class Friends: ObservableObject {
                 PushWake.shared.sync()
             case "nearby" where nearbySession != nil: nearby = data
             case "conversation" where data.text("conversation_id") == selected:
-                conversation = frame.text("subscription")
-                chat = data.withRows("items")
                 CallHistory.shared.learn(data)
+                conversation = frame.text("subscription")
+                show(data.withRows("items"))
             default: break
             }
         case "call_changed": DirectCalls.shared.changed()
@@ -627,7 +691,9 @@ final class Friends: ObservableObject {
             waiting = (screen, { [weak self] in self?.open(id, at: message, by: screen, since: path, reading: reading, open: onlyOpen) })
             return
         }
-        if reading { PrivateNotifications.shared.clear(id); unmark(id) }
+        let held = AppLock.shared.locked
+        regain = nil
+        if reading && !held { PrivateNotifications.shared.clear(id); unmark(id) }
         if selected == id {
             // Keep the previous page on screen while the helper locates a hit.
             if ready, let conversation { forget(conversation) }
@@ -649,7 +715,7 @@ final class Friends: ObservableObject {
         if !reading && chat.isEmpty, let preview = previews[id] { chat = preview }
         publishFocus()
         let request = selection
-        if ready {
+        if ready && !held {
             var fields: JSON = ["conversation_id": id]
             if let message { fields["message_id"] = message }
             if onlyOpen { fields["open"] = true }

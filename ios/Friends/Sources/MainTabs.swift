@@ -129,30 +129,37 @@ struct OwnProfile: View {
     @State private var name = ""
     @State private var saving = false
     @State private var account = ""
+    @State private var picturing = false
+    @State private var code = false
 
     var body: some View {
         let id = core.profile.object("id").text("friends_id")
         let displayName = core.profile.object("name").text("value")
         Form {
             Section {
-                ProfilePhotoPicker(avatar:core.profile.object("picture").object("avatar"),account:id).frame(maxWidth:.infinity)
+                VStack(spacing:14) {
+                    ProfilePhotoPicker(avatar:core.profile.object("picture").object("avatar"),account:id,ask:$picturing)
+                    if !displayName.isEmpty { Text(name:displayName).font(.title2.bold()).multilineTextAlignment(.center) }
+                    ProfileRow(named:!displayName.isEmpty,
+                               picture:!core.ready || id.isEmpty ? nil : { picturing = true },
+                               code:{ code = true },
+                               name:saving || id.isEmpty ? nil : {
+                                   account = id
+                                   name = displayName
+                                   editing = true
+                               })
+                }
+                .frame(maxWidth:.infinity)
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             }
             Section {
-                Button {
-                    account = id
-                    name = displayName
-                    editing = true
-                } label: {
-                    LabeledContent("Display name",value:displayName.isEmpty ? "Set name" : displayName)
-                }.foregroundStyle(.primary).disabled(saving || id.isEmpty)
-                if !core.ownID.isEmpty {
-                    LabeledContent("Friends ID",value:core.ownID)
-                    NavigationLink { MyFriendsQR() } label: { Label("My QR code",systemImage:"qrcode").shown() }
-                }
+                if !core.ownID.isEmpty { LabeledContent("Friends ID",value:core.ownID) }
             } footer: { FriendsIDNote() }
+            InviteLink()
         }
         .screen("Profile")
         .scanButton()
+        .navigationDestination(isPresented:$code) { MyFriendsQR() }
         .alert("Display name",isPresented:$editing) {
             TextField("Display name",text:$name).textInputAutocapitalization(.words)
             Button("Save") {

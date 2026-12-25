@@ -109,6 +109,8 @@ struct ToolSpec {
     let name: String
     let kind: Kind
     let about: String
+    /// Listed only once the model asks for this group. Empty: always.
+    let group: String
     /// What "Always allow this" stands for, after "lets me". Empty where it isn’t offered.
     let always: String
     let fields: [ToolField]
@@ -117,6 +119,7 @@ struct ToolSpec {
         name = row.text("name")
         kind = Kind(rawValue:row.text("kind")) ?? .ask
         about = row.text("about")
+        group = row.text("group")
         always = row.text("always")
         fields = row.object("takes").map { ToolField($0.key,$0.value as? String ?? "line") }
             .sorted { $0.optional == $1.optional ? $0.name < $1.name : !$0.optional }
@@ -158,7 +161,7 @@ struct SettingSpec {
         label = row.text("label")
         field = ToolField("value",row.text("value"))
     }
-    var values: String { field.type == "on" ? "on or off" : field.choices.joined(separator:", ") }
+    var values: String { field.type == "on" ? "on or off" : field.range.map { "\($0.lowerBound) to \($0.upperBound)" } ?? field.about.nonempty ?? field.choices.joined(separator:", ") }
 }
 
 /// The table of all tools. Its form is the same on every platform.
@@ -166,6 +169,8 @@ struct ToolBox {
     let instructions: String
     let tools: [ToolSpec]
     let settings: [SettingSpec]
+    /// What the groups of further tools are for.
+    let groups: [String: String]
 
     static let shared: ToolBox? = Bundle.main.url(forResource:"assistant-tools",withExtension:"json")
         .flatMap { try? Data(contentsOf:$0) }.flatMap { try? JSONSerialization.jsonObject(with:$0) as? JSON }.map(ToolBox.init)
@@ -173,7 +178,19 @@ struct ToolBox {
     private init(_ source: JSON) {
         instructions = source.text("instructions")
         tools = source.rows("tools").map(ToolSpec.init)
+        groups = source.object("groups").compactMapValues { $0 as? String }
         settings = source.rows("settings").map(SettingSpec.init)
+    }
+
+    /// What the model is told about now: the basic ones and those of the groups it opened.
+    func offered(_ open: Set<String>) -> [JSON] {
+        tools.filter { $0.group.isEmpty || open.contains($0.group) }.map { tool in
+            guard tool.name == "more_tools" else { return tool.schema }
+            var row = tool.schema, call = row.object("function")
+            call["description"] = tool.about + " " + groups.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator:"; ") + "."
+            row["function"] = call
+            return row
+        }
     }
 
     func named(_ name: String) -> ToolSpec? { tools.first { $0.name == name } }

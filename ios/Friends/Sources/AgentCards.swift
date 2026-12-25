@@ -68,15 +68,15 @@ struct PauseCard: View {
                     Button(words:"Don’t") { pause.answer(.no) }.buttonStyle(.bordered)
                     Button(action) { pause.answer(.yes) }.buttonStyle(.borderedProminent)
                 }
-            case .reading(let chat,let title,let linked):
+            case .reading(let chat,let title,let linked,let blocked):
                 Text(verbatim:chat == nil ? "May I read your chats?" : "May I read the chat “\(title)”?").font(.headline).fixedSize(horizontal:false,vertical:true)
-                note((linked ? "“All chats” includes your linked apps. " : "") + "Names and messages I read go to OpenRouter and the company that runs the model.")
-                HowLong(short:"Only this time",lasting:$lasting)
+                note((linked && !blocked ? "“All chats” includes your linked apps. " : "") + "Names and messages I read go to OpenRouter and the company that runs the model.")
+                if !blocked { HowLong(short:"Only this time",lasting:$lasting) }
                 answers {
                     Button(words:"No") { pause.answer(.no) }.buttonStyle(.bordered)
                     if chat == nil { Button(words:"All chats") { pause.answer(.all(lasting:lasting)) }.buttonStyle(.borderedProminent) }
                     else {
-                        Button(words:"All chats") { pause.answer(.all(lasting:lasting)) }.buttonStyle(.bordered)
+                        if !blocked { Button(words:"All chats") { pause.answer(.all(lasting:lasting)) }.buttonStyle(.bordered) }
                         Button(words:"This chat") { pause.answer(.chat(lasting:lasting)) }.buttonStyle(.borderedProminent)
                     }
                 }

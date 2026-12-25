@@ -213,35 +213,62 @@ struct FriendsIDNote: View {
 
 struct MyFriendsQR: View {
     @EnvironmentObject var core: Friends
+    @State private var copied = false
     private var id: String { core.ownID }
 
     var body: some View {
+        let name = core.profile.object("name").text("value"), state = core.profile.object("id").text("state")
         ScrollView {
             VStack(spacing: 20) {
                 if !id.isEmpty, let code = qrImage(id) {
                     VStack(spacing: 12) {
                         Image(uiImage: code).interpolation(.none).resizable().scaledToFit()
                             .frame(maxWidth: 220).accessibilityHidden(true)
-                        Text(verbatim: id).font(.headline.monospaced()).foregroundStyle(.black)
+                        Text(verbatim: "@" + id).font(.headline.monospaced()).foregroundStyle(.black)
                             .multilineTextAlignment(.center)
                     }
                     .padding(28)
                     .background(.white, in: RoundedRectangle(cornerRadius: 22))
-                    if core.profile.object("id").text("state") == "waiting" {
+                    if state == "waiting" {
                         FriendsIDNote().font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     } else {
-                        Words("Ask your friend to scan this code in SZ Chat.").font(.footnote).foregroundStyle(.secondary)
+                        Words("Your friend scans this in SZ Chat to send you a friend request.").font(.footnote).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        HStack(spacing:12) {
+                            Button {
+                                MessageClipboard.copy(id)
+                                copied = true
+                            } label: { Label(copied ? "Copied" : "Copy Friends ID",systemImage:copied ? "checkmark" : "doc.on.doc").shown() }
+                            if let picture = qrPicture(code) {
+                                ShareLink(item:picture,message:Text(verbatim:"To add me in SZ Chat, scan this code or enter @\(id)."),
+                                          preview:SharePreview("My QR code in SZ Chat",image:picture)) { Label("Share",systemImage:"square.and.arrow.up").shown() }
+                            }
+                        }.buttonStyle(.bordered).buttonBorderShape(.capsule)
                     }
-                } else if core.profile.object("id").text("state") == "setting_up" {
+                } else if state == "setting_up" {
                     FriendsIDNote().foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.top,40)
                 } else {
-                    ContentUnavailableView("Friends ID unavailable", systemImage: "qrcode").shown()
+                    Words("Your QR code isn’t ready yet. Connect to the internet and it appears here.").foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center).padding(.top,40)
                 }
             }.padding(24).frame(maxWidth: .infinity)
         }
-        .screen("My QR code")
+        .screen("My QR code",title:name)
         .navigationBarTitleDisplayMode(.inline)
         .scanButton()
+    }
+
+    /// With white around it: other apps can show it on black.
+    private func qrPicture(_ code: UIImage) -> Image? {
+        let edge = code.size.width / 8, side = code.size.width + 2 * edge
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        return Image(uiImage:UIGraphicsImageRenderer(size:CGSize(width:side,height:side),format:format).image { page in
+            UIColor.white.setFill()
+            page.fill(CGRect(x:0,y:0,width:side,height:side))
+            page.cgContext.interpolationQuality = .none
+            code.draw(in:CGRect(x:edge,y:edge,width:code.size.width,height:code.size.width))
+        })
     }
 }
 

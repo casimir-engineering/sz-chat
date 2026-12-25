@@ -322,7 +322,7 @@ private struct GeneratePicture: View {
             await list.load()
         }
         .alert("OpenRouter key",isPresented:$asking) {
-            SecureField("OpenRouter key",text:$typed)
+            SecureField("OpenRouter key",text:$typed).textContentType(.oneTimeCode)
             Button("Cancel",role:.cancel) { typed = "" }
             Button("Save",action:keep).disabled(!Translation.valid(typed.trimmingCharacters(in:.whitespacesAndNewlines)))
         } message: { Text("Create a key at openrouter.ai/keys. It’s saved only on this device. The assistant, translations and pictures you generate use its credit.") }

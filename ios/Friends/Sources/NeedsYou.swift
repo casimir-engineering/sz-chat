@@ -171,8 +171,10 @@ extension PrivateNotifications {
     /// `row` is the request as the list of chats has it.
     static func content(title: String, text: String, row: Need) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = text
+        // The app writes these words itself. Under the app lock none of them stand outside.
+        let hidden = AppLock.shared.on
+        content.title = hidden ? "SZ Chat" : title
+        content.body = hidden ? "A linked app needs something from you" : text
         content.userInfo = ["need":["app_id":row.app,"app_name":row.name,"id":row.id,"title":title,
                                     "open":row.door?.absoluteString ?? "","chat":row.chat,"can_tap":row.does]]
         if sounds { content.sound = .default }

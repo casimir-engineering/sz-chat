@@ -227,6 +227,7 @@ struct ChatMembersPage: View {
                     Button { message(id) } label: { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(.borderless)
                 }.frame(maxWidth:.infinity).padding(.vertical,8)
             }
+            SharedMediaRow(chat:id,title:header.text("title").nonempty ?? row.text("title"))
             TranslateChat(id:id)
             if !chat.isEmpty && !listed { MuteChat(id:id) }
             if listed { Section("Members") {

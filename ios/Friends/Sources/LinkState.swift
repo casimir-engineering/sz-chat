@@ -10,12 +10,10 @@ struct LinkState: Equatable {
     /// Why, where the library knows.
     private let cause: String
 
-    init?(_ row: JSON, now: Date) {
+    init?(_ row: JSON) {
         guard let kind = Kind(rawValue:row.text("state")), !row.text("app_id").isEmpty else { return nil }
         app = row.text("app_id")
-        // An iPhone that slept still has the last state in memory. An old “connected” is not one.
-        let heard = (row["heard_ms"] as? NSNumber)?.doubleValue ?? 0
-        self.kind = kind == .ok && heard > 0 && now.timeIntervalSince1970*1000 - heard > 120_000 ? .starting : kind
+        self.kind = kind
         since = (row["since_ms"] as? NSNumber)?.intValue ?? 0
         checked = (row["checked_ms"] as? NSNumber)?.intValue ?? 0
         cause = row.text("cause")
@@ -26,7 +24,7 @@ struct LinkState: Equatable {
 
     var line: String {
         switch kind {
-        case .ok: return checked > 0 ? "Connected · checked \(ChatTime.moment(checked))" : "Connected"
+        case .ok: return ""
         case .starting: return "Checking the connection. Messages can come a little late."
         case .down: return sentence
         case .needsYou: return ""
@@ -70,9 +68,9 @@ struct LinkState: Equatable {
 }
 
 extension Friends {
-    func link(_ app: String, now: Date = Date()) -> LinkState? {
+    func link(_ app: String) -> LinkState? {
         guard ready else { return nil }
-        return list.rows("link_state").first { $0.text("app_id") == app }.flatMap { LinkState($0,now:now) }
+        return list.rows("link_state").first { $0.text("app_id") == app }.flatMap(LinkState.init)
     }
 }
 
@@ -99,7 +97,7 @@ struct LinkSheet: View {
         TimelineView(.periodic(from:.now,by:15)) { time in
             ScrollView {
                 VStack(alignment:.leading,spacing:10) {
-                    let state = core.link(app.id,now:time.date)
+                    let state = core.link(app.id)
                     HStack(spacing:14) {
                         AppIcon(name:app.name,size:44,icon:app.icon)
                         VStack(alignment:.leading,spacing:2) {
@@ -130,15 +128,13 @@ struct LinkSheet: View {
     }
 }
 
-/// On top of the app’s own chats.
+/// On top of the app’s own chats, unless all is well.
 struct LinkLine: View {
     let app: String
     let open: () -> Void
     @EnvironmentObject private var core: Friends
     var body: some View {
-        TimelineView(.periodic(from:.now,by:15)) { time in
-            if let state = core.link(app,now:time.date) { line(state) }
-        }
+        Group { if let state = core.link(app) { line(state) } }
         .listRowInsets(EdgeInsets(top:8,leading:16,bottom:8,trailing:16)).listRowSeparator(.hidden).listRowBackground(Color.clear)
     }
 

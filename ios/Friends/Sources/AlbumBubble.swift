@@ -124,7 +124,8 @@ struct AlbumPhoto: View {
                 .overlay { sign(state) }
                 .overlay { if MessageEnd.failed(item) { FailedSign() } }
                 .overlay(alignment:.bottomLeading) { reactions }
-                .overlay { if picked == true || item.flag("highlighted") { Color.accentColor.opacity(0.3) } }
+                .overlay { if picked == true { Color.accentColor.opacity(0.3) } }
+                .modifier(JumpMark(on:item.flag("highlighted"),strength:0.3,corner:0))
                 .overlay(alignment:.topTrailing) {
                     if let picked {
                         Image(systemName:picked ? "checkmark.circle.fill" : "circle").shown().font(.title3)

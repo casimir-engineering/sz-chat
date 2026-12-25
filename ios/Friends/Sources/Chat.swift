@@ -199,6 +199,9 @@ struct Chat: View {
             InfoPage(place,over:true,members:roster,removed:{ removedContact = true }) { about = nil }
         }
         .navigationDestination(item:$adding) { AddFriend(id:$0) }
+        .onReceive(core.showInChat) { place in
+            if place.conversation == id, let message = place.message { about = nil; person = nil; show(message:message) }
+        }
         .modifier(MarkDialogs(chat:id,marking:$marking,asked:$asked))
         .coveredSheet(isPresented:$translationSettings) {
             NavigationStack { TranslationSettings().toolbar { Button(words:"Done") { translationSettings = false } } }
@@ -450,7 +453,7 @@ struct Chat: View {
             } else if HistoryLine.shows(row.item) { HistoryLine(item:row.item,chat:id) }
             else {
                 message(row.item,look,row.place)
-                    .background(row.item.flag("highlighted") ? Color.accentColor.opacity(0.18) : Color.clear,in:RoundedRectangle(cornerRadius:14))
+                    .modifier(JumpMark(on:row.item.flag("highlighted")))
                     .modifier(touches(row.item,look))
             }
         }.padding(.top,row.place.isFirst ? 7 : 2)

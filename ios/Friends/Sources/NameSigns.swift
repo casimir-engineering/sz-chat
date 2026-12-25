@@ -19,6 +19,14 @@ enum NameSigns {
         return kept
     }
 
+    /// The letters in a round picture. A sign this phone can't show gives way to the first one of the name it can.
+    static func letters(_ given: String, of name: String) -> String {
+        guard given.unicodeScalars.contains(where:{ doubtful($0) && missing($0) }) else { return given }
+        let kept = without(given)
+        if kept != given { return kept }
+        return name.first { !$0.isWhitespace && !$0.unicodeScalars.contains(where:missing) }.map { String($0).uppercased() } ?? ""
+    }
+
     /// Symbols, emoji and what only some makers' own fonts have.
     private static func doubtful(_ sign: Unicode.Scalar) -> Bool { (0x2190...0x2BFF).contains(sign.value) || (0xE000...0xF8FF).contains(sign.value) || sign.value > 0xFFFF }
 
@@ -39,6 +47,8 @@ enum NameSigns {
 
     private static func missing(_ sign: Unicode.Scalar) -> Bool {
         guard !joins(sign), doubtful(sign), [.privateUse,.unassigned,.otherSymbol,.modifierSymbol].contains(sign.properties.generalCategory) else { return false }
+        // Some font of the iPhone may draw these, but never what was meant. The last one is Apple's own.
+        if (0xE000...0xF8FE).contains(sign.value) { return true }
         let text = String(sign) as NSString
         let font = CTFontCreateForString(pen,text,CFRange(location:0,length:text.length))
         return (CTFontCopyPostScriptName(font) as String).contains("LastResort")

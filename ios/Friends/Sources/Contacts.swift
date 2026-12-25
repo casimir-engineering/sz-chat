@@ -2,8 +2,9 @@ import SwiftUI
 
 /// Somebody to write to.
 struct ContactPerson: Identifiable, Equatable {
-    /// The conversation with them.
     let id: String
+    /// The conversation with them. Empty when there is none yet.
+    let chat: String
     let name: String
     /// The linked app they are in; empty for SZ Chat’s own.
     let app: String
@@ -11,8 +12,13 @@ struct ContactPerson: Identifiable, Equatable {
     let sound: String
     let letter: String
 
-    init(id: String, name: String, app: String = "") {
+    /// Who they are in the contact list of their app.
+    let member: String
+
+    init(id: String, name: String, app: String = "", chat: String? = nil, member: String = "") {
         self.id = id
+        self.chat = chat ?? id
+        self.member = member
         self.name = name
         self.app = app
         // Chinese names go by how they are spoken.
@@ -61,6 +67,9 @@ struct ContactLetter: Identifiable, Equatable {
     @Published private(set) var people = [String:[ContactPerson]]()
     @Published private(set) var failed = Set<String>()
     @Published private(set) var pictures = [String:JSON]()
+    /// The apps that gave their whole contact list. The others show whom one has a chat with.
+    @Published private(set) var whole = Set<String>()
+    private var wanted = [String:Set<String>]()
     private var asked = Set<String>()
 
     private func call(_ name: String, _ fields: JSON) async -> JSON? {
@@ -71,7 +80,9 @@ struct ContactLetter: Identifiable, Equatable {
 
     func load(_ apps: [String]) async {
         people = people.filter { apps.contains($0.key) }
+        let listed = Friends.shared.offered.contains("contacts.linked")
         for app in apps {
+            if listed { await list(app); if Task.isCancelled { return }; continue }
             var found = [String:ContactPerson](), read = 0
             while true {
                 let answer = await call("plugin_threads",["app_id":app,"offset":read])
@@ -99,10 +110,51 @@ struct ContactLetter: Identifiable, Equatable {
         failed = []
         pictures = [:]
         asked = []
+        whole = []
+        wanted = [:]
+    }
+
+    private func list(_ app: String) async {
+        var found = [String:ContactPerson](), read = 0, all = false
+        while true {
+            guard let page = await call("plugin_contacts",["app_id":app,"offset":read]) else { failed.insert(app); return }
+            guard !Task.isCancelled else { return }
+            let rows = page.rows("contacts")
+            read += rows.count
+            for row in rows where !row.text("id").isEmpty {
+                let member = row.text("id"), id = app + ":" + member
+                if !member.hasPrefix("chat:") { all = true }
+                found[id] = ContactPerson(id:id,name:row.text("name"),app:app,chat:row.text("conversation_id"),member:member)
+                if row.object("avatar").text("kind") == "image" { pictures[id] = row.object("avatar") }
+            }
+            if !page.flag("more") || rows.isEmpty { break }
+        }
+        let next = ContactPerson.sorted(Array(found.values))
+        if people[app] != next { people[app] = next }
+        if all { whole.insert(app) } else { whole.remove(app) }
+        failed.remove(app)
+        // One that was still on its way may be here now.
+        asked = asked.filter { !$0.hasPrefix(app + ":") || pictures[$0]?.text("kind") == "image" }
     }
 
     /// Only for somebody on screen whose chat isn’t in the list.
-    func picture(_ id: String) async {
+    func picture(_ one: ContactPerson) async {
+        if !one.member.isEmpty {
+            guard asked.insert(one.id).inserted else { return }
+            // Those that come on screen together are asked for together.
+            wanted[one.app,default:[]].insert(one.member)
+            try? await Task.sleep(for:.milliseconds(120))
+            guard let ids = wanted.removeValue(forKey:one.app) else { return }
+            for part in stride(from:0,to:ids.count,by:100).map({ Array(ids.sorted().dropFirst($0).prefix(100)) }) {
+                guard let page = await call("plugin_contacts",["app_id":one.app,"ids":part]) else {
+                    asked.subtract(part.map { one.app + ":" + $0 })
+                    continue
+                }
+                for row in page.rows("contacts") where !row.object("avatar").isEmpty { pictures[one.app + ":" + row.text("id")] = row.object("avatar") }
+            }
+            return
+        }
+        let id = one.id
         guard asked.insert(id).inserted else { return }
         let account = Friends.shared.folderAccount
         let answer = await call("person",["conversation_id":id])
@@ -221,7 +273,7 @@ struct Contacts: View {
                             Words("Friend requests").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).listRowSeparator(.hidden)
                             ForEach(requests.indices,id:\.self) { request(requests[$0]) }
                         }
-                    } else if !all.isEmpty {
+                    } else if let chosen, !all.isEmpty, !book.whole.contains(chosen.id) {
                         Words("People you have a chat with").font(.footnote).foregroundStyle(.secondary).listRowSeparator(.hidden)
                     }
                     if all.isEmpty { Words("No contacts yet").foregroundStyle(.secondary).frame(maxWidth:.infinity).padding(.vertical,24).listRowSeparator(.hidden) }
@@ -272,13 +324,16 @@ struct Contacts: View {
     }
 
     private func row(_ one: ContactPerson, _ known: [String:JSON], marked: Bool) -> some View {
-        let listed = known[one.id]?.object("avatar") ?? [:]
+        let listed = known[one.chat]?.object("avatar") ?? [:]
         let app = core.linkedApps.first { $0.id == one.app }
         // In a linked app the list knows a picture only once it was fetched.
         let asks = listed.isEmpty || !one.app.isEmpty && listed.text("kind") != "image"
         let own = asks ? book.pictures[one.id] : nil
         let avatar = own ?? (listed.isEmpty ? ["initials":String(one.name.prefix(1)).uppercased()] : listed)
-        return Button { go(ChatDestination(conversation:one.id,info:true)) } label: {
+        // Somebody without a chat has a page all the same, and it offers to begin one.
+        let place = one.chat.isEmpty ? ChatDestination(conversation:"app:\(one.app):contacts",info:true,member:one.member,name:one.name)
+            : ChatDestination(conversation:one.chat,info:true)
+        return Button { go(place) } label: {
             HStack(spacing:11) {
                 Avatar(row:["avatar":avatar,"app":app.map { ["name":$0.name,"icon":$0.icon] } ?? [:]],marked:marked,size:46)
                 Text(name:one.name).fontWeight(.medium).lineLimit(1)
@@ -286,7 +341,7 @@ struct Contacts: View {
             }.contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .task(id:asks) { if asks { await book.picture(one.id) } }
+        .task(id:asks) { if asks { await book.picture(one) } }
     }
 }
 

@@ -11,8 +11,6 @@ struct Solar: Equatable {
     let horizon: UInt32
     let accent: UInt32
 
-    static let currentCity = City.resolve(.autoupdatingCurrent)
-
     static func at(_ date: Date, city: City) -> Solar {
         let altitude = height(date, city)
         let evening = height(date.addingTimeInterval(600), city) < altitude
@@ -74,6 +72,9 @@ struct City {
     let latitude: Double
     let longitude: Double
 
+    /// The one picked in Appearance, or the one of the iPhone’s time zone.
+    static func chosen(_ name: String) -> City { places.first { $0.name == name } ?? resolve(.autoupdatingCurrent) }
+
     static func resolve(_ timeZone: TimeZone) -> City {
         if let exact = places.first(where: { $0.zone == timeZone.identifier }) { return exact }
         let region = timeZone.identifier.split(separator: "/").first
@@ -87,7 +88,7 @@ struct City {
     }
 
     // Zone representatives from SZ Launcher sky/Sky.kt, preserving the launcher's first city for each zone.
-    private static let places: [City] = """
+    static let places: [City] = """
     Shenzhen|Asia/Shanghai|22.54|114.06
     Hong Kong|Asia/Hong_Kong|22.32|114.17
     Macau|Asia/Macau|22.20|113.55

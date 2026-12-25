@@ -35,7 +35,7 @@ final class Feedback: ObservableObject {
 
     /// The button is above everything, also a call. What it opens leaves room for a call that comes in.
     func place() {
-        let under = draft.map { !$0.overCall } ?? (Friends.shared.openedLink != nil)
+        let under = AppLock.shared.locked || (draft.map { !$0.overCall } ?? (Friends.shared.openedLink != nil))
         window?.windowLevel = .normal + (under ? 0.5 : 1.5)
     }
 

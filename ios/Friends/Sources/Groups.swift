@@ -204,7 +204,6 @@ struct GroupInfo: View {
     @State private var problem: String?
     private var chat: JSON { core.chat.text("conversation_id") == id ? core.chat : [:] }
     private var roster: GroupRoster { pages ?? GroupRoster(chat) }
-    private var guest: Bool { chat.text("distribution") == "owner" && !chat.flag("is_creator") }
 
     private func loadPage() {
         guard !loading, let fields = roster.request else { return }
@@ -251,22 +250,20 @@ struct GroupInfo: View {
 
     var body: some View {
         List {
-            let members = roster.people.filter { !$0.flag("left") && (!guest || $0.flag("self") || $0.flag("creator")) }.filter { PickMatch.matches(query,$0.flag("self") ? "You" : $0.text("name")) }
+            let members = roster.people.filter { !$0.flag("left") }.filter { PickMatch.matches(query,$0.flag("self") ? "You" : $0.text("name")) }
             Section {
                 GroupIdentity(id:id,chat:chat,row:row) { message(id) }
-                if guest {
-                    Words("Only you and the creator appear here. Other members can see who wrote each message.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                } else if roster.more {
+                if roster.more {
                     Text("Showing \(roster.people.count) people. Search covers loaded pages.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            SharedMediaRow(chat:id,title:chat.object("header").text("title").nonempty ?? row.text("title"))
             TranslateChat(id:id)
             // Nothing comes any more in a group that is over.
             if core.mutesGroups && (chat.isEmpty || !over) { MuteChat(id:id,before:row) }
             if chat.isEmpty { ProgressView().frame(maxWidth:.infinity).listRowBackground(Color.clear) }
-            else { Section(guest ? "Creator and you" : "Members") {
+            else { Section("Members") {
                 PickSearch(query:$query,count:roster.people.count)
                 if offers("add") { Button { adding = true } label: { Label("Add people",systemImage:"person.badge.plus").shown() } }
                 ForEach([chat.text("members_note"),chat.text("files_note")].filter { !$0.isEmpty },id:\.self) { note in

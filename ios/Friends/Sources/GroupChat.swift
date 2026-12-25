@@ -202,8 +202,7 @@ struct InviteDirectory {
     }
 }
 
-/// Owner-only membership pages are bound to a group and exact requested offset.
-/// Guests can see just their own and the creator's incoming membership records.
+/// Pages of members are bound to a group and exact requested offset.
 struct GroupRoster {
     let group: String
     private(set) var people: [JSON]
@@ -211,7 +210,7 @@ struct GroupRoster {
     init(_ snapshot: JSON) {
         group = snapshot.text("conversation_id")
         people = snapshot.rows("members")
-        more = snapshot.text("distribution") == "owner" && snapshot.flag("is_creator")
+        more = snapshot.text("distribution") == "owner"
             && snapshot.flag("has_more_members") && !people.isEmpty
     }
 

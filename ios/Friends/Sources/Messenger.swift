@@ -39,6 +39,9 @@ private struct WantedUpdate: ViewModifier {
 private struct Root: View {
     @Environment(\.scenePhase) private var phase
     @StateObject private var core = Friends.shared
+    @ObservedObject private var lock = AppLock.shared
+    /// In front and not locked. What is under the lock counts as not on the screen.
+    private var seen: Bool { phase == .active && !lock.locked }
 
     @ObservedObject private var tabs = MainTabs.shared
     @State private var path: [ChatDestination] = []
@@ -98,7 +101,7 @@ private struct Root: View {
                 NavigationStack { OwnProfile().safeAreaInset(edge:.bottom,spacing:0) { MainBar() } }.mainPage(.profile,tabs.tab)
             }
         }
-        .modifier(AsksPrivacy(here:tabs.tab == .chats && path.isEmpty && phase == .active))
+        .modifier(AsksPrivacy(here:tabs.tab == .chats && path.isEmpty && seen))
         .coveredSheet(isPresented:$core.scanning,onDismiss:openScanned) {
             Scanner { scanned = $0; core.scanning = false }
         }
@@ -106,6 +109,7 @@ private struct Root: View {
         .onOpenURL { url in
             if url.scheme?.lowercased() == "szchat" { core.openedLink = OpenedLink(text:url.absoluteString) }
         }
+        .environment(\.scenePhase,lock.locked ? .inactive : phase)
         .environmentObject(core)
         .modifier(AppearanceModifier())
         .modifier(FeedbackCover())
@@ -114,9 +118,15 @@ private struct Root: View {
             path = destination.isEmpty ? [] : [ChatDestination(conversation: destination)]
             tabs.showChats()
         }
+        .onReceive(core.showInChat) { place in
+            // A chat that is open below its page does it itself.
+            if (tabs.tab == .contacts ? tabs.contacts : path).contains(where:{ $0.conversation == place.conversation && !$0.info }) { return }
+            path = [place]
+            tabs.showChats()
+        }
         .onChange(of:core.appLaunch) { _,app in if app != nil { path = []; tabs.showChats() } }
         .overlay {
-            if phase != .active || !opened {
+            if !seen || !opened {
                 Color(uiColor: .systemBackground).ignoresSafeArea()
                     .overlay(Image(systemName: "lock.fill").shown().font(.largeTitle).foregroundStyle(.secondary).opacity(opened ? 1 : 0))
             }
@@ -130,15 +140,16 @@ private struct Root: View {
             Button("OK") { core.notice = nil }
         } message: { Text(core.notice ?? "") }
         #if SZ_ADHOC
-        .modifier(WantedUpdate(active:phase == .active))
+        .modifier(WantedUpdate(active:seen))
         #endif
-        .modifier(OpensNeeded(active:phase == .active))
+        .modifier(OpensNeeded(active:seen))
         .onChange(of:core.supportsCalls, initial:true) { _,_ in DirectCalls.shared.lifecycle(phase) }
+        .onChange(of:lock.locked) { _,_ in core.sceneChanged(active: seen) }
         .onChange(of: phase, initial:true) { _, phase in
             DirectCalls.shared.lifecycle(phase)
             Feedback.shared.active(phase == .active)
             if phase == .active { Feedback.shared.attach() }
-            core.sceneChanged(active: phase == .active)
+            core.sceneChanged(active: seen)
             PushWake.shared.focus(phase == .active)
             if phase == .inactive { core.flush() }
             if phase == .active {
@@ -230,6 +241,8 @@ struct ChatList: View {
     @State private var muting: Set<String>?
     @State private var assistantChats: [String]?
     @State private var aboutLink: LinkedApp?
+    /// The apps whose connection is being checked for longer than a moment. A line that comes and goes would move the chats.
+    @State private var slowLinks = Set<String>()
     @State private var manage = false
     @State private var deleting = [JSON]()
     @State private var leaving: ChatRow?
@@ -442,11 +455,13 @@ struct ChatList: View {
     /// Pinned chats and folders are held and moved. In the order by unread ones their own order doesn’t show.
     private var movable: Bool { !unreadFirst && !selecting && query.isEmpty && !showArchive }
 
+    private var checkedLinks: Set<String> { Set(core.linkedApps.map(\.id).filter { core.link($0)?.kind == .starting }) }
+
     @ViewBuilder private var friendRows: some View {
             if !selecting && !showArchive && currentFolder == nil && query.isEmpty {
                 let needs = core.needs.filter { activeApp == nil || $0.app == activeApp?.id }
                 ForEach(needs) { NeedCard(need:$0) }
-                if needs.isEmpty, let app = activeApp?.id, let link = core.link(app), link.kind != .needsYou { LinkLine(app:app) { aboutLink = activeApp } }
+                if needs.isEmpty, let app = activeApp?.id, let link = core.link(app), link.kind == .down || link.kind == .starting && slowLinks.contains(app) { LinkLine(app:app) { aboutLink = activeApp } }
             }
             ForEach((selecting || !home || showArchive ? [] : core.list.rows("join_requests")).indices, id: \.self) { i in
                 let item = core.list.rows("join_requests")[i]
@@ -572,6 +587,12 @@ struct ChatList: View {
     var body: some View {
         lists
         .modifier(SortWords())
+        .task(id:checkedLinks) {
+            slowLinks.formIntersection(checkedLinks)
+            guard slowLinks != checkedLinks else { return }
+            do { try await Task.sleep(for:.milliseconds(1500)) } catch { return }
+            slowLinks = checkedLinks
+        }
         .task(id: selecting ? "" : query) { await history.update(selecting ? "" : query, in: nil, core: core) }
         .safeAreaInset(edge:.top, spacing:0) {
             if showTabs && !selecting {
@@ -858,6 +879,8 @@ struct ChatList: View {
             } else if ChatDeletion.can(row,core) {
                 Button(role:.destructive) { deleting = [row] } label: { Label("Delete chat",systemImage:"trash").shown() }
             }
+        } else if row.flag("blocked"), ChatDeletion.can(row,core) {
+            Button(role:.destructive) { deleting = [row] } label: { Label("Delete chat",systemImage:"trash").shown() }
         }
     }
 
@@ -941,9 +964,7 @@ struct Profile: View {
                 if let label = core.settings.object("privacy").text("label").nonempty {
                     NavigationLink { FriendsPrivacy() } label: { Label { Text(verbatim:label).shown() } icon: { Image(systemName:"eye").shown() } }
                 }
-                if let label = core.settings.object("auto_files").text("label").nonempty {
-                    NavigationLink { ArrivingFiles() } label: { Label { Text(verbatim:label) } icon: { Image(systemName:"photo.badge.arrow.down").shown() } }
-                }
+                NavigationLink { DataAndStorage() } label: { Label("Data and storage",systemImage:"internaldrive").shown() }
                 if core.supportsMesh, !core.settings.object("mesh").isEmpty {
                     NavigationLink { RelaySettings() } label: {
                         Label("Bluetooth relays", systemImage: "antenna.radiowaves.left.and.right").shown()

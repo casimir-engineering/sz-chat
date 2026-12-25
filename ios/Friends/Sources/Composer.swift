@@ -202,7 +202,8 @@ extension Chat {
                 core.notice = "This attachment could not be saved."
                 return
             }
-            guard empty else { send(value,with:files,done:{ drop(pictures) }); return }
+            // A picture alone can be an answer too.
+            guard empty && value.quote.isEmpty else { send(value,with:files,done:{ drop(pictures) }); return }
             core.sendFiles(files,to:id,token:UUID().uuidString) {
                 drop(pictures)
                 sending = false

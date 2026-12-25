@@ -89,6 +89,7 @@ struct ConversationDetails: View {
                 if slow { Section { ProgressView("Loading contact info") } }
             }
 
+            SharedMediaRow(chat:id,title:title)
             TranslateChat(id:id)
             if !row.isEmpty { MuteChat(id:id,before:row) }
             let handle = details.text("friends_id")

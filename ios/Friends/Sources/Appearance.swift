@@ -26,10 +26,10 @@ struct AppearanceModifier: ViewModifier {
     @AppStorage("appearance") private var mode = Appearance.system
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.scenePhase) private var phase
-    @State private var city = Solar.currentCity
+    @AppStorage(ChatLook.city) private var chosen = ""
     @State private var date = Date()
 
-    private var sun: Solar? { mode == .sunset ? Solar.at(date, city: city) : nil }
+    private var sun: Solar? { mode == .sunset ? Solar.at(date, city: City.chosen(chosen)) : nil }
 
     private var scheme: ColorScheme? {
         switch mode {
@@ -53,7 +53,6 @@ struct AppearanceModifier: ViewModifier {
             .animation(reduced ? nil : .easeInOut(duration: 0.24), value: sun)
             .task(id: mode == .sunset && phase == .active) {
                 guard mode == .sunset, phase == .active else { return }
-                city = City.resolve(.current)
                 while !Task.isCancelled {
                     date = Date()
                     let wait = 60 - date.timeIntervalSince1970.truncatingRemainder(dividingBy: 60)
@@ -69,6 +68,10 @@ struct Wallpaper: View {
     let chat: Bool
 
     var body: some View {
+        colors.overlay { if chat { ChatPattern() } }
+    }
+
+    @ViewBuilder private var colors: some View {
         if let sun {
             LinearGradient(colors: [Color(uiColor: UIColor(rgb: sun.top)), Color(uiColor: UIColor(rgb: sun.horizon))],
                            startPoint: .top, endPoint: .bottom)
@@ -83,6 +86,7 @@ struct Wallpaper: View {
 
 struct AppearancePane: View {
     @AppStorage("appearance") private var mode = Appearance.system
+    @AppStorage(ChatLook.city) private var chosen = ""
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
@@ -114,11 +118,13 @@ struct AppearancePane: View {
                     }
                     .accessibilityAddTraits(mode == option ? .isSelected : [])
                 }
-            } footer: {
                 if mode == .sunset {
-                    Text("Follows sunrise and sunset in " + City.resolve(.current).name + ", estimated from your time zone. Location access is off.")
+                    NavigationLink { SunsetCity() } label: {
+                        LabeledContent { Text(verbatim:City.chosen(chosen).name) } label: { Words("Follow the sun in") }
+                    }
                 }
             }
+            MessageLook()
         }
         .screen("Appearance")
         .scanButton()

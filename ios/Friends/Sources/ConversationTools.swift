@@ -33,6 +33,16 @@ struct Draft: Codable, Equatable {
               !text[boundary.upperBound...].isEmpty else { return ("", text) }
         return (quote, String(text[boundary.upperBound...]))
     }
+
+    /// The words of a photo or file. They can be an answer alone; the empty line after it is gone then.
+    static func caption(_ text: String) -> (quote: String, body: String) {
+        let parsed = parse(text)
+        guard parsed.quote.isEmpty else { return parsed }
+        let lines = text.trimmingCharacters(in: .newlines).components(separatedBy: "\n")
+        let quote = lines.map { String($0.dropFirst(2)) }.joined(separator: "\n")
+        guard lines.allSatisfy({ $0.hasPrefix("> ") }), !quote.isEmpty, quote.count <= 240 else { return ("", text) }
+        return (quote, "")
+    }
 }
 
 struct ChatState: Codable, Equatable {
@@ -54,7 +64,7 @@ struct ChatState: Codable, Equatable {
         guard let now = drafts[id] else { return }
         if now.token == sent.token { drafts.removeValue(forKey: id); return }
         // Typing went on while the message was being sent. Keep only what came after it.
-        guard !sent.body.isEmpty, now.body.hasPrefix(sent.body) else { return }
+        guard !sent.body.isEmpty || !sent.quote.isEmpty, now.body.hasPrefix(sent.body) else { return }
         let rest = now.body.dropFirst(sent.body.count).drop(while: \.isWhitespace)
         let answered = now.quote == sent.quote
         update(Draft(body: String(rest), quote: answered ? "" : now.quote, quoteID: answered ? nil : now.quoteID,
@@ -184,6 +194,9 @@ struct ChatDestination: Hashable {
     var calls = false
     /// The page about it instead of the chat or the folder itself.
     var info = false
+    /// Somebody in the contacts of a linked app, without a chat yet.
+    var member = ""
+    var name = ""
 }
 
 /// Local search results can overlap when a new message arrives between two

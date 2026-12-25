@@ -117,10 +117,10 @@ struct MessageContent {
             // The word that stands for a picture is for apps that can't show its place.
             body = coming != nil ? item.object("coming").text("caption") : parsed.body.isEmpty ? item.text("label") : parsed.body
         } else {
-            quoted = original.text("sender")
-            quote = Self.plain(original.text("text"))
             // The text can also carry the quote for apps that know no other form.
-            let caption = item.text("caption")
+            let (answered, caption) = Draft.caption(isFile ? item.text("caption") : "")
+            quoted = original.text("sender")
+            quote = original.isEmpty ? answered : Self.plain(original.text("text"))
             body = coming != nil ? item.object("coming").text("caption") : isFile ? (Self.words[caption] == nil ? caption : "") : quote.isEmpty ? item.text("text") : Draft.parse(item.text("text")).body
         }
     }
@@ -189,6 +189,7 @@ struct MessageBubble: View {
     /// Among those that the same person sent in a row.
     var place = RowPlacing.alone
     @State private var preview = false
+    @AppStorage(ChatLook.size) private var textSize = 17.0
     private var outgoing: Bool { item.text("direction") == "out" }
 
     var body: some View {
@@ -239,6 +240,7 @@ struct MessageBubble: View {
                     }
                 }
                 .overlay(alignment:.bottomTrailing) { if !bare && !end.isEmpty { MessageEnd.Line(end:end) } }
+                .font(ChatLook.font(textSize))
                 .padding(.horizontal, bare ? 6 : 17).padding(.vertical, bare ? 2 : 7)
             }
             .opensFile($preview,path:message.path,name:message.name)
@@ -370,6 +372,7 @@ struct BubbleRow<Content: View>: View {
     var bare = false
     @ViewBuilder let content: () -> Content
     @Environment(\.colorScheme) private var scheme
+    @AppStorage(ChatLook.corners) private var corners = 16.0
 
     var body: some View {
         HStack(alignment:.bottom,spacing:0) {
@@ -381,7 +384,7 @@ struct BubbleRow<Content: View>: View {
             }
             content().background {
                 if !bare {
-                    let image = BubbleGround.image(dark:scheme == .dark,outgoing:outgoing,place:place), inset = image.capInsets
+                    let image = BubbleGround.image(dark:scheme == .dark,outgoing:outgoing,place:place,corners:corners), inset = image.capInsets
                     Image(uiImage: image).resizable(capInsets: EdgeInsets(top: inset.top, leading: inset.left, bottom: inset.bottom, trailing: inset.right)).shown()
                 }
             }
@@ -394,12 +397,12 @@ struct BubbleRow<Content: View>: View {
 enum BubbleGround {
     private static var known = [String:UIImage]()
 
-    static func image(dark: Bool, outgoing: Bool, place: RowPlacing) -> UIImage {
-        let key = "\(dark) \(outgoing) \(place)"
+    static func image(dark: Bool, outgoing: Bool, place: RowPlacing, corners: Double) -> UIImage {
+        let key = "\(dark) \(outgoing) \(place) \(corners)"
         if let image = known[key] { return image }
         let fill = outgoing ? UIColor(rgb: dark ? 0x23547e : 0xd9fdd3) : UIColor(rgb: dark ? 0x263141 : 0xffffff)
         let beside: MessageBubbleImageNeighbors = place == .alone ? .none : place == .first ? .top(side:false) : place == .last ? .bottom : .both
-        let image = messageBubbleImage(maxCornerRadius: 16, minCornerRadius: 6, incoming: !outgoing,
+        let image = messageBubbleImage(maxCornerRadius: corners, minCornerRadius: min(6,corners), incoming: !outgoing,
                                        fillColor: fill, strokeColor: .clear, neighbors: beside, shadow: nil,
                                        wallpaper: .none, knockout: false)
         known[key] = image
