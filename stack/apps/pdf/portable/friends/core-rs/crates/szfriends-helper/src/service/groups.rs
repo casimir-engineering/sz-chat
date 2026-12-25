@@ -276,7 +276,7 @@ impl State {
         self.group_delivery.needs_refresh = false;
         self.group_delivery.refreshed = Some(Instant::now());
         #[cfg(feature = "online")]
-        self.mailbox.prompt(2.1);
+        self.mailbox.written();
         if std::mem::take(&mut self.group_delivery.needs_discovery) {
             self.schedule_reconsider();
         }

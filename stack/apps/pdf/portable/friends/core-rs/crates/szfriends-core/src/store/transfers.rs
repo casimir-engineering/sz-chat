@@ -530,6 +530,11 @@ impl Store {
                 apply_event(conn, transfer_id, TransferEvent::Accepted, None)?;
             }
             apply_event(conn, transfer_id, TransferEvent::Verified, None)?;
+            // The preview was kept only to be sent before the file.
+            conn.execute(
+                "UPDATE transfer_thumbnails SET delivered = 1, qoi = NULL WHERE transfer_id = ?1 AND qoi IS NOT NULL",
+                [transfer_id],
+            )?;
             Ok(record.staged_path)
         })?;
         if let Some(path) = staged {

@@ -639,6 +639,11 @@ impl HostClient {
             let rests = message["rest"] == 1
                 && self.verifies(&json!({"host_sig":message.get("rest_sig")}), &["rest".into(), "1".into()]);
             self.rest_connected(rests);
+            // How many mailbox chunks this host takes at once.
+            let window = message["mailbox_window"].as_u64().filter(|n| {
+                let fields = ["mailbox_window".into(), n.to_string()];
+                self.verifies(&json!({"host_sig":message.get("mailbox_window_sig")}), &fields)
+            });
             // The key an Android app registers with Google for, signed so nobody else can receive its registration.
             let wake_key = message["wake_key"].as_str().filter(|k| {
                 self.verifies(&json!({"host_sig":message.get("wake_key_sig")}), &["wake_key".into(), (*k).into()])
@@ -656,7 +661,7 @@ impl HostClient {
                     self.verifies(&json!({"host_sig":message.get("wake_mail_sig")}), &["wake_mail".into(),"1".into()]),
                     "mail_url": self.connected_entry().and_then(|e| e.urls.first())
                         .and_then(|url| url.strip_prefix("ws")).map(|rest| format!("http{rest}")),
-                    "rest": rests, "wake_key":wake_key,
+                    "rest": rests, "wake_key":wake_key, "window":window,
                     "host":self.connected_entry().map(|e| &e.id), "generation":self.generation}),
             )));
         }

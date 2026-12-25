@@ -412,10 +412,12 @@ struct ChatMessageField: View {
     var cursor: FieldCursor?
     /// Room for what stands at the end of the field.
     var end: CGFloat = 14
+    /// Whether marked words can be made bold and so on.
+    var styles = true
 
     var body: some View {
         TextField("Message", text:$text, axis:.vertical)
-            .background(PicturePaste(use:paste,cursor:cursor))
+            .background(PicturePaste(use:paste,cursor:cursor,styles:styles))
             .focused(focused)
             .autocorrectionDisabled().lineLimit(1...5).padding(.leading,14).padding(.trailing,end).padding(.vertical,9)
             .background(.background, in:RoundedRectangle(cornerRadius:20))

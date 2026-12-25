@@ -23,6 +23,9 @@ impl State {
         let Some(old) = self.sessions.map.get_mut(&id) else { return false };
         let conversation = old.conversation.take();
         let adopted = std::mem::take(&mut old.meta.adopted);
+        let mut other_acks = std::mem::take(&mut old.other_acks);
+        other_acks.extend(old.expecting.keys().chain(old.senders.keys()).cloned());
+        other_acks.extend(old.thumbnails_sent.iter().cloned());
         let carried = (
             std::mem::take(&mut old.block_senders),
             std::mem::take(&mut old.block_receivers),
@@ -36,6 +39,7 @@ impl State {
         let Some(new) = self.sessions.map.get_mut(&head) else { return false };
         new.conversation = conversation.clone();
         new.meta.adopted = adopted;
+        new.other_acks.extend(other_acks);
         (new.block_senders, new.block_receivers, new.expecting, new.senders, new.receivers) = carried;
         for send in new.block_senders.values_mut() {
             send.lanes.remove(&id);

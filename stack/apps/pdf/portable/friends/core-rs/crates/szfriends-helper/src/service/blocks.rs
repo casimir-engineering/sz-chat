@@ -13,7 +13,7 @@ use szfriends_core::session::lanes::LaneRequest;
 use szfriends_core::store::{BlockPart, StoreError, TransferRecord};
 use szfriends_core::transfer::scheduler::Action;
 use szfriends_core::transfer::slices::SliceSend;
-use szfriends_core::transfer::{compress, frames, BlockServe, ReadAhead, ServeError};
+use szfriends_core::transfer::{compress, frames, BlockServe, BlockSet, ReadAhead, ServeError};
 use szfriends_core::wire::{tag, CloseReason, Frame, FrameType, RouteMethod};
 
 use super::{hex, unhex, State};
@@ -67,6 +67,21 @@ pub struct BlockSend {
     /// The blocks the scheduler places next, read and checked on a thread of their own (`blocks_parts.rs`).
     pub reader: ReadAhead,
 }
+
+/// One of our files going by blocks, for as long as it is not delivered, over all its sessions: the blocks the
+/// receiver said are safely stored (DURABLE), so that they survive its app being ended.
+#[derive(Debug)]
+pub struct StoredThere {
+    durable: BlockSet,
+    /// An ACK came before the HAVE of the last blocks: they travel on lanes of their own.
+    acknowledged: bool,
+    /// When they last asked for or reported something.
+    heard: Instant,
+}
+
+/// A file that waits only for a clear confirmation, this long after anything was heard about it, keeps no connection
+/// awake: an older receiver that has it says nothing more on this one.
+const NOTHING_MORE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A receiver reports the pieces that arrived at least every 256 KiB of parts (after every part on Bluetooth).
 const PIECE_HAVE_BYTES: usize = 256 << 10;
@@ -208,11 +223,18 @@ impl State {
         for frame in serve.hashes_frames() {
             self.send_on(leaves_lane, &frame);
         }
+        self.offer_answered(id, offer);
         let session = self.sessions.map.get_mut(&id)?;
         session.expecting.insert(hex(&wire), format!("done:{offer}"));
         let reader = ReadAhead::new(record.staged_path.clone(), geometry);
         let send = BlockSend { serve, lanes: HashMap::new(), lanes_ok: false, leaves_lane, slices: slice_send, reader };
         session.block_senders.insert(offer.to_owned(), send);
+        let none = || StoredThere { durable: BlockSet::new(geometry.blocks), acknowledged: false, heard: Instant::now() };
+        if first {
+            self.sessions.stored_there.insert(offer.to_owned(), none());
+        } else {
+            self.sessions.stored_there.entry(offer.to_owned()).or_insert_with(none);
+        }
         Some(true)
     }
 
@@ -322,6 +344,19 @@ impl State {
         if send.serve.want(&ranges).is_err() || !pieces_fit {
             return self.unsolicited(id);
         }
+        // What they ask for is not stored there, whatever an earlier HAVE said.
+        if let Some(there) = self.sessions.stored_there.get_mut(transfer) {
+            there.heard = Instant::now();
+            let of_pieces = pieces.iter().filter(|&&(_, count)| count > 0).map(|&(first, count)| {
+                let block = |piece: u32| (u64::from(piece) << szfriends_core::wire::consts::PIECE_SHIFT) / geometry.block_bytes();
+                (block(first) as u32, (block(first + count - 1) - block(first)) as u32 + 1)
+            });
+            for (first, count) in ranges.iter().copied().chain(of_pieces) {
+                (first..first + count).for_each(|block| {
+                    there.durable.remove(block);
+                });
+            }
+        }
         // A WANT proves nothing about the leaves: the receiver sends one as it accepts, before HASHES arrive, so
         // lanes wait for a HAVE (a PART on a lane would otherwise overtake HASHES and end the session).
         send.slices.want(&geometry, &ranges, &pieces);
@@ -338,7 +373,46 @@ impl State {
         }
     }
 
+    /// The receiver has the whole file safely stored, as far as its HAVEs say.
+    pub(super) fn whole_there(&self, transfer: &str) -> bool {
+        self.sessions.stored_there.get(transfer).is_some_and(|there| there.durable.is_full())
+    }
+
+    /// An ACK that may be the file's came before the receiver said it has all of it: it counts with the last HAVE.
+    pub(super) fn acknowledged_early(&mut self, transfer: &str) {
+        if let Some(there) = self.sessions.stored_there.get_mut(transfer) {
+            there.acknowledged = true;
+            there.heard = Instant::now();
+        }
+    }
+
+    /// One of our files by blocks is on its way, not only waiting for a clear confirmation.
+    pub(super) fn still_moving(&self, transfer: &str) -> bool {
+        let there = self.sessions.stored_there.get(transfer);
+        !there.is_some_and(|there| there.acknowledged && there.heard.elapsed() >= NOTHING_MORE)
+    }
+
+    /// A HAVE's DURABLE. `true`: the file is delivered with it.
+    fn stored(&mut self, frame: &Frame, transfer: &str) -> bool {
+        let Some(durable) = frames::ranges_of(frame, tag::DURABLE) else { return false };
+        let Some(there) = self.sessions.stored_there.get_mut(transfer) else { return false };
+        there.heard = Instant::now();
+        if !there.durable.fits(&durable) {
+            return false;
+        }
+        for (first, count) in durable {
+            there.durable.insert_range(first, count);
+        }
+        there.acknowledged && there.durable.is_full()
+    }
+
     fn have(&mut self, id: u64, frame: &Frame, transfer: &str) {
+        if let Some(conversation) = self.conversation_of(id) {
+            let ours = |r: &TransferRecord| r.outgoing && r.conversation_id == conversation;
+            if self.store.transfer(transfer).ok().flatten().is_some_and(|r| ours(&r)) && self.stored(frame, transfer) {
+                return self.transfer_acknowledged(id, transfer, &conversation);
+            }
+        }
         let (Some(complete), Some(pieces)) =
             (frames::ranges_of(frame, tag::RANGES), frames::ranges_of(frame, tag::PIECES))
         else {

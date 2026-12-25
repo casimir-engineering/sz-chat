@@ -241,7 +241,7 @@ struct AssistantChat: View {
             HStack(alignment:.bottom) {
                 Button { focused = false; attaching = true } label: { Image(systemName:"paperclip").shown().font(.title2).padding(6) }
                     .accessibilityLabel("Attach photos or files").disabled(!idle)
-                ChatMessageField(text:$session.draft,focused:$focused,paste:session.active == nil ? nil : { session.paste($0,core:core) })
+                ChatMessageField(text:$session.draft,focused:$focused,paste:session.active == nil ? nil : { session.paste($0,core:core) },styles:false)
                 if session.busy {
                     Button { session.stop() } label: { Image(systemName:"stop.circle.fill").shown().font(.largeTitle) }.accessibilityLabel("Stop")
                 } else {

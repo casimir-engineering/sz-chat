@@ -58,9 +58,14 @@ impl State {
 
     /// Hands the outbox to a live session with this friend, or dials them.
     pub fn deliver_to(&mut self, conversation_id: &str) {
-        #[cfg(feature = "online")]
-        self.mailbox.prompt(2.1);
         let open = self.sessions.open_for(conversation_id);
+        // On a session, `late_messages` gives the host what it does not confirm.
+        #[cfg(feature = "online")]
+        if open.is_empty() {
+            self.mailbox.written();
+        } else {
+            self.mailbox.prompt(2.1);
+        }
         if open.is_empty() {
             return self.schedule_reconsider();
         }
@@ -180,7 +185,14 @@ impl State {
             }
         }
         let bytes = frame.get(tag::ID).unwrap_or_default().to_vec();
-        self.send_on(id, &id_frame(FrameType::Ack, &bytes));
+        // Offered again while the file comes: acknowledged after it. Up to library 74 a sender whose connection was
+        // taken over takes the second ACK for the file's, and lets go of a file that is still on its way.
+        let coming = |r: &szfriends_core::store::TransferRecord| r.state == szfriends_core::store::TransferState::Receiving;
+        if !new && recorded.as_ref().is_ok_and(coming) {
+            self.sessions.offer_acks.insert(wire.clone());
+        } else {
+            self.send_on(id, &id_frame(FrameType::Ack, &bytes));
+        }
         let Ok(record) = recorded else {
             self.send_on(id, &id_frame(FrameType::OfferReply, &bytes).with(tag::ACCEPT, [0]));
             return;
@@ -350,13 +362,16 @@ impl State {
         let wire = frame.get(tag::ID).unwrap_or_default().to_vec();
         // Published at once, or at the end of the store batch, which acknowledges it then.
         if self.store.finish_transfer(&offer, &digest, conversation).is_ok_and(|path| !path.as_os_str().is_empty()) {
-            self.send_on(id, &id_frame(FrameType::Ack, &wire));
+            self.send_file_ack(id, &wire);
         }
         self.changed();
     }
 
     pub fn cancelled(&mut self, conversation: &str, offer: &str) {
         if self.store.peer_cancelled_transfer(offer, conversation).is_ok() {
+            self.sessions.stored_there.remove(offer);
+            self.sessions.preview_acks.remove(offer);
+            self.sessions.offer_acks.remove(offer);
             for session in self.sessions.map.values_mut() {
                 session.senders.remove(offer);
                 session.receivers.remove(offer);
@@ -367,10 +382,25 @@ impl State {
         }
     }
 
+    /// The ACK that says a file arrived whole, marked as such: the offer's and its preview's carry the same id.
+    pub(super) fn send_file_ack(&mut self, id: u64, wire: &[u8]) {
+        self.send_on(id, &id_frame(FrameType::Ack, wire).with(tag::VERIFIED, [1]));
+        let file = hex(wire);
+        for late in [self.sessions.preview_acks.remove(&file), self.sessions.offer_acks.remove(&file)] {
+            if late {
+                self.send_ack(id, wire);
+            }
+        }
+    }
+
     /// The ACK after our DONE: their device verified the file.
     pub fn transfer_acknowledged(&mut self, id: u64, offer: &str, conversation: &str) {
         if self.store.peer_verified_transfer(offer, conversation).is_ok() {
+            self.sessions.stored_there.remove(offer);
             if let Some(session) = self.sessions.map.get_mut(&id) {
+                if session.expecting.get(offer).is_some_and(|token| token.starts_with("done:")) {
+                    session.expecting.remove(offer);
+                }
                 session.senders.remove(offer);
                 session.block_senders.remove(offer);
             }
@@ -487,6 +517,8 @@ impl State {
                     let wire = outgoing.sender.offer_id().to_vec();
                     let done = id_frame(FrameType::Done, &wire).with(tag::DIGEST, outgoing.record.digest);
                     session.channel.send_frame(&done, now);
+                    self.offer_answered(id, &offer);
+                    let session = self.sessions.map.get_mut(&id).expect("live");
                     session.expecting.insert(hex(&wire), format!("done:{offer}"));
                 }
                 break;

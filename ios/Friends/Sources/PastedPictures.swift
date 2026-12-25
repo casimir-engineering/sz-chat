@@ -112,33 +112,76 @@ struct PicturePaste: UIViewRepresentable {
     /// Nil for a picture that can't be opened. Without it the field takes text only.
     let use: ((PendingMedia?) -> Void)?
     var cursor: FieldCursor?
+    /// Whether marked words can be made bold and so on.
+    var styles = false
 
     func makeUIView(context: Context) -> Finder { Finder() }
     func updateUIView(_ view: Finder, context: Context) {
         view.use = use
         view.cursor = cursor
+        view.styles = styles ? view.styles ?? StyledField() : nil
         view.set()
     }
 
     final class Finder: UIView, UITextPasteDelegate {
         var use: ((PendingMedia?) -> Void)?
         var cursor: FieldCursor?
+        var styles: StyledField?
         private weak var field: UITextView?
 
         override init(frame: CGRect) {
             super.init(frame:frame)
             isUserInteractionEnabled = false
             NotificationCenter.default.addObserver(self,selector:#selector(began),name:UITextView.textDidBeginEditingNotification,object:nil)
+            NotificationCenter.default.addObserver(self,selector:#selector(typed),name:UITextView.textDidChangeNotification,object:nil)
         }
         required init?(coder: NSCoder) { nil }
 
         @objc private func began(_ note: Notification) {
-            guard let text = note.object as? UITextView, let window, text.window == window,
-                  convert(bounds,to:window).intersects(text.convert(text.bounds,to:window)) else { return }
-            field = text
+            if let text = note.object as? UITextView, lies(behind:text) { take(text) }
+        }
+
+        private func lies(behind text: UITextView) -> Bool {
+            guard let window, text.window == window else { return false }
+            return convert(bounds,to:window).intersects(text.convert(text.bounds,to:window))
+        }
+
+        /// Before the first tap in it too: a draft can already have styles.
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard styles != nil, field == nil else { return }
+            var place: UIView? = superview
+            for _ in 0..<4 {
+                guard let here = place else { return }
+                if let text = Self.text(in:here,4), lies(behind:text) { return take(text) }
+                place = here.superview
+            }
+        }
+
+        private static func text(in view: UIView, _ depth: Int) -> UITextView? {
+            if let text = view as? UITextView { return text }
+            guard depth > 0 else { return nil }
+            for part in view.subviews { if let text = text(in:part,depth - 1) { return text } }
+            return nil
+        }
+
+        private func take(_ text: UITextView) {
+            if field !== text {
+                field = text
+                // SwiftUI sets the text anew now and then, without its look. This comes before it is drawn.
+                NotificationCenter.default.removeObserver(self,name:NSTextStorage.willProcessEditingNotification,object:nil)
+                NotificationCenter.default.addObserver(self,selector:#selector(changes),name:NSTextStorage.willProcessEditingNotification,object:text.textStorage)
+            }
             cursor?.field = text
             set()
+            look()
         }
+
+        @objc private func typed(_ note: Notification) {
+            if let field, note.object as? UITextView === field { look() }
+        }
+        @objc private func changes() { if let field { styles?.show(in:field,within:true) } }
+        private func look() { if let field { styles?.show(in:field) } }
 
         func set() {
             guard let field else { return }
@@ -166,6 +209,18 @@ struct PicturePaste: UIViewRepresentable {
                     && (view.pasteDelegate as? Finder)?.use != nil && UIPasteboard.general.hasImages
             }
             class_addMethod(made,action,imp_implementationWithBlock(now),method_getTypeEncoding(method))
+            let build = #selector(UIResponder.buildMenu(with:))
+            if let method = class_getInstanceMethod(old,build) {
+                typealias Build = @convention(c) (AnyObject, Selector, AnyObject) -> Void
+                let before = unsafeBitCast(method_getImplementation(method),to:Build.self)
+                let now: @convention(block) (UITextView, AnyObject) -> Void = { view, builder in
+                    before(view,build,builder)
+                    guard let builder = builder as? UIMenuBuilder, builder.system == .context,
+                          let menu = (view.pasteDelegate as? Finder)?.styles?.menu(for:view) else { return }
+                    builder.insertSibling(menu,afterMenu:.standardEdit)
+                }
+                class_addMethod(made,build,imp_implementationWithBlock(now),method_getTypeEncoding(method))
+            }
             objc_registerClassPair(made)
             object_setClass(field,made)
         }

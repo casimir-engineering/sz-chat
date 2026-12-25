@@ -136,7 +136,8 @@ impl State {
             if matches!(entry.kind, OutboxKind::Request | OutboxKind::Answer) {
                 self.send_first_contact_chain(id);
             }
-            let sent = if message { self.send_message_on(path, &frame) } else { self.send_on(path, &frame) };
+            let offer = entry.kind == OutboxKind::Offer;
+            let sent = if message || offer { self.send_message_on(path, &frame) } else { self.send_on(path, &frame) };
             if !sent {
                 let _ = self.store.apply_outbox_event(&entry.entry_id, OutboxEvent::SessionLost);
                 continue;
@@ -147,6 +148,9 @@ impl State {
             let token = if owner { format!("owner:{}", entry.entry_id) } else { entry.entry_id.clone() };
             if message {
                 session.receipts.insert(wire.clone(), paths::Receipt::new(path));
+            }
+            if offer {
+                session.offered.push(paths::Offered { wire: wire.clone(), path, at: Instant::now(), asked: false });
             }
             session.expecting.insert(wire, token);
             self.changed();
@@ -326,6 +330,20 @@ impl State {
         self.send_on(id, &Frame::new(FrameType::Ack).with(tag::ID, wire.to_vec()));
     }
 
+    /// Their answer shows that the offer arrived, before its ACK did: it is delivered, and that ACK, when it comes, is
+    /// not the file's.
+    pub(in crate::service) fn offer_answered(&mut self, id: u64, wire: &str) {
+        let Some(session) = self.sessions.map.get_mut(&id) else { return };
+        let Some(token) = session.expecting.get(wire).filter(|token| !token.starts_with("done:")).cloned() else { return };
+        session.expecting.remove(wire);
+        session.in_flight.remove(&token);
+        session.offered.retain(|offer| offer.wire != wire);
+        session.other_acks.insert(wire.to_owned());
+        if let Some(conversation) = session.conversation.clone() {
+            let _ = self.store.apply_outbox_event_from(&token, OutboxEvent::Acknowledged, &conversation);
+        }
+    }
+
     /// The ACK for something this session sent. `verified`: it says a file of ours arrived (VERIFIED).
     pub(in crate::service) fn acknowledged(&mut self, id: u64, carrier: u64, conversation: &str, wire: String, verified: bool, owner_ack: bool) {
         use szfriends_core::store::TransferState::{Offered, Sending};
@@ -341,13 +359,25 @@ impl State {
         if !verified && !offer_waits && session.thumbnails_sent.remove(&wire) {
             return self.thumbnail_acknowledged(conversation, &wire);
         }
+        // Delivered is said, and our copy let go, only once their device has the whole file safely stored: it says so
+        // (VERIFIED). An older one's ACK does not name the file, and where the offer's or its preview's may still come,
+        // it counts only once every block was reported stored; by CHUNK, the next session says.
+        let sending = session.senders.contains_key(&wire) || session.block_senders.contains_key(&wire);
+        let doubtful = sending && session.other_acks.contains(&wire) && !self.whole_there(&wire);
+        if !verified && !offer_waits && doubtful {
+            log!("an acknowledgement for file {} came before all of it", &wire[..8.min(wire.len())]);
+            return self.acknowledged_early(&wire);
+        }
+        let whole = self.whole_there(&wire);
+        let Some(session) = self.sessions.map.get_mut(&id) else { return };
         let Some(token) = session.expecting.get(&wire).cloned() else {
             // The ACK of a file received by blocks, on a later session than the one that carried its last block; or
             // one their device sends again on a new session for a file of ours it holds, however it came (VERIFIED).
+            // Without either, it may be the offer's: the next session says (VERIFIED).
             let record = self.store.transfer(&wire).ok().flatten();
             let ours = record.filter(|r| r.outgoing && r.conversation_id == conversation);
             let settles = ours.is_some_and(|r| match r.state {
-                Sending => verified || self.store.sender_tree_path(&wire).exists(),
+                Sending => verified || whole,
                 Offered => verified,
                 _ => false,
             });
@@ -369,6 +399,7 @@ impl State {
         session.in_flight.remove(&token);
         session.expecting.remove(&wire);
         session.receipts.remove(&wire);
+        session.offered.retain(|offer| offer.wire != wire);
         session.meta.confirmed_at = Some(Instant::now());
         session.meta.replaceable = false;
         self.deliver_more(id);
@@ -381,6 +412,9 @@ impl State {
         if entry.kind == OutboxKind::Offer {
             if let Some(transfer) = &entry.item_id {
                 let _ = self.store.mark_offer_delivered(transfer, conversation);
+                if verified {
+                    self.transfer_acknowledged(id, transfer, conversation); // the file is there as well
+                }
             }
         }
         let mut person = self.store.person_with_conversation(conversation).ok().flatten();

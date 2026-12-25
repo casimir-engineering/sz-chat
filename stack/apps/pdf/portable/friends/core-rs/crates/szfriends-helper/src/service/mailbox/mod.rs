@@ -125,6 +125,29 @@ const LIVE_ONLY: [&str; 9] = [
     "\"kind\":\"media\"",
 ];
 
+/// How long something waits for a live session before it goes to the host: a file two seconds, since its bytes would
+/// go twice, and what is only words a moment. The copy that comes second is dropped where it arrives.
+const FILE_WAITS: f64 = 2.0;
+const WORDS_WAIT: f64 = 0.6;
+
+/// The entries of a conversation that waited long enough for a live session, newest first.
+fn waited(conn: &rusqlite::Connection, conversation: &str, now: f64) -> rusqlite::Result<Vec<String>> {
+    let files = for_mailbox(conn, conversation, now - FILE_WAITS)?;
+    let mut all = for_mailbox(conn, conversation, now - WORDS_WAIT)?;
+    if all.len() > files.len() {
+        let offer = "SELECT EXISTS(SELECT 1 FROM outbox WHERE entry_id=?1 AND kind=2)";
+        let mut offer = conn.prepare(offer)?;
+        let mut young = HashSet::new();
+        for id in all.iter().filter(|id| !files.contains(id)) {
+            if offer.query_row([id], |r| r.get(0))? {
+                young.insert(id.clone());
+            }
+        }
+        all.retain(|id| !young.contains(id));
+    }
+    Ok(all)
+}
+
 /// The entries of a conversation the host may keep, newest first.
 fn for_mailbox(conn: &rusqlite::Connection, conversation: &str, through: f64) -> rusqlite::Result<Vec<String>> {
     let live_only = szfriends_core::store::linked::says_sql(&LIVE_ONLY);
@@ -141,7 +164,7 @@ fn for_mailbox(conn: &rusqlite::Connection, conversation: &str, through: f64) ->
 enum Job {
     Request(Value),
     Receive(Value),
-    Check(Key, String, f64),
+    Check(Key, String),
     Send(Key, OutboxEntry),
 }
 
@@ -187,6 +210,7 @@ impl Mailbox {
                     wake_mail: r["wake"] == true && r["wake_alert"] == true && r["wake_mail"] == true,
                     mail_url: r["mail_url"].as_str().map(str::to_owned),
                     rest: r["rest"] == true,
+                    window: window::Window::new(r["window"].as_u64()),
                     wake_key: r["wake_key"].as_str().map(str::to_owned), dir,
                     waiting: std::mem::take(&mut self.waiting), paused: std::mem::take(&mut self.paused), soon: self.soon,
                     stalled: self.stalled, ..Self::default() };
@@ -205,10 +229,10 @@ impl Mailbox {
                 if r["op"] != req["type"] || r["req"] != req["req"] {
                     return;
                 }
-                let req = self.window.pending.pop_front().expect("checked");
+                let req = self.window.answered().expect("checked");
                 self.stalled = 0;
                 if r["ok"] != true {
-                    self.window.pending.clear();
+                    self.window.clear();
                 }
                 self.response(state, req, r);
             }
@@ -217,6 +241,7 @@ impl Mailbox {
             return;
         };
         if !self.window.pending.is_empty() {
+            self.top_up(state, generation, now);
             let bulk = |r: &Value| matches!(r["type"].as_str(), Some("mailbox_get" | "mailbox_put"));
             let patience = if self.window.pending.iter().any(bulk) {
                 PATIENCE[2]
@@ -313,9 +338,9 @@ impl Mailbox {
             let req = match job {
                 Job::Request(req) => Some(req),
                 Job::Receive(item) => self.download(state, item),
-                Job::Check(root, conv, through) => {
+                Job::Check(root, conv) => {
                     if state.sessions.live_for(&conv).is_none() {
-                        for id in for_mailbox(state.store.connection(), &conv, through).unwrap_or_default() {
+                        for id in waited(state.store.connection(), &conv, now).unwrap_or_default() {
                             if self.rechecks.get(&id).is_none_or(|(at, _)| *at <= now) {
                                 if let Ok(Some(entry)) = state.store.outbox_entry(&id) {
                                     self.queue.push_front(Job::Send(root, entry));
@@ -373,6 +398,17 @@ impl Mailbox {
             self.queue.push_back(Job::Send(root, entry));
         }
     }
+    /// Something was written: a look once words have waited long enough, and one for a file.
+    pub(super) fn written(&mut self) {
+        self.prompt(WORDS_WAIT + 0.05);
+        self.prompt(FILE_WAITS + 0.05);
+    }
+    /// When the look that something asked for is due: the loop's own second is too long for a message. Not one that
+    /// stays past due (mobile data is off, an answer is outstanding).
+    pub(super) fn due(&self) -> Option<f64> {
+        let asked = self.next <= self.soon && self.next + 0.5 > unix_now();
+        (asked && self.takes_mail() && self.window.pending.is_empty()).then_some(self.next)
+    }
     pub(super) fn prompt(&mut self, delay: f64) {
         let at = unix_now() + delay;
         self.next = self.next.min(at);
@@ -425,7 +461,7 @@ impl Mailbox {
             let Some(root) = p.identity_key else {
                 continue;
             };
-            self.queue.push_back(Job::Check(root, p.conversation_id, now - 2.0));
+            self.queue.push_back(Job::Check(root, p.conversation_id));
         }
     }
 

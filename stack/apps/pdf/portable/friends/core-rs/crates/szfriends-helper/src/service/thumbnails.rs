@@ -261,7 +261,13 @@ impl State {
         };
         let id_bytes = id_bytes.to_vec();
         let kept = self.keep_thumbnail(qoi, width, height, wire, conversation);
-        self.send_ack(id, &id_bytes);
+        // For a file that already comes, after the file's own: up to library 74 a sender took a late ACK of the preview
+        // for the file's, and let go of a file that was still on its way. It keeps the preview until that ACK.
+        if self.store.transfer(wire).ok().flatten().is_some_and(|r| r.state == TransferState::Receiving) {
+            self.sessions.preview_acks.insert(wire.to_owned());
+        } else {
+            self.send_ack(id, &id_bytes);
+        }
         if kept {
             self.changed();
         }

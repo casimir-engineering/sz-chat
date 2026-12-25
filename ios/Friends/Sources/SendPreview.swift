@@ -104,7 +104,7 @@ struct SendPreview: View {
             }
             if pictures.count > 1 { row }
             HStack(alignment:.bottom,spacing:6) {
-                TextField("Add a message",text:$words,axis:.vertical).focused($writing)
+                TextField("Add a message",text:$words,axis:.vertical).background(PicturePaste(use:nil,styles:true)).focused($writing)
                     .autocorrectionDisabled().lineLimit(1...5).padding(.horizontal,14).padding(.vertical,9)
                     .background(Color(white:0.17),in:RoundedRectangle(cornerRadius:20))
                 SendButton(action:send).disabled(busy || !ready)

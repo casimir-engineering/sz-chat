@@ -88,6 +88,17 @@ struct MessageWords {
         raw.unicodeScalars.contains(where:turns) ? String(String.UnicodeScalarView(raw.unicodeScalars.filter { !turns($0) })) : raw
     }
 
+    /// A pair of signs in a text as it was typed: where it begins, the words between, and where it ends.
+    struct Place { let mark: Mark; let from: Int; let start: Int; let end: Int; let to: Int }
+
+    /// The signs that are read as such. From the outside in.
+    static func places(_ raw: String) -> [Place] {
+        guard Mark.allCases.contains(where:{ raw.contains($0.rawValue) }), !raw.unicodeScalars.contains(where:turns) else { return [] }
+        let reader = Reader(raw)
+        _ = reader.parts()
+        return reader.places
+    }
+
     private static let languages: Set<String> = ["bash","c","cpp","css","go","html","java","javascript","js","json","kotlin","python","rust",
         "sh","sql","swift","text","ts","typescript","xml","yaml"]
 
@@ -97,6 +108,7 @@ struct MessageWords {
         private let cut: Bool
         private let addresses: [Range<Int>]
         private var next = 0
+        private(set) var places = [Place]()
         private var done = [Part]()
         private var words = [UInt16]()
         private var marks = [Marked]()
@@ -161,6 +173,7 @@ struct MessageWords {
                 guard let end = close(mark,sign,start,to) ?? (cut ? to : nil) else {
                     endless.insert(mark); words.append(raw[at]); at += 1; continue
                 }
+                places.append(Place(mark:mark,from:at,start:start,end:end,to:min(end + sign.count,to)))
                 switch mark {
                 case .block:
                     finish(false)
