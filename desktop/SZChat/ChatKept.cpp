@@ -53,7 +53,8 @@ void ChatWindow::State::shareMuted() {
 	const auto before = kept.muted;
 	for (const auto &ref : before) {
 		if (!sharesMute(ref)) continue;
-		if (flag(row(ref), "muted")) {
+		// One that ends by itself, from another device, doesn’t take the place of this one, which doesn’t.
+		if (flag(row(ref), "muted") && !row(ref)[u"muted_until_ms"].toInteger()) {
 			kept.muted.remove(ref);
 			saveKept();
 		} else if (!sharing.contains(ref)) {
