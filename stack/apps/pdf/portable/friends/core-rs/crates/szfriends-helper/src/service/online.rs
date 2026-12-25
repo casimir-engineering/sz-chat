@@ -759,7 +759,10 @@ impl State {
                 }
                 log!("online: an Add by ID request {}", if received { "reached its holder" } else { "found nobody" });
             }
-            OnlineEvent::KeyChanged { friend, static_key } => self.online_key_changed(&friend, &static_key),
+            OnlineEvent::KeyChanged { friend, static_key } => {
+                let _ = self.store.key_used(&friend, &static_key, unix_now());
+                self.online_key_changed(&friend, &static_key);
+            }
             OnlineEvent::AttemptEnded { friend, entry } => {
                 self.trace_online_attempt(&friend, &entry);
                 // One that never carried a stream, unless a nearby session took its place.

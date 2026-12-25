@@ -384,6 +384,9 @@ impl State {
                     .is_some_and(|key| Some(key) == person.identity_key);
                 let was_pending = person.key_change_pending;
                 if certified {
+                    if let Some(device) = &person.identity_key {
+                        let _ = self.store.key_used(device, &presented, unix_now());
+                    }
                     let _ = self.store.hold_pending_static_key(conversation, &presented);
                 } else if !was_pending {
                     person.key_change_pending = true;

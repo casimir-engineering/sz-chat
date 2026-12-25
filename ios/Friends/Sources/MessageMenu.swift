@@ -110,75 +110,56 @@ final class ChatMembers: ObservableObject {
     }
 }
 
-struct ChatMembersSheet: View {
+/// The page behind the picture and the title of a linked group.
+struct ChatMembersPage: View {
     let id: String
+    /// The group in the list, known before the rest of it is.
+    let row: JSON
     @ObservedObject var members: ChatMembers
     let message: (String) -> Void
     @EnvironmentObject private var core: Friends
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var phase
     @State private var query = ""
-    private var listed: Bool { ChatFeatures(core.chat,id:id).members }
+    private var chat: JSON { core.chat.text("conversation_id") == id ? core.chat : [:] }
+    private var listed: Bool { ChatFeatures(chat,id:id).members }
 
     var body: some View {
-        NavigationStack {
-            List {
-                let people = members.people.filter { PickMatch.matches(query,$0.flag("self") ? "You" : $0.text("name")) }
-                let total = core.chat["member_count"] as? Int ?? 0
-                if listed {
-                    Section(core.chat.object("header").text("title")) {
-                        if total > 0 { Text(verbatim:"\(total.formatted()) members") }
-                    }
-                } else { GroupFace(id:id,total:total) }
-                TranslateChat(id:id)
-                if !listed { MuteChat(id:id) }
-                if listed { Section("Members") {
-                    PickSearch(query:$query,count:max(total,members.people.count))
-                    if people.isEmpty && !query.isEmpty && !members.loading && !members.more { NothingFound() }
-                    ForEach(people.indices,id:\.self) { index in
-                        let person = people[index]
-                        NavigationLink {
-                            PersonProfile(person:PersonRef(conversation:id,member:person.text("id"),name:person.text("name"),
-                                                           avatar:person.object("avatar")),message:message)
-                        } label: {
-                            HStack(spacing:12) {
-                                Avatar(row:["avatar":person.object("avatar")],size:36)
-                                Text(verbatim:person.flag("self") ? "You" : person.text("name"))
-                            }
+        List {
+            let people = members.people.filter { PickMatch.matches(query,$0.flag("self") ? "You" : $0.text("name")) }
+            let header = chat.object("header")
+            let total = chat["member_count"] as? Int ?? 0
+            Section {
+                VStack(spacing:10) {
+                    PersonPicture(avatar:[header.object("avatar"),row.object("avatar")].first { !$0.isEmpty } ?? [:])
+                    Text(verbatim:header.text("title").nonempty ?? row.text("title")).font(.title2.bold()).multilineTextAlignment(.center)
+                    if total > 0 { Text(verbatim:"\(total.formatted()) members").foregroundStyle(.secondary) }
+                    Button { message(id) } label: { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(.borderless)
+                }.frame(maxWidth:.infinity).padding(.vertical,8)
+            }
+            TranslateChat(id:id)
+            if !chat.isEmpty && !listed { MuteChat(id:id) }
+            if listed { Section("Members") {
+                PickSearch(query:$query,count:max(total,members.people.count))
+                if people.isEmpty && !query.isEmpty && !members.loading && !members.more { NothingFound() }
+                ForEach(people.indices,id:\.self) { index in
+                    let person = people[index]
+                    NavigationLink {
+                        PersonProfile(person:PersonRef(conversation:id,member:person.text("id"),name:person.text("name"),
+                                                       avatar:person.object("avatar")),message:message)
+                    } label: {
+                        HStack(spacing:12) {
+                            Avatar(row:["avatar":person.object("avatar")],size:36)
+                            Text(verbatim:person.flag("self") ? "You" : person.text("name"))
                         }
                     }
-                    if members.loading { ProgressView().frame(maxWidth:.infinity) }
-                    else if members.failed { Button(words:"Try again") { members.load(id,core:core) } }
-                    else if members.more { Button(words:"Load more people") { members.load(id,core:core) } }
-                } }
-            }
-            .onAppear { if listed && !members.loaded { members.load(id,core:core) } }
-            .onChange(of:query) { _,_ in members.load(id,core:core,all:true) }
-            .screen(listed ? "Group members" : "Group info",title:listed ? ScreenCover.own("Members") : "")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button(words:"Done") { dismiss() } }
+                }
+                if members.loading { ProgressView().frame(maxWidth:.infinity) }
+                else if members.failed { Button(words:"Try again") { members.load(id,core:core) } }
+                else if members.more { Button(words:"Load more people") { members.load(id,core:core) } }
+            } }
         }
-        .overlay { if phase != .active { Color(uiColor:.systemBackground).ignoresSafeArea() } }
-        .onChange(of:core.ready) { _, ready in if !ready { dismiss() } }
-    }
-}
-
-private struct GroupFace: View {
-    let id: String
-    let total: Int
-    @EnvironmentObject private var core: Friends
-
-    var body: some View {
-        let header = core.chat.object("header")
-        let avatar = [header.object("avatar"),
-                      core.list.rows("rows").first { $0.text("conversation_id") == id }?.object("avatar") ?? [:]].first { !$0.isEmpty }
-        Section {
-            VStack(spacing:10) {
-                PersonPicture(avatar:avatar ?? [:])
-                Text(verbatim:header.text("title")).font(.title2.bold()).multilineTextAlignment(.center)
-                if total > 0 { Text(verbatim:"\(total.formatted()) members").foregroundStyle(.secondary) }
-            }.frame(maxWidth:.infinity).padding(.vertical,8)
-        }
+        .onChange(of:listed,initial:true) { _,listed in if listed && !members.loaded { members.load(id,core:core) } }
+        .onChange(of:query) { _,_ in members.load(id,core:core,all:true) }
+        .screen("Group info").navigationBarTitleDisplayMode(.inline)
     }
 }
 

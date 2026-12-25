@@ -470,13 +470,38 @@ QWidget *picture(const QJsonObject &item, int limit) {
 	return new PictureBox(image, size, str(obj(item, "file"), "name"), clear);
 }
 
+// A line of its own in the chat, such as the day. As wide as its words need, up to `limit`, and narrower with the chat.
+class Notice final : public QLabel {
+public:
+	explicit Notice(int limit) : _limit(limit) {
+	}
+
+	QSize sizeHint() const override {
+		const auto words = QFontMetrics(ChatUi::font(st::small, true)).horizontalAdvance(text());
+		const auto width = std::min(_limit, words + 3 * st::inset);
+		return { width, QLabel::heightForWidth(width) };
+	}
+
+	// Told the width of the whole chat, which the line doesn't take.
+	int heightForWidth(int width) const override {
+		return QLabel::heightForWidth(std::min(width, sizeHint().width()));
+	}
+
+private:
+	const int _limit;
+
+};
+
 }
 
 QLabel *notice(const QString &text, int limit) {
-	const auto result = label(text, u"day"_q, true);
+	const auto result = new Notice(limit);
+	result->setTextFormat(Qt::PlainText);
+	result->setProperty("kind", u"day"_q);
+	result->setWordWrap(true);
+	result->setText(text);
+	result->setMinimumWidth(st::gap);
 	result->setAlignment(Qt::AlignCenter);
-	const auto wide = QFontMetrics(ChatUi::font(st::small, true)).horizontalAdvance(text);
-	result->setMinimumWidth(std::min(limit, wide + 3 * st::inset));
 	return result;
 }
 

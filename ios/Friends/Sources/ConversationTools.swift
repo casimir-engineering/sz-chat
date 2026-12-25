@@ -174,6 +174,9 @@ struct ChatDestination: Hashable {
     /// One of the person's own folders instead of a chat.
     var folder: String? = nil
     var archive = false
+    var channel: String? = nil
+    /// The page about it instead of the chat, the folder or the channel itself.
+    var info = false
 }
 
 /// Local search results can overlap when a new message arrives between two

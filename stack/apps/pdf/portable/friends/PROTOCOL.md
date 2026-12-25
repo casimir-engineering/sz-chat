@@ -765,7 +765,9 @@ key arrives: ADR 0001): `state` is
 `unverified` from that moment, nothing is sent to them, and `verification` already has the new key's code. Verifying
 again takes comparing again; continuing does not bring it back, and its action carries a `confirm` that says what the
 person risks. It also appears, without a code to compare, when something came in the friend's name that their key did not
-sign: then `accept_key_change` ("Continue anyway") is `secondary`, and its `confirm` says to ask them first. `auto_accept.available` is false for blocked people. Delete
+sign: then `accept_key_change` ("Continue anyway") is `secondary`, and its `confirm` says to ask them first. After that
+`comparison_code` stays `null` and `mark_verified` is `stale` until the friend has been connected; then the code appears
+by itself. `auto_accept.available` is false for blocked people. Delete
 chat history comes first in `actions`, for anyone whose details show: `delete_history` with the details'
 `conversation_id`, behind a `confirm` that says what goes (the messages and file history with that person, from this
 Mac, and anything still waiting to go to them) and what stays (the person as friend or blocked, their own copy, files

@@ -13,6 +13,8 @@ struct PersonRef: Identifiable {
 struct PersonProfile: View {
     let person: PersonRef
     let message: (String) -> Void
+    /// Opened from the chat of two itself, so there is always one to go to.
+    var ownChat = false
     @EnvironmentObject private var core: Friends
     @State private var facts: JSON = [:]
 
@@ -25,7 +27,7 @@ struct PersonProfile: View {
     var body: some View {
         let name = facts.text("name").nonempty ?? person.name
         let here = facts.text("group_name")
-        let chat = facts.text("conversation_id")
+        let chat = ownChat ? person.conversation : facts.text("conversation_id")
         let friendsID = facts.text("friends_id")
         let other = !facts.flag("self") && !facts.flag("blocked")
         List {
@@ -59,7 +61,7 @@ struct PersonProfile: View {
                 }
             }
         }
-        .screen("Profile of a person",title:"").navigationBarTitleDisplayMode(.inline)
+        .screen("Profile of a person",title:ownChat ? "Contact info" : "").navigationBarTitleDisplayMode(.inline)
         .task(id:core.ready) {
             guard core.ready else { return }
             var fields: JSON = ["conversation_id":person.conversation]
@@ -94,8 +96,11 @@ struct PersonPicture: View {
     private var path: String { avatar.text("kind") == "image" ? avatar.text("path") : "" }
 
     var body: some View {
-        Button { whole = true } label: { Avatar(row:["avatar":avatar],size:128) }
-            .buttonStyle(.plain).disabled(path.isEmpty).accessibilityHidden(path.isEmpty).accessibilityLabel("Photo")
+        Group {
+            let picture = Avatar(row:["avatar":avatar],size:132)
+            // A disabled button would be pale.
+            if path.isEmpty { picture } else { Button { whole = true } label: { picture }.buttonStyle(.plain).accessibilityLabel("Photo") }
+        }
             .coveredSheet(isPresented:$whole) {
                 NavigationStack {
                     ZStack {

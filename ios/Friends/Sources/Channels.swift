@@ -205,13 +205,14 @@ struct ChannelIcon: View {
 struct ChannelRows: View {
     @EnvironmentObject private var core: Friends
     let query: String
+    let info: (String) -> Void
     let choose: (String) -> Void
 
     var body: some View {
         ForEach(core.channels.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }) { channel in
             Button { choose(channel.id) } label: {
                 HStack(spacing:12) {
-                    ChannelIcon()
+                    RowPicture(open:{ info(channel.id) }) { ChannelIcon() }
                     VStack(alignment:.leading,spacing:4) {
                         Text(verbatim:channel.name).font(.headline).lineLimit(1)
                         if !channel.preview.isEmpty {
@@ -227,7 +228,7 @@ struct ChannelRows: View {
                     }
                     Image(systemName:"chevron.right").shown().font(.caption.bold()).foregroundStyle(.tertiary)
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(.plain).rowPage("Channel info") { info(channel.id) }
         }
     }
 }
@@ -331,16 +332,7 @@ struct ChannelView: View {
             Button("Cancel",role:.cancel) {}
         } message: { item in Text(item.unsent ? "It hasn’t been sent to anyone." : "It’s deleted for everyone in this channel.") }
         .modifier(MarkDialogs(marking:$marking,asked:$asked,words:$words) { mark($0,done:true) })
-        .alert("Remove \(channel?.name ?? "") from your chats?",isPresented:$leaving) {
-            Button("Remove",role:.destructive) {
-                core.call("channel_remove",["channel_id":id]) { _ in
-                    core.edit { $0.forget(FeedbackChannel.draft(id)) }
-                    ChannelPicture.remove(id)
-                    dismiss()
-                }
-            }
-            Button("Cancel",role:.cancel) {}
-        } message: { Text("To read it again, scan its QR code.") }
+        .modifier(LeaveChannel(id:id,name:channel?.name ?? "",asking:$leaving) { dismiss() })
         .onChange(of:core.feedbackRevision,initial:true) { _,_ in
             refresh()
             if earlier, let first = items.first(where:{ $0.n != nil })?.n { load(before:first) }

@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 
 private final class InviteSearch: ObservableObject {
@@ -185,19 +184,22 @@ struct NewGroup: View {
     }
 }
 
-struct GroupMembers: View {
+/// The page behind a group’s picture and name.
+struct GroupInfo: View {
+    let id: String
+    /// The group in the list, known before the rest of it is.
+    let row: JSON
     let message: (String) -> Void
     @EnvironmentObject private var core: Friends
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var phase
 
     @State private var query = ""
     @State private var pages: GroupRoster?
     @State private var loading = false
     @State private var pageError = false
     @State private var revision = UUID()
-    private var roster: GroupRoster { pages ?? GroupRoster(core.chat) }
-    private var guest: Bool { core.chat.text("distribution") == "owner" && !core.chat.flag("is_creator") }
+    private var chat: JSON { core.chat.text("conversation_id") == id ? core.chat : [:] }
+    private var roster: GroupRoster { pages ?? GroupRoster(chat) }
+    private var guest: Bool { chat.text("distribution") == "owner" && !chat.flag("is_creator") }
 
     private func loadPage() {
         guard !loading, let fields = roster.request else { return }
@@ -211,78 +213,81 @@ struct GroupMembers: View {
         }, done:{ reply in
             guard ticket == revision else { return }
             var result = roster
-            if result.append(reply,for:core.chat.text("conversation_id")) { pages = result }
+            if result.append(reply,for:id) { pages = result }
             else { pageError = true }
             loading = false
         })
     }
 
+    private static func state(_ member: JSON) -> String {
+        if member.flag("needs_update") { return "Needs to update SZ Chat first" }
+        return member.flag("declined") ? "Declined" : member.flag("creator") ? "Creator" : member.flag("joined") ? "Joined" : "Invited"
+    }
+
     var body: some View {
-        NavigationStack {
-            List {
-                let members = roster.people.filter { PickMatch.matches(query,$0.flag("self") ? "You" : $0.text("name")) }
-                Section {
-                    GroupIdentity()
-                    if guest {
-                        Words("Only you and the creator appear here. Other members can see who wrote each message.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    } else if roster.more {
-                        Text("Showing \(roster.people.count) people. Search covers loaded pages.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                TranslateChat(id:core.chat.text("conversation_id"))
-                Section(guest ? "Creator and you" : "Members") {
-                    PickSearch(query:$query,count:roster.people.count)
-                    if members.isEmpty && !query.isEmpty { NothingFound() }
-                    ForEach(members.indices, id:\.self) { i in
-                        let member = members[i]
-                        let label = Label {
-                            VStack(alignment:.leading, spacing:4) {
-                                Text(verbatim:member.flag("self") ? "You" : member.text("name"))
-                                Text(member.flag("declined") ? "Declined" : member.flag("creator") ? "Creator" : member.flag("joined") ? "Joined" : "Invited").font(.caption).foregroundStyle(.secondary)
-                            }
-                        } icon: { Image(systemName:member.flag("joined") ? "person.fill.checkmark" : "person").shown() }
-                        if member.text("conversation_id").isEmpty { label } else {
-                            NavigationLink {
-                                PersonProfile(person:PersonRef(conversation:core.chat.text("conversation_id"),member:member.text("conversation_id"),
-                                                               name:member.text("name")),message:message)
-                            } label: { label }
-                        }
-                    }
-                }
-                if roster.more {
-                    Button {
-                        loadPage()
-                    } label: {
-                        HStack {
-                            Text(pageError ? "Try loading more people again" : "Load more people")
-                            if loading { ProgressView() }
-                        }
-                    }
-                    .disabled(loading)
+        List {
+            let members = roster.people.filter { PickMatch.matches(query,$0.flag("self") ? "You" : $0.text("name")) }
+            Section {
+                GroupIdentity(id:id,chat:chat,row:row) { message(id) }
+                if guest {
+                    Words("Only you and the creator appear here. Other members can see who wrote each message.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if roster.more {
+                    Text("Showing \(roster.people.count) people. Search covers loaded pages.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            .onChange(of:core.chat.text("audience_label")) { _,_ in
-                pages = nil
-                revision = UUID()
-                loading = false
-                pageError = false
+            TranslateChat(id:id)
+            if chat.isEmpty { ProgressView().frame(maxWidth:.infinity).listRowBackground(Color.clear) }
+            else { Section(guest ? "Creator and you" : "Members") {
+                PickSearch(query:$query,count:roster.people.count)
+                if members.isEmpty && !query.isEmpty { NothingFound() }
+                ForEach(members.indices, id:\.self) { i in
+                    let member = members[i]
+                    let label = Label {
+                        VStack(alignment:.leading, spacing:4) {
+                            Text(verbatim:member.flag("self") ? "You" : member.text("name"))
+                            Text(Self.state(member)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    } icon: { Image(systemName:member.flag("joined") ? "person.fill.checkmark" : "person").shown() }
+                    if member.text("conversation_id").isEmpty { label } else {
+                        NavigationLink {
+                            PersonProfile(person:PersonRef(conversation:id,member:member.text("conversation_id"),
+                                                           name:member.text("name")),message:message)
+                        } label: { label }
+                    }
+                }
+            } }
+            if roster.more {
+                Button {
+                    loadPage()
+                } label: {
+                    HStack {
+                        Text(pageError ? "Try loading more people again" : "Load more people")
+                        if loading { ProgressView() }
+                    }
+                }
+                .disabled(loading)
             }
-            .onDisappear { revision = UUID() }
-            .screen("Group members",title:ScreenCover.own(guest ? "Group details" : "Members"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button(words:"Done") { dismiss() } }
         }
-        .overlay { if phase != .active { Color(uiColor:.systemBackground).ignoresSafeArea() } }
-        .onChange(of:core.ready) { _, ready in if !ready { dismiss() } }
+        .onChange(of:chat.text("audience_label")) { _,_ in
+            pages = nil
+            revision = UUID()
+            loading = false
+            pageError = false
+        }
+        .screen("Group info").navigationBarTitleDisplayMode(.inline)
     }
 }
 
 /// A group’s picture and name. Its creator changes them here.
 private struct GroupIdentity: View {
+    let id: String
+    let chat: JSON
+    let row: JSON
+    let message: () -> Void
     @EnvironmentObject private var core: Friends
-    @State private var picked: PhotosPickerItem?
+    @State private var painting = false
     @State private var naming = false
     @State private var name = ""
     /// The name typed is kept when it couldn’t be saved.
@@ -290,59 +295,53 @@ private struct GroupIdentity: View {
     @State private var busy = false
     @State private var problem: String?
 
-    private func change(_ fields: JSON, failed: String, done: @escaping (Bool) -> Void = { _ in }) {
-        guard !busy, let group = GroupChat.rawID(core.chat.text("conversation_id")) else { return }
-        busy = true
+    private func change(_ fields: JSON, done: @escaping (String?) -> Void) {
+        guard let group = GroupChat.rawID(id) else { return }
         core.call("change_group",fields.merging(["group_id":group]) { a,_ in a },showResultMessage:false,failure:{ error in
-            busy = false
-            problem = GroupChat.reason(error.text("code")) ?? failed
-            done(false)
-        }) { _ in busy = false; done(true) }
-    }
-
-    private func paint(_ photo: ProfilePhoto?) {
-        change(["picture":Friends.choice(photo)],failed:"Couldn’t change the picture. Try again.")
+            done(GroupChat.reason(error.text("code")) ?? "")
+        }) { _ in done(nil) }
     }
 
     var body: some View {
-        let chat = core.chat
-        let title = chat.object("header").text("title")
+        let header = core.visibleChat(id).object("header")
+        let title = header.text("title").nonempty ?? row.text("title")
         let features = core.changesGroups ? chat["features"] as? [String] ?? [] : []
-        let pictured = !chat.object("avatar").isEmpty
+        let avatar = chat.isEmpty ? row.object("avatar") : chat.object("avatar")
+        let picture = { Avatar(row:["conversation_id":id,"avatar":avatar],size:$0) }
         VStack(spacing:10) {
-            Avatar(row:["conversation_id":chat.text("conversation_id"),"avatar":chat.object("avatar")],size:96)
+            if features.contains("picture") { ChangeablePicture(size:132,change:{ painting = true }) { picture(132) } } else { picture(132) }
             Text(verbatim:title).font(.title2.bold()).multilineTextAlignment(.center)
-            Text(verbatim:chat.text("audience_label")).foregroundStyle(.secondary)
-            if features.contains("rename") {
-                Button(words:"Rename group") {
-                    if !unsaved { name = title }
-                    naming = true
-                }
-            }
-            if features.contains("picture") {
-                HStack(spacing:20) {
-                    PhotosPicker(selection:$picked,matching:.images) { Words(pictured ? "Change picture" : "Choose picture") }
-                    if pictured { Button(words:"Remove picture") { paint(nil) } }
+            Text(verbatim:header.text("subtitle")).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            HStack(spacing:20) {
+                Button(action:message) { Label("Message",systemImage:"bubble.left").shown() }
+                if features.contains("rename") {
+                    Button(words:"Rename group") {
+                        if !unsaved { name = title }
+                        naming = true
+                    }
                 }
             }
         }
         .buttonStyle(.borderless).disabled(busy).frame(maxWidth:.infinity).padding(.vertical,8)
-        .task(id:picked) {
-            guard let item = picked else { return }
-            let photo = await item.portrait()
-            guard !Task.isCancelled else { return }
-            picked = nil
-            if let photo { paint(photo) } else { problem = "Couldn’t open that picture. Choose another one." }
+        .coveredSheet(isPresented:$painting) {
+            PictureSheet(name:title,own:!avatar.isEmpty,picture:picture) { photo,done in
+                change(["picture":Friends.choice(photo)]) { done($0 == nil) }
+            }
         }
         .alert("Rename group",isPresented:$naming) {
             TextField("Group name",text:$name)
             Button("Cancel",role:.cancel) { unsaved = false }
             Button("Save") {
                 unsaved = true
-                change(["title":name.trimmingCharacters(in:.whitespacesAndNewlines)],failed:"Couldn’t rename the group. Try again.") { unsaved = !$0 }
+                busy = true
+                change(["title":name.trimmingCharacters(in:.whitespacesAndNewlines)]) { failed in
+                    busy = false
+                    unsaved = failed != nil
+                    problem = failed.map { $0.nonempty ?? "Couldn’t rename the group. Try again." }
+                }
             }.disabled(!GroupChat.valid(name,count:2,direct:false))
         } message: { Text("Everyone in the group sees this name.") }
-        .onChange(of:name) { _,text in if text.unicodeScalars.count > 80 { name = String(String.UnicodeScalarView(text.unicodeScalars.prefix(80))) } }
+        .onChange(of:name) { _,text in if text.unicodeScalars.count > 80 { name = text.cut(80) } }
         .alert("Group",isPresented:Binding(get:{ problem != nil },set:{ if !$0 { problem = nil } })) {
             Button("OK") { problem = nil }
         } message: { Text(problem ?? "") }
@@ -352,7 +351,7 @@ private struct GroupIdentity: View {
 struct GroupInvitation: View {
     @EnvironmentObject private var core: Friends
     let id: String
-    @Binding var members: Bool
+    let review: () -> Void
     @State private var confirming = false
     @State private var waiting = false
     var body: some View {
@@ -362,11 +361,11 @@ struct GroupInvitation: View {
             if core.chat.text("distribution") == "owner" {
                 Text(verbatim:core.chat.text("audience_label")).font(.subheadline.bold())
                 Text(GroupChat.guestNote).font(.callout)
-                Button(words:"Group details") { members = true }
+                Button(words:"Group details",action:review)
             } else {
                 Words("Everyone must accept before chatting. After setup you can chat directly without the creator online.")
                     .font(.callout)
-                Button(words:"Review members") { members = true }
+                Button(words:"Review members",action:review)
             }
             HStack {
                 Button(words:"Decline", role:.destructive) { confirming = true }.buttonStyle(.bordered)

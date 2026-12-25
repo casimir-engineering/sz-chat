@@ -57,14 +57,19 @@ private struct Root: View {
 
     var body: some View {
         NavigationStack(path:$path) {
-            ChatList(target:target,openFolder:{ path.append(ChatDestination(folder:$0)) }) { path.append(ChatDestination(conversation: $0)) }
-                .navigationDestination(for: ChatDestination.self) {
-                    if $0.archive {
-                        ChatList(archive:true,leave:{ path.removeAll(where:\.archive) }) { path.append(ChatDestination(conversation: $0)) }
-                    } else if let folder = $0.folder {
-                        ChatList(folder:folder,leave:{ path.removeAll { $0.folder == folder } }) { path.append(ChatDestination(conversation: $0)) }
+            ChatList(target:target,go:{ path.append($0) })
+                .navigationDestination(for: ChatDestination.self) { place in
+                    if place.info {
+                        InfoPage(place,removed:{ path.removeAll { $0 == place || place.folder != nil && $0.folder == place.folder } }) {
+                            path.append(ChatDestination(conversation:place.conversation,channel:place.channel))
+                        }
+                    } else if let channel = place.channel { ChannelView(id:channel) }
+                    else if place.archive {
+                        ChatList(archive:true,leave:{ path.removeAll(where:\.archive) },go:{ path.append($0) })
+                    } else if let folder = place.folder {
+                        ChatList(folder:folder,leave:{ path.removeAll { $0.folder == folder } },go:{ path.append($0) })
                     } else {
-                        Chat(id: $0.conversation, initialMessage: $0.message).id($0.conversation)
+                        Chat(id: place.conversation, initialMessage: place.message).id(place.conversation)
                     }
                 }
         }
@@ -80,6 +85,7 @@ private struct Root: View {
         .modifier(AppearanceModifier())
         .modifier(FeedbackCover())
         .onReceive(core.alertDestination) { destination in
+            if destination.isEmpty || path.first?.conversation != destination || path.first?.info == true { core.path += 1 }
             path = destination.isEmpty ? [] : [ChatDestination(conversation: destination)]
         }
         .onChange(of:core.appLaunch) { _,app in if app != nil { path = [] } }
@@ -122,18 +128,16 @@ private struct ChatRow: Identifiable {
 }
 
 struct ChatList: View {
-    let open: (String) -> Void
+    private let go: (ChatDestination) -> Void
     /// Set where one folder's chats are shown on their own.
     private let currentFolder: String?
     private let showArchive: Bool
-    private let openFolder: (String) -> Void
     private let leave: () -> Void
     @State private var creating = false
     @State private var adding: String?
 
-    init(target: ScanTarget? = nil, folder: String? = nil, archive: Bool = false, openFolder: @escaping (String) -> Void = { _ in }, leave: @escaping () -> Void = {}, open: @escaping (String) -> Void) {
-        self.open = open
-        self.openFolder = openFolder
+    init(target: ScanTarget? = nil, folder: String? = nil, archive: Bool = false, leave: @escaping () -> Void = {}, go: @escaping (ChatDestination) -> Void) {
+        self.go = go
         self.leave = leave
         currentFolder = folder
         showArchive = archive
@@ -255,7 +259,7 @@ struct ChatList: View {
     @ViewBuilder private func chatItem(_ entry: ChatRow) -> some View {
         if selecting {
             if entry.id != "you", !entry.id.hasPrefix("request:"), !entry.data.flag("blocked") {
-                SelectableRow(id:entry.id,selected:$selected) { chatRow(entry) }.listRowBackground(Color.clear)
+                SelectableRow(id:entry.id,selected:$selected) { chatRow(entry,info:nil) }.listRowBackground(Color.clear)
             }
         } else { chatLink(entry) }
     }
@@ -282,10 +286,10 @@ struct ChatList: View {
             if core.supportsPlugins && !selecting && !showArchive && home {
                 AppDirectoryRows(query:query,manage:$manage)
             }
-            if !selecting && !showArchive && home { ChannelRows(query:query) { channel = $0 } }
+            if !selecting && !showArchive && home { ChannelRows(query:query,info:{ go(ChatDestination(channel:$0,info:true)) }) { channel = $0 } }
             ForEach(entries) {
                 switch $0 {
-                case .folder(let folder,let chats): FolderRow(folder:folder,chats:chats)
+                case .folder(let folder,let chats): FolderRow(folder:folder,chats:chats) { go(ChatDestination(folder:folder.id,info:true)) }
                 case .chat(let entry): chatItem(entry)
                 }
             }
@@ -343,9 +347,7 @@ struct ChatList: View {
                 ContentUnavailableView {
                     Label("No chats here",systemImage:"folder").shown()
                 } actions: {
-                    Button(words:"Edit folder") {
-                        if let book = core.folderBook { editor = FolderEdit(book:book,folder:folder,selected:folder.ids) }
-                    }
+                    Button(words:"Edit folder") { go(ChatDestination(folder:folder.id,info:true)) }
                 }
             } else if (core.appsReady && core.apps.isEmpty) && home && !selecting && rows.isEmpty && folders.isEmpty && archivedCount == 0 && !showArchive && core.channels.isEmpty && core.openConnections.isEmpty && core.list.rows("join_requests").isEmpty {
                 if query.isEmpty {
@@ -375,7 +377,7 @@ struct ChatList: View {
         } message: { entry in Text("It stays in \(entry.data.object("app").text("name")). A new message brings it back here.") }
         .navigationDestination(item:$adding) { AddFriend(id:$0) }
         .navigationDestination(item:$channel) { ChannelView(id:$0) }
-        .coveredSheet(isPresented:$creating) { NewGroup(open:open) }
+        .coveredSheet(isPresented:$creating) { NewGroup { go(ChatDestination(conversation:$0)) } }
         // At the top: from the bottom it would slide over the message field of a chat being opened.
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
         .coveredSheet(item:$editor) { FolderEditor(edit:$0) }
@@ -420,9 +422,7 @@ struct ChatList: View {
                 } else if let folder = chosen {
                     Menu {
                         Button { selecting = true } label: { Label("Select chats",systemImage:"checkmark.circle").shown() }
-                        Button {
-                            if let book = core.folderBook { editor = FolderEdit(book:book,folder:folder,selected:folder.ids) }
-                        } label: { Label("Edit folder",systemImage:"folder").shown() }
+                        Button { go(ChatDestination(folder:folder.id,info:true)) } label: { Label("Edit folder",systemImage:"folder").shown() }
                     } label: { Words("Edit") }
                 } else {
                     if core.supportsFolders {
@@ -475,7 +475,7 @@ struct ChatList: View {
             if let error { core.notice = error }
             else {
                 finishSelection()
-                if !inside { openFolder(folder.id) }
+                if !inside { go(ChatDestination(folder:folder.id)) }
             }
         }
     }
@@ -524,12 +524,14 @@ struct ChatList: View {
         }
     }
 
-    private func chatRow(_ entry: ChatRow) -> some View {
+    private func chatRow(_ entry: ChatRow, info: (() -> Void)?) -> some View {
         let row = entry.data
         let pinned = core.local.pinned.contains(entry.id)
         let draft = core.local.drafts[entry.id]
         return HStack(spacing: 12) {
-            Avatar(row: row, marked: activeApp == nil)
+            RowPicture(open:info) {
+                Avatar(row: row, marked: activeApp == nil)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(row.text("title")).font(.headline).lineLimit(1)
@@ -564,7 +566,9 @@ struct ChatList: View {
 
     private func chatLink(_ entry: ChatRow) -> some View {
         let pinned = core.local.pinned.contains(entry.id)
-        return NavigationLink(value: ChatDestination(conversation:entry.id)) { chatRow(entry) }
+        let info = InfoPage.has(entry.data) ? { go(ChatDestination(conversation:entry.id,info:true)) } : nil
+        return NavigationLink(value: ChatDestination(conversation:entry.id)) { chatRow(entry,info:info) }
+            .rowPage(GroupChat.rawID(entry.id) != nil || entry.data.flag("group") ? "Group info" : "Contact info",info)
             .contextMenu {
                 if entry.id != "you", !entry.id.hasPrefix("request:"), !entry.data.flag("blocked") { folderOptions(entry.id) }
                 if LinkedChat.quiets(entry.data) { chatOptions(entry) }

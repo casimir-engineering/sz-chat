@@ -4,7 +4,8 @@ struct RouterModel: Identifiable, Equatable {
     let id: String
     let name: String
     let maker: String
-    let price: String
+    var price: String
+    var detail: String { [maker,price].filter { !$0.isEmpty }.joined(separator:" · ") }
 
     /// Models the assistant can use: they read and write text, and nothing else comes out.
     static func read(_ data: Data) -> [RouterModel]? {
@@ -15,18 +16,23 @@ struct RouterModel: Identifiable, Equatable {
                 && (kinds["input_modalities"] as? [String] ?? []).contains("text")
                 && $0.text("id").contains("/") && !$0.text("name").isEmpty
         }
+        return list(usable) { price($0.object("pricing")) }
+    }
+
+    /// By maker and name, each once.
+    static func list(_ rows: [JSON], price: (JSON) -> String = { _ in "" }) -> [RouterModel] {
         var makers = [String:String]()
-        for row in usable {
+        for row in rows {
             let parts = split(row.text("name"))
             if !parts.maker.isEmpty { makers[family(row.text("id"))] = parts.maker }
         }
         var seen = Set<String>()
-        return usable.compactMap { row in
+        return rows.compactMap { row in
             let id = row.text("id")
             guard seen.insert(id).inserted else { return nil }
             let parts = split(row.text("name"))
             return RouterModel(id:id,name:parts.name,maker:parts.maker.isEmpty ? makers[family(id)] ?? "" : parts.maker,
-                               price:price(row.object("pricing")))
+                               price:price(row))
         }.sorted {
             let order = $0.maker.localizedStandardCompare($1.maker)
             return order == .orderedSame ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : order == .orderedAscending
@@ -59,26 +65,30 @@ struct RouterModel: Identifiable, Equatable {
 }
 
 /// OpenRouter's public list. No key goes with it, and it is kept only until the app closes.
-@MainActor final class RouterModels: ObservableObject {
+@MainActor class RouterModels: ObservableObject {
     static let shared = RouterModels()
-    @Published private(set) var models: [RouterModel]?
+    @Published var models: [RouterModel]?
     @Published private(set) var failed = false
     private var loading = false
+    /// What the prices mean, above the list.
+    var note: StaticString { "Prices are for a million tokens, about 750,000 words. Long requests can cost more." }
+    /// A name that isn't in the list can be used too.
+    var typed: Bool { true }
+
+    func fetch() async throws -> [RouterModel] { RouterModel.read(try await AssistantNetwork.models()) ?? [] }
 
     func load() async {
         guard models == nil, !loading else { return }
         loading = true
         failed = false
         defer { loading = false }
-        if let data = try? await AssistantNetwork.models(), let found = RouterModel.read(data), !found.isEmpty {
-            models = found
-        } else { failed = true }
+        if let found = try? await fetch(), !found.isEmpty { models = found } else { failed = !Task.isCancelled }
     }
 }
 
 struct ModelPicker: View {
     @Binding var model: String
-    @ObservedObject private var list = RouterModels.shared
+    @ObservedObject var list = RouterModels.shared
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
 
@@ -92,7 +102,7 @@ struct ModelPicker: View {
     }
 
     private func entry(_ model: RouterModel) -> Entry {
-        Entry(id:model.id,title:model.name,detail:[model.maker,model.price].filter { !$0.isEmpty }.joined(separator:" · "))
+        Entry(id:model.id,title:model.name,detail:model.detail)
     }
 
     var body: some View {
@@ -102,7 +112,7 @@ struct ModelPicker: View {
                 let all = (chosen.map { [$0] } ?? []) + models.filter { $0.id != model }.map(entry)
                 let shown = all.filter { PickMatch.matches(query,$0.words) }
                 Section { PickSearch(query:$query,count:all.count) } footer: {
-                    Words("Prices are for a million tokens, about 750,000 words. Long requests can cost more.")
+                    Words(list.note)
                 }
                 Section {
                     if shown.isEmpty { NothingFound() }
@@ -124,7 +134,7 @@ struct ModelPicker: View {
                 }
             } else if list.failed {
                 Section {
-                    Words("Couldn’t load the models. You can still type a name.")
+                    if list.typed { Words("Couldn’t load the models. You can still type a name.") } else { Words("Couldn’t load the models.") }
                     Button(words:"Retry") { Task { await list.load() } }
                 }
             } else { ProgressView().frame(maxWidth:.infinity).padding() }

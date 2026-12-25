@@ -453,8 +453,8 @@ struct TranslationSettings: View {
                 }
             } header: { Words("OpenRouter") } footer: {
                 if own.key.isEmpty {
-                    Words("Create a key at openrouter.ai/keys. It’s saved only on this device, and your translations use its credit.")
-                } else { Words("Your key is saved only on this device, and your translations use its credit.") }
+                    Words("Create a key at openrouter.ai/keys. It’s saved only on this device. Translations and pictures you generate use its credit.")
+                } else { Words("Your key is saved only on this device. Translations and pictures you generate use its credit.") }
             }
         }
     }

@@ -208,6 +208,10 @@ final class Friends: ObservableObject {
     private func publishFocus() {
         guard ready, canSetFocus else { return }
         let next = sceneActive ? selected : nil
+        focus(on: covered || !reading ? nil : next)
+    }
+
+    private func focus(on next: String?) {
         guard focusedThread != next else { return }
         focusedThread = next
         if let next {
@@ -390,7 +394,7 @@ final class Friends: ObservableObject {
             supportsOwnerGroups = (frame["capabilities"] as? [String] ?? []).contains("groups.owner")
             changesGroups = supportsGroups && (frame["capabilities"] as? [String] ?? []).contains("groups.change")
             if supportsGroups { call("subscribe", ["view": "groups"]) }
-            if let selected { open(selected) }
+            if let selected { open(selected,reading:reading) }
             #if LOCAL_ONLY || targetEnvironment(simulator)
             if !ProcessInfo.processInfo.arguments.contains("-noDiscovery") { call("activate") }
             #else
@@ -480,6 +484,7 @@ final class Friends: ObservableObject {
             case "conversation_preview":
                 let id = data.text("conversation_id")
                 if warm[id] != nil { previews[id] = data }
+                if !reading && selected == id && GroupChat.rawID(id) == nil { chat = data }
             case "join": join = data
             case "settings":
                 settings = data
@@ -553,9 +558,32 @@ final class Friends: ObservableObject {
 
     /// The screen that shows the open chat. iOS can build it again before the first one is gone.
     private var shownBy: UUID?
+    /// Counts how often all open pages made room for another chat, and at which count the open chat’s screen was made.
+    var path = 0
+    private var shownPath = 0
+    /// An older screen that appeared meanwhile. It gets its chat back if it is still there afterwards.
+    private var waiting: (screen: UUID, open: () -> Void)?
 
-    func open(_ id: String, at message: String? = nil, by screen: UUID? = nil) {
-        PrivateNotifications.shared.clear(id)
+    /// False when only a page about the chat was opened, not its messages. They stay unread.
+    private var reading = true
+    /// A page lies over the messages.
+    private var covered = false
+
+    /// Without effect once another chat was opened.
+    @discardableResult func cover(_ id: String, _ on: Bool, by screen: UUID) -> Bool {
+        guard selected == id, screen == shownBy else { return false }
+        covered = on
+        publishFocus()
+        return true
+    }
+
+    func open(_ id: String, at message: String? = nil, by screen: UUID? = nil, since path: Int = 0, reading: Bool = true) {
+        if let screen, screen != shownBy, path < shownPath, selected != nil {
+            // It appears once more while it makes room for the chat that is open now.
+            waiting = (screen, { [weak self] in self?.open(id, at: message, by: screen, since: path, reading: reading) })
+            return
+        }
+        if reading { PrivateNotifications.shared.clear(id) }
         if selected == id {
             // Keep the previous page on screen while the helper locates a hit.
             if ready, let conversation { forget(conversation) }
@@ -565,8 +593,15 @@ final class Friends: ObservableObject {
         } else if let selected {
             close(selected)
         }
-        if let screen { shownBy = screen }
+        if let screen {
+            shownBy = screen
+            shownPath = path
+            waiting = nil
+            covered = false
+        }
         selected = id
+        self.reading = reading
+        if !reading && chat.isEmpty, let preview = previews[id] { chat = preview }
         publishFocus()
         let request = selection
         if ready {
@@ -577,9 +612,15 @@ final class Friends: ObservableObject {
                 guard supportsGroups else { return }
                 intent = "subscribe"
                 fields = ["view":"group_conversation", "params":HistorySearch.groupParams(group: raw, message: message)]
+            } else if !reading {
+                guard canPreview else { return }
+                intent = "subscribe"
+                fields = ["view":"conversation_preview", "params":["conversation_id":id]]
             }
             call(intent, fields, failure: { [weak self] error in
                 guard let self, self.selection == request else { return }
+                // The page says itself what is missing.
+                guard reading else { return }
                 if message != nil {
                     self.open(id)
                     self.notice = "This message is no longer available."
@@ -589,20 +630,24 @@ final class Friends: ObservableObject {
             }) { [weak self] result in
                 if self?.selection != request && self?.conversation != result.text("subscription") {
                     self?.forget(result.text("subscription"))
-                }
+                } else if !reading { self?.conversation = result.text("subscription").nonempty }
             }
         }
     }
 
     /// A chat that leaves the screen late must not close the one opened after it.
     func close(_ id: String, by screen: UUID? = nil) {
+        if let screen, waiting?.screen == screen { waiting = nil }
         guard selected == id, screen == nil || screen == shownBy else { return }
         if ready, let conversation { forget(conversation) }
         selection = UUID()
         selected = nil
+        reading = true
+        covered = false
         publishFocus()
         conversation = nil
         chat = [:]
+        waiting?.open()
     }
 
     func earlier() {
