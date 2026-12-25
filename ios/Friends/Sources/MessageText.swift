@@ -117,16 +117,27 @@ private struct CodeBlock: View {
     }
 }
 
-/// How large to draw a message of one to three emoji and nothing else, or nil for any other.
+/// How large to draw a message of one to three emoji and nothing else, or nil for any other. The same on every device.
 enum LargeEmoji {
     static func size(_ raw: String) -> CGFloat? {
-        guard raw.utf16.count <= 60 else { return nil }
-        let text = raw.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard (1...3).contains(text.count), text.allSatisfy({ letter in
-            // A digit or a sign such as © counts only where it was asked for as a picture.
-            letter.unicodeScalars.first.map { $0.properties.isEmojiPresentation || $0.properties.isEmoji && letter.unicodeScalars.contains("\u{fe0f}") } ?? false
-        }) else { return nil }
-        return [48,40,32][text.count - 1]
+        guard raw.utf16.count <= 100 else { return nil }
+        let all = raw.filter { !$0.isWhitespace }
+        guard (1...3).contains(all.count), all.allSatisfy(counts) else { return nil }
+        return UIFontMetrics(forTextStyle:.body).scaledValue(for:[46,38,30][all.count - 1])
+    }
+
+    private static func counts(_ letter: Character) -> Bool {
+        guard let first = letter.unicodeScalars.first, first.properties.isEmoji, !"©®™".unicodeScalars.contains(first) else { return false }
+        // Digits, # and * are only signs, unless they stand on a key.
+        return first.value > 127 || letter.unicodeScalars.contains("\u{20e3}")
+    }
+
+    /// As it is drawn: a heart that came without the sign for its colors is red as well.
+    static func colored(_ raw: String) -> String {
+        raw.trimmingCharacters(in:.whitespacesAndNewlines).map { letter in
+            guard letter.unicodeScalars.count == 1, counts(letter), letter.unicodeScalars.first?.properties.isEmojiPresentation == false else { return String(letter) }
+            return String(letter) + "\u{fe0f}"
+        }.joined()
     }
 }
 

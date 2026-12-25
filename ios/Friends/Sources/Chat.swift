@@ -131,7 +131,7 @@ struct Chat: View {
     private func page(_ data: JSON, _ features: ChatFeatures) -> some View {
         let header = data.object("header")
         return messageHistory(data, features)
-        .overlay { if LinkedChat.outside(id) { emptyChat(data) } }
+        .overlay { if LinkedChat.outside(id) { emptyChat(data).modifier(ReadableOnPhoto()) } }
         .modifier(StickerNote())
         .background(Wallpaper(chat: true).ignoresSafeArea())
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -152,6 +152,7 @@ struct Chat: View {
             } else if data.object("composer").flag("visible") { composer(features) }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(BarOnPhoto())
         .screenMark("Chat")
         .scanButton()
         .toolbar {

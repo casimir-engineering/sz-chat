@@ -51,6 +51,7 @@ struct AppearanceModifier: ViewModifier {
             .environment(\.solar, sun)
             .preferredColorScheme(scheme)
             .animation(reduced ? nil : .easeInOut(duration: 0.24), value: sun)
+            .task { await ChatBackground.prepare() }
             .task(id: mode == .sunset && phase == .active) {
                 guard mode == .sunset, phase == .active else { return }
                 while !Task.isCancelled {
@@ -68,7 +69,7 @@ struct Wallpaper: View {
     let chat: Bool
 
     var body: some View {
-        colors.overlay { if chat { ChatPattern() } }
+        if chat { OwnBackground { colors } } else { colors }
     }
 
     @ViewBuilder private var colors: some View {
@@ -92,13 +93,7 @@ struct AppearancePane: View {
     var body: some View {
         List {
             Section {
-                VStack(spacing: 9) {
-                    ForEach(["in", "out"], id: \.self) { direction in
-                        MessageBubble(item: ["kind":"message", "direction":direction, "time_label":"12:30",
-                                             "text":direction == "in" ? "How does this look?" : "Just right."])
-                    }
-                }
-                .padding(12).background(Wallpaper(chat: true))
+                LookPreview().padding(12).background(Wallpaper(chat: true))
                 .listRowInsets(EdgeInsets())
                 .allowsHitTesting(false)
             }

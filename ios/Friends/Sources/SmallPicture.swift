@@ -53,7 +53,7 @@ enum SmallPicture {
         }.value
     }
 
-    private static func jpeg(_ image: CGImage, _ side: CGFloat) -> Data {
+    static func jpeg(_ image: CGImage, _ side: CGFloat) -> Data {
         let scale = min(1,side / CGFloat(max(image.width,image.height,1)))
         let size = CGSize(width:max(1,floor(CGFloat(image.width) * scale)),height:max(1,floor(CGFloat(image.height) * scale)))
         let format = UIGraphicsImageRendererFormat()

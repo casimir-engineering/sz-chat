@@ -38,10 +38,13 @@ final class FirstNew {
 }
 
 struct NewMessagesLine: View {
+    @AppStorage(ChatBackground.key) private var background = ""
     var body: some View {
         HStack(spacing:10) {
             Rectangle().frame(height:1).opacity(0.35)
             Words("New messages").font(.footnote.weight(.semibold)).fixedSize()
+                .padding(.horizontal,ChatBackground.isPhoto(background) ? 10 : 0).padding(.vertical,ChatBackground.isPhoto(background) ? 4 : 0)
+                .background { if ChatBackground.isPhoto(background) { Capsule().fill(.regularMaterial).shown() } }
             Rectangle().frame(height:1).opacity(0.35)
         }.foregroundStyle(.tint).padding(.vertical,4).accessibilityElement(children:.combine)
     }

@@ -41,6 +41,7 @@ struct AssistantChat: View {
         transcript
             .background(Wallpaper(chat:true).ignoresSafeArea())
             .safeAreaInset(edge:.bottom) { composer }
+            .modifier(BarOnPhoto())
             .screen("Assistant",title:session.active?.name ?? "Assistant").navigationBarTitleDisplayMode(.inline)
             .scanButton()
             .toolbar {

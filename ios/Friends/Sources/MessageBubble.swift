@@ -198,9 +198,9 @@ struct MessageBubble: View {
             let message = MessageContent(item)
             let end = MessageEnd(item,state:state(message))
             let named = !outgoing && !message.sender.isEmpty
-            let large = message.isFile || !message.quote.isEmpty || SharedCard(item) != nil ? nil : LargeEmoji.size(message.body)
-            let bare = message.sticker || large != nil
-            let inside = !bare && endsInWords(message) && end.isShort && !end.isEmpty
+            let large = message.isFile || SharedCard(item) != nil ? nil : LargeEmoji.size(message.body)
+            let bare = message.sticker || large != nil && message.quote.isEmpty
+            let inside = !bare && large == nil && endsInWords(message) && end.isShort && !end.isEmpty
             BubbleRow(outgoing:outgoing,place:place,item:named ? item : nil,openSender:openSender,failed:MessageEnd.failed(item),bare:bare) {
                 VStack(alignment: .leading, spacing: 4) {
                     if named && place.isFirst {
@@ -220,7 +220,7 @@ struct MessageBubble: View {
                     if let card = SharedCard(item) {
                         if !card.caption.isEmpty { MessageText(raw:card.caption,item:item.text("item_id")) }
                         MessageCard(card:card,resolve:resolveCard).keepsTaps()
-                    } else if let large { Text(verbatim:message.body.trimmingCharacters(in:.whitespacesAndNewlines)).font(.system(size:large)) }
+                    } else if let large { Text(verbatim:LargeEmoji.colored(message.body)).font(.system(size:large)) }
                     else if !message.body.isEmpty {
                         TranslatedText(item:item,text:message.body,original:original,whole:translated,tail:inside ? end.room : nil) { translation?($0) }
                     }

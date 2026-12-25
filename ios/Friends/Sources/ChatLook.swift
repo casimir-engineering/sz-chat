@@ -27,13 +27,12 @@ struct ChatPattern: View {
 struct MessageLook: View {
     @AppStorage(ChatLook.size) private var size = 17.0
     @AppStorage(ChatLook.corners) private var corners = 16.0
-    @AppStorage(ChatLook.pattern) private var pattern = true
 
     var body: some View {
         Section {
             slider("Message text size",$size,ChatLook.sizes)
             slider("Message corners",$corners,ChatLook.radii)
-            Toggle(words:"Wallpaper pattern",isOn:$pattern)
+            ChatBackgroundRow()
         }
     }
 
