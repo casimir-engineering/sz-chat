@@ -55,13 +55,13 @@ def answer(who, text, word):
     return toast, took
 
 
-def another():
+def another(text="Milk or sugar?"):
     script = """[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime] | Out-Null
 $x = New-Object Windows.Data.Xml.Dom.XmlDocument
 $x.LoadXml('<toast><visual><binding template="ToastGeneric"><text>Another program</text><text>Milk or sugar?</text></binding></visual><actions><input id="t" type="text" placeHolderContent="Reply"/><action content="Send" arguments="x" hint-inputId="t"/></actions><audio silent="true"/></toast>')
 $id = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show((New-Object Windows.UI.Notifications.ToastNotification $x))"""
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show((New-Object Windows.UI.Notifications.ToastNotification $x))""".replace("Milk or sugar?", text)
     subprocess.run(["powershell", "-NoProfile", "-Command", script])
 
 
@@ -91,6 +91,22 @@ def probe(when):
     except (COMError, TimeoutError, StopIteration, IndexError) as error:
         print(f"RESULT {when}: another program's notification: {type(error).__name__}", flush=True)
     return bool(took)
+
+
+def alone():
+    """Only another program's notification, again and again, on a computer without SZ Chat."""
+    from _ctypes import COMError
+    for turn in range(1, 31):
+        text = f"Milk or sugar {turn}?"
+        try:
+            another(text)
+            toast, took = answer("another", text, "Milk")
+            press(toast, "Send" if took else "Move this notification")
+            print(f"RESULT {turn}: took it at click {took or 'none'}", flush=True)
+        except (COMError, TimeoutError, StopIteration, IndexError) as error:
+            shot(f"none-{turn}")
+            print(f"RESULT {turn}: {type(error).__name__}", flush=True)
+        time.sleep(3)
 
 
 def main():
@@ -142,4 +158,4 @@ def main():
 
 
 if __name__ == "__main__":
-    probe(sys.argv[2]) if sys.argv[1] == "probe" else main()
+    alone() if sys.argv[1] == "alone" else probe(sys.argv[2]) if sys.argv[1] == "probe" else main()
