@@ -12,6 +12,7 @@ mod inputs;
 mod local;
 mod relay_hold;
 mod status;
+pub(super) use relay_hold::phone;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -247,6 +248,7 @@ impl State {
         }
         self.relay_hold_pass();
         self.send_statuses(now);
+        self.presence_pass();
         let signature = self.routes_signature();
         let event = signature != self.routes.signature;
         self.routes.signature = signature;
@@ -262,7 +264,7 @@ impl State {
         let status = self.routes.sent.values().filter_map(|s| s.due).min();
         let hold = self.relay_hold_wakeup();
         let next = [self.routes.next_due, status].into_iter().flatten().min().map(|at| at.saturating_duration_since(now));
-        next.into_iter().chain(hold).min()
+        next.into_iter().chain(hold).chain(self.presence_wakeup()).min()
     }
 
     /// What changes plans at once: sightings, sessions and lanes, STATUS, online tries, the host, the network.

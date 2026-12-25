@@ -96,7 +96,7 @@ fn fill(c: &Connection) -> Result<()> {
 }
 
 /// Another of the person's devices has to hear of `name`, with `value` or with what the store then says of it.
-fn tell(c: &Connection, name: &str, value: Option<&Value>) -> Result<()> {
+pub(super) fn tell(c: &Connection, name: &str, value: Option<&Value>) -> Result<()> {
     if installed(c) {
         c.execute(
             "INSERT INTO group_own(name,state,value) VALUES(?1,?2,?3)
@@ -190,7 +190,7 @@ fn untold(c: &Connection, name: &str) -> Result<bool> {
     Ok(c.query_row(sql, params![name, NEW], |r| r.get(0))?)
 }
 /// This device tells it as well, unless it told just that already. Of a group itself, that it is there is enough.
-fn told_by_me(c: &Connection, name: &str, value: Option<&Value>) -> Result<()> {
+pub(super) fn told_by_me(c: &Connection, name: &str, value: Option<&Value>) -> Result<()> {
     if !installed(c) || !several(c)? {
         return Ok(());
     }
@@ -325,9 +325,10 @@ pub(super) fn clear_one(c: &Connection, gid: &str) -> Result<()> {
     let posts = q.query_map(params![gid, NEWEST_CLEARED as i64], |r| r.get(0))?;
     let posts = posts.collect::<rusqlite::Result<Vec<String>>>()?;
     // A second deletion of an empty group takes nothing back from the first.
+    let lines = members::newest_line(c, gid)?;
     let value = match cleared_here(c, gid)?.filter(|_| posts.is_empty()) {
-        Some((at, posts)) => json!({ "at": at, "posts": posts }),
-        None => json!({ "at": at, "posts": posts }),
+        Some((at, posts)) => json!({ "at": at, "posts": posts, "lines": lines }),
+        None => json!({ "at": at, "posts": posts, "lines": lines }),
     };
     clear_group(c, gid, &value)?;
     if installed(c) {
@@ -341,15 +342,29 @@ pub(super) fn clear_one(c: &Connection, gid: &str) -> Result<()> {
 /// What `value` names of a group goes, on whichever device it was deleted.
 fn clear_group(c: &Connection, gid: &str, value: &Value) -> Result<()> {
     let Some((at, posts)) = cleared_value(value) else { return Ok(()) };
+    let lines = value["lines"].as_f64().unwrap_or(0.0).max(lines_cleared(c, gid)?);
     owner::keep(c, gid)?;
     c.execute("UPDATE group_history SET body='' WHERE gid=?1 AND body!='' AND pos<=?2", params![gid, at])?;
     for post in &posts {
         c.execute("UPDATE group_history SET body='' WHERE gid=?1 AND post=?2 AND body!=''", params![gid, post])?;
     }
     forget_cleared(c)?;
-    let value = json!({ "at": at, "posts": posts }).to_string();
+    let value = json!({ "at": at, "posts": posts, "lines": lines }).to_string();
     c.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)", params![cleared_key(gid), value])?;
     Ok(())
+}
+/// Until when the lines about who came and went are deleted.
+pub(super) fn lines_cleared(c: &Connection, gid: &str) -> Result<f64> {
+    let value: Option<String> =
+        c.query_row("SELECT value FROM meta WHERE key=?1", [cleared_key(gid)], |r| r.get(0)).optional()?;
+    let value: Value = value.and_then(|value| serde_json::from_str(&value).ok()).unwrap_or(Value::Null);
+    let of = |key: &str| value[key].as_f64().unwrap_or(0.0);
+    Ok(of("lines").max(of("at")).max(cleared_at(c)?))
+}
+/// Until when the person deleted their history.
+fn cleared_at(c: &Connection) -> Result<f64> {
+    let at: Option<String> = c.query_row("SELECT value FROM meta WHERE key=?1", [CLEARED], |r| r.get(0)).optional()?;
+    Ok(at.and_then(|at| at.parse().ok()).unwrap_or(0.0))
 }
 /// Others' messages of a group that match `which` (`?2` and `?3` are `a` and `b`), as [`post_key`].
 fn posts(c: &Connection, gid: &str, which: &str, a: i64, b: i64) -> Result<Vec<String>> {
@@ -872,6 +887,7 @@ pub(in crate::store) fn friend_chain(c: &Connection, root: &Key) -> Result<()> {
     }
     if super::installed(c)? {
         about::drop_gone(c, root)?;
+        members::drop_gone(c, root)?;
     }
     // Lists they began to tell.
     c.execute(
@@ -1358,7 +1374,8 @@ fn thread_value(c: &Connection, gid: &str) -> Result<Option<Value>> {
     let mut value = json!({ "title": title, "owner": hex::encode(owner), "updated": updated });
     if owner::managed(c, gid)? {
         let sql = "SELECT invited FROM group_distribution WHERE gid=?1";
-        value["invited"] = json!(c.query_row(sql, [gid], |r| r.get::<_, i64>(0))?);
+        // Fewer are there only once somebody went, which is told besides; an earlier app takes no group of two.
+        value["invited"] = json!(c.query_row(sql, [gid], |r| r.get::<_, i64>(0))?.max(3));
     } else {
         let mut q = c.prepare("SELECT root FROM group_members WHERE gid=?1")?;
         let all = q.query_map([gid], |r| Ok(hex::encode(r.get::<_, Key>(0)?)))?;
@@ -1450,7 +1467,8 @@ pub(crate) fn from_sibling(c: &Connection, name: &str, value: &[u8]) -> Result<b
             if !here(gid)? {
                 return Ok(false);
             }
-            let newer = |(at, _)| value["at"].as_f64().is_some_and(|told| told > at);
+            let lines = value["lines"].as_f64().unwrap_or(0.0) > lines_cleared(c, gid)?;
+            let newer = |(at, _)| value["at"].as_f64().is_some_and(|told| told > at || told == at && lines);
             if cleared_here(c, gid)?.is_none_or(newer) {
                 clear_group(c, gid, &value)?;
             }
@@ -1482,6 +1500,7 @@ pub(crate) fn from_sibling(c: &Connection, name: &str, value: &[u8]) -> Result<b
             true
         }
         ["gd", "m", gid, _] => take_member(c, gid, &value)?,
+        ["gd", "w", gid, ..] => members::from_sibling(c, gid, &value)?,
         ["gd", "h", gid, _] => {
             let new = take_post(c, gid, &value)?;
             files::from_sibling(c, gid, &value)?;
@@ -1513,6 +1532,7 @@ fn fits(name: &str, value: &Value) -> bool {
     let parts: Vec<&str> = name.split('/').collect();
     match parts[..] {
         ["gd", "m", _, root] => value["root"].as_str().is_some_and(|key| key.get(..40) == Some(root)),
+        ["gd", "w", gid, _] => members::is_named(gid, value, name),
         ["gd", "h", gid, _] => owner::bytes::<32>(&value["sender"])
             .is_ok_and(|sender| value["mid"].as_str().is_some_and(|mid| post_name(gid, &sender, mid) == name)),
         ["gd", "c", _] => value["g"].as_str().is_some_and(|gid| change_name(gid, value) == name),
@@ -1549,7 +1569,7 @@ fn invalid(error: StoreError) -> Result<bool> {
 }
 
 /// The conversation this device has with them. None: they are not in its list yet.
-fn conversation(c: &Connection, root: &Key) -> Result<Option<String>> {
+pub(super) fn conversation(c: &Connection, root: &Key) -> Result<Option<String>> {
     let sql = "SELECT conversation_id FROM friends WHERE identity_pk=?1 AND conversation_id<>?2";
     Ok(c.query_row(sql, params![root, YOU], |r| r.get(0)).optional()?)
 }
@@ -1617,6 +1637,10 @@ fn take_member(c: &Connection, gid: &str, value: &Value) -> Result<bool> {
     let me = own(c)?;
     let sql = "SELECT answer FROM group_members WHERE gid=?1 AND root=?2";
     let held: Option<i64> = c.query_row(sql, params![gid, root], |r| r.get(0)).optional()?;
+    if members::counted(c, gid, &root)? {
+        // Said for earlier apps, of which more is known.
+        return Ok(true);
+    }
     if held.is_none() {
         // Without distribution, a group's members never change.
         if !owner::managed(c, gid)? {
@@ -1801,6 +1825,11 @@ pub(crate) fn forget_late(c: &Connection, device: &Key, covered: u64, late: &[(S
             ["gd", "t", gid] if !other => drop(c.execute("DELETE FROM group_threads WHERE gid=?1", [gid])?),
             ["gd", "a", who] if !other => drop(c.execute("DELETE FROM group_able WHERE lower(hex(device))=?1", [who])?),
             ["gd", "l", who] if !other => files::forget_level(c, who)?,
+            ["gd", "w", gid, ..] => {
+                if !other {
+                    members::forget(c, gid, &value)?;
+                }
+            }
             ["gd", "m", gid, root] => {
                 let answers =
                     left.iter().filter_map(|(_, v)| serde_json::from_slice::<Value>(v).ok()?["answer"].as_i64());
@@ -1826,6 +1855,9 @@ fn answer_again(c: &Connection, gid: &str, root: &str, answer: Option<i64>) -> R
     let held: Option<(Key, i64, bool)> =
         c.query_row(&sql, [gid, root], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
     let Some((key, held, me)) = held else { return Ok(()) };
+    if members::counted(c, gid, &key)? {
+        return Ok(());
+    }
     if !owner::managed(c, gid)? {
         let sql = format!(
             "UPDATE group_members SET answer=?3 WHERE {which} AND root<>(SELECT owner FROM group_threads WHERE gid=?1)"

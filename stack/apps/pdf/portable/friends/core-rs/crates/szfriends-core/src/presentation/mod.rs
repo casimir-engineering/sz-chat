@@ -33,6 +33,10 @@ mod nearby;
 mod notifications;
 mod previews;
 pub use previews::kind_of_file;
+mod auto_files;
+mod presence;
+pub use presence::{PresenceFacts, PRESENCE};
+pub use auto_files::{AutoFilesFacts, AUTO_FILES};
 mod remove;
 mod routes;
 pub mod search;
@@ -104,8 +108,11 @@ impl SnapshotBuilder {
         waiting_elsewhere: i64,
         now: f64,
     ) -> Value {
-        let conversation =
+        let mut conversation =
             self.build_conversation(person, items, has_earlier, highlight_item_id, waiting_elsewhere, now);
+        if self.audience().has(PRESENCE) {
+            conversation["presence"] = self.presence(person, now);
+        }
         self.conversation_with_devices(conversation, person)
     }
 

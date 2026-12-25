@@ -20,6 +20,8 @@ pub struct PlatformStatus {
     /// The system validated the default network's Internet.
     pub validated: Option<bool>,
     pub metered: Option<bool>,
+    /// Roaming, data saver or low data mode: the person wants nothing fetched unasked. Never sent.
+    pub limited: Option<bool>,
     pub low_power: Option<bool>,
     /// The app in the background, or the screen off.
     pub background: Option<bool>,
@@ -81,6 +83,7 @@ impl PlatformStatus {
             default_cellular: flag("defaultCellular"),
             validated: flag("validated"),
             metered: flag("metered"),
+            limited: flag("limited"),
             low_power: flag("lowPower"),
             background: flag("background"),
             charging: flag("charging"),

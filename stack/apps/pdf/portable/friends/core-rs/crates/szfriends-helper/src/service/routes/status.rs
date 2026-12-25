@@ -24,7 +24,20 @@ const CHECK_EVERY: Duration = Duration::from_millis(100);
 
 // The two public builds shipped together. No URL, credential, contact identifier
 // or device platform is transmitted. Unverified remote numbers are never forwarded.
-const SZCHAT_RELEASE: [u32; 2] = [61, 59];
+const SZCHAT_RELEASE: [u32; 2] = [62, 59];
+
+impl super::RoutesArea {
+    /// Whether the app at the other end of session `id` shows `what` (`status::shows`).
+    pub(in crate::service) fn shows(&self, id: u64, what: u32) -> bool {
+        self.received.get(&id).is_some_and(|status| status.shows & what != 0)
+    }
+
+    /// Whether that app is a phone's in the background.
+    pub(in crate::service) fn asleep(&self, id: u64) -> bool {
+        let background = szfriends_core::wire::status::flag::BACKGROUND;
+        self.received.get(&id).is_some_and(|status| status.flags & background != 0)
+    }
+}
 
 impl State {
     /// The STATUS each session brought since the last pass; the newest by `seq` is kept per session.
@@ -171,7 +184,7 @@ impl State {
 
     /// The sessions that carry STATUS: live, not a lane, IK, carrying a friend's conversation or our sync with one of
     /// our devices.
-    fn status_sessions(&self) -> Vec<u64> {
+    pub(in crate::service) fn status_sessions(&self) -> Vec<u64> {
         let mut ids: Vec<u64> = self
             .sessions
             .map
@@ -217,6 +230,9 @@ impl State {
         }
         if self.shows_captions() {
             status.shows |= szfriends_core::wire::status::shows::CAPTIONS;
+        }
+        if self.shows_presence() {
+            status.shows |= szfriends_core::wire::status::shows::PRESENCE;
         }
         // Our path to them over the Internet leaves around our VPN: their view must not put it through it.
         if self.path_through_our_vpn(id) == Some(false) {

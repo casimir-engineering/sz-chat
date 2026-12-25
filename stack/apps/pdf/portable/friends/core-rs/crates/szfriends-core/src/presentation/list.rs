@@ -156,8 +156,12 @@ impl SnapshotBuilder {
             row["muted"] = json!(person.muted);
             row["unread_count"] = json!(person.unread_count);
         }
+        if self.audience().has(super::PRESENCE) {
+            row["presence"] = self.presence(person, now);
+        }
         if let Some(state) = item.and_then(super::newest::newest_state) {
-            row["newest_state"] = json!(state);
+            let read = item.is_some_and(|i| i.read) && self.audience().has(super::PRESENCE);
+            row["newest_state"] = json!(if read { "read" } else { state });
         }
         if self.audience().has("nearby.requests") {
             match person.relation {

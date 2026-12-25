@@ -30,6 +30,7 @@ mod migrate;
 pub mod moved;
 mod outbox;
 mod people;
+pub mod presence;
 pub mod quotes;
 mod receive;
 pub mod requests;

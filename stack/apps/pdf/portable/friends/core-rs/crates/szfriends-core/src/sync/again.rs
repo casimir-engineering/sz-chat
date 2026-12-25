@@ -232,7 +232,7 @@ impl SyncEngine {
     /// received files go, its row (made from the record when there was none) pointing there, and held here again.
     pub fn adopt_again_file(&mut self, store: &Store, file: &AgainFile, path: &Path) -> Result<(), SyncError> {
         let name = sanitized_file_name(&file.file_name);
-        let (stored, _) = store.places().publish(path, &name, &mut |_| Ok(()))?;
+        let (stored, _) = store.places_for(&file.transfer_id).publish(path, &name, &mut |_| Ok(()))?;
         let record = SyncFile {
             transfer_id: file.transfer_id.clone(),
             conversation_id: file.conversation_id.clone(),

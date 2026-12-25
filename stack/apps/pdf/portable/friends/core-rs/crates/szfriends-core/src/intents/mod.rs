@@ -358,6 +358,8 @@ pub enum Wording {
     /// The area's own words for this failure: set_picture's, written for the person choosing their picture
     /// (`SZFriendsPictureErrors.m`).
     Fixed(&'static str),
+    /// The same, with a name in them.
+    Said(String),
 }
 
 /// A refused intent: the code and wire details, and how its message is worded.

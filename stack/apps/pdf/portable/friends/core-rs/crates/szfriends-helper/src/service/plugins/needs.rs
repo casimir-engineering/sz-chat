@@ -50,6 +50,20 @@ pub(super) fn take(c: &Connection, app: &str, v: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Once per start, the requests among the newest messages: an earlier version that ran in between passed over them, and one
+/// that has ended would stay open here. Reading one twice changes nothing.
+pub(super) fn again(c: &Connection) -> Result<()> {
+    if exists(c, "SELECT 1 FROM sqlite_temp_master WHERE name='szp_needs_read'", [])? {
+        return Ok(());
+    }
+    let carried = linked::carries(CARRIED);
+    c.execute_batch(&format!(
+        "CREATE TEMP TABLE szp_needs_read(at INTEGER); INSERT OR IGNORE INTO szp_pending
+        SELECT seq FROM messages WHERE seq>(SELECT coalesce(max(seq),0)-5000 FROM messages) AND cancelled=0 AND {carried}"
+    ))
+    .map_err(internal)
+}
+
 /// What is open now, for the apps.
 fn rows(state: &State) -> Result<Vec<Value>> {
     let c = state.store.connection();

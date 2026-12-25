@@ -43,6 +43,10 @@ pub struct LinkedChat {
     pub unread: i64,
     pub muted: bool,
     pub mentioned: bool,
+    /// The emoji one may react with, or "any"; null: the usual ones.
+    pub reaction_choices: Value,
+    /// A picture that didn't come can be asked for again.
+    pub loads: bool,
     /// The newest message's time in milliseconds, or 0.
     pub at: i64,
 }
@@ -197,6 +201,10 @@ impl SnapshotBuilder {
         for message in group.get_mut("messages").and_then(Value::as_array_mut).into_iter().flatten() {
             let Some(message) = message.as_object_mut() else { continue };
             let own = message["outgoing"] == true;
+            // Somebody came or went.
+            if message.remove("event").is_some() {
+                continue;
+            }
             if message.remove("gone").is_some() {
                 let text = self.linked_recalled(own, message["sender"].as_str().unwrap_or(""));
                 message.insert("kind".into(), json!("event"));
@@ -248,6 +256,10 @@ impl SnapshotBuilder {
     /// The words that go with a shared link: `open`, `open.failed`, `get`, and what became of asking the app for one.
     pub fn linked_card(&self, what: &str, app: &str) -> String {
         self.strings.text_with(&format!("linked.card.{what}"), &[("app", app)])
+    }
+    /// A picture that is still on its way, or will not come.
+    pub fn linked_coming(&self, what: &str, app: &str) -> String {
+        self.strings.text_with(&format!("linked.coming.{what}"), &[("app", app)])
     }
     fn card_said(&self, card: &Value) -> String {
         let title = card["title"].as_str().unwrap_or("");
@@ -461,6 +473,9 @@ impl SnapshotBuilder {
         data["member_count"] = json!(chat.member_count);
         data["muted"] = json!(chat.muted);
         data["features"] = json!(chat.features);
+        if !chat.reaction_choices.is_null() {
+            data["reaction_choices"] = chat.reaction_choices.clone();
+        }
         with_app(data, &chat.app)
     }
 

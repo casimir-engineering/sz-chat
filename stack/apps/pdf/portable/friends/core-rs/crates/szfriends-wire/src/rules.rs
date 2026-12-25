@@ -97,6 +97,7 @@ const MESSAGE: &[FieldRule] = &[
     rule(tag::VIA_ASSISTANT, 1, 1, BOOLEAN),
     rule(tag::QUOTE, 16, 16, 0),
     rule(tag::CHANGE, 25, 25, 0),
+    rule(tag::READ_TO, 8, 8, 0),
     SENDER_KEY,
     MAILBOX_KEY,
 ];
@@ -172,8 +173,11 @@ const BOOST: &[FieldRule] = &[
     rule(tag::PORT, 2, 2, 0),
 ];
 
-/// PING's one optional field: STATUS (ADR 0027 § 1), at most 512 bytes.
-const PING: &[FieldRule] = &[rule(tag::STATUS, 0, crate::status::STATUS_MAX, 0)];
+/// PING's optional fields: STATUS (ADR 0027 § 1), at most 512 bytes, and PRESENCE, with room for a later version.
+const PING: &[FieldRule] = &[
+    rule(tag::STATUS, 0, crate::status::STATUS_MAX, 0),
+    rule(tag::PRESENCE, 1, 64, 0),
+];
 
 /// Fields of which a type needs at least one, beyond each field's own rule: WANT names blocks, pieces or both.
 pub fn requires_one_of(frame_type: FrameType) -> &'static [u8] {

@@ -358,6 +358,9 @@ impl SecureChannel {
                 if let Some(status) = frame.fields.get(&tag::STATUS) {
                     self.liveness.peer_status = Some(status.clone());
                 }
+                if let Some(presence) = frame.fields.get(&tag::PRESENCE) {
+                    self.liveness.peer_presence = Some(presence.clone());
+                }
                 return;
             }
             FrameType::Close => {

@@ -339,6 +339,9 @@ pub(super) const CORE: &[(&str, &str)] = &[
     ("preview.status.auto", "Accepted automatically"),
     ("preview.status.auto.spoken", "accepted automatically"),
     // Inside a transfer card's meta line and its spoken label, after the kind and size.
+    ("transfer.get.photo", "Get the photo, {size}"),
+    ("transfer.get.video", "Get the video, {size}"),
+    ("transfer.get.voice", "Get the voice message, {size}"),
     ("transfer.auto", "accepted automatically"),
     // Conversation events and messages
     ("event.call.talked.voice", "Voice call, {length}"),
@@ -367,6 +370,12 @@ pub(super) const CORE: &[(&str, &str)] = &[
     ("message.status.connecting", "Connecting to {first}…"),
     ("message.status.sending", "Sending…"),
     ("message.status.delivered", "Delivered"),
+    ("message.status.read", "Read"),
+    ("presence.writing", "typing…"),
+    ("presence.recording", "recording a voice message…"),
+    ("presence.recording.short", "recording…"),
+    ("presence.here", "online"),
+    ("presence.last_seen", "last seen {moment}"),
     // The person withdrew it before it left (cancel_message); the friend never gets it.
     ("message.status.cancelled", "Cancelled"),
     ("message.status.failed", "Not delivered"),

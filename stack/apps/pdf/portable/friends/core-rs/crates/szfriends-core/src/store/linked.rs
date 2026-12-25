@@ -93,6 +93,20 @@ pub fn is_muted(conn: &Connection, name: &str) -> bool {
     matches!(super::sync_log::state(conn, name), Ok(Value::Integer(at)) if at & 1 == 1)
 }
 
+/// Whether the person switched "accept files" of a friend off: then photos don't come by themselves either. Told like
+/// a mute, under a name of its own. Never touched is not off.
+fn files_name(friend: &[u8; 32]) -> String {
+    let digest = szfriends_crypto::blake2b::<20>(None, &[b"files", friend]);
+    format!("{MUTE}{}", hex::encode(digest))
+}
+pub fn refuses_files(conn: &Connection, friend: &[u8; 32]) -> bool {
+    is_muted(conn, &files_name(friend))
+}
+pub fn set_refuses_files(conn: &Connection, friend: &[u8; 32], refuses: bool) -> super::Result<bool> {
+    let now = (super::unix_now() * 1000.0) as i64;
+    mark_read(conn, &files_name(friend), (now & !1) + i64::from(refuses))
+}
+
 /// `name` with its prefix. Whether that was news.
 pub fn mark_read(conn: &Connection, name: &str, at: i64) -> super::Result<bool> {
     let held = match super::sync_log::state(conn, name) {

@@ -23,7 +23,9 @@ pub(super) const NEWER: &[&str] = &[
 pub(super) const NEWEST: &[&str] = &["\"username\":", "\"phone\":", "\"chat\":", "\"sticker\":true"];
 /// And the one after that.
 pub(super) const CARDS: &[&str] = &["\"card\":{", "\"scheme\":"];
-const FEATURES: [&str; 9] = ["photo", "file", "voice", "quote", "mention", "react", "recall", "edit", "read"];
+/// And the one after that.
+pub(super) const COMING: &[&str] = &["\"coming\":{", "\"details\":[", "\"reaction_choices\":", "\"load\"", "\"contact\"", "\"partial\":true"];
+const FEATURES: [&str; 11] = ["photo", "file", "voice", "quote", "mention", "react", "recall", "edit", "read", "load", "contact"];
 /// Base64 of 12 KiB, and of 16 KiB.
 pub(super) const PREVIEW: usize = 16_400;
 const ICON: usize = 21_900;
@@ -46,6 +48,12 @@ pub(super) fn line(v: &Value, key: &str, most: usize) -> Option<String> {
     })
 }
 
+/// Without the marks that turn the direction of what stands beside it.
+fn undirected(text: String) -> Option<String> {
+    let text = text.replace(['\u{61c}', '\u{200e}', '\u{200f}'], "");
+    (!text.trim().is_empty()).then(|| text.trim().to_owned())
+}
+
 fn media(v: &Value) -> Option<Value> {
     let kind = v["kind"].as_str().filter(|k| ["photo", "video", "voice", "file"].contains(k))?;
     let name = line(v, "name", 200)?.replace(['/', '\\'], "_");
@@ -65,6 +73,11 @@ fn media(v: &Value) -> Option<Value> {
     }
     if v["caption"] == false {
         out["caption"] = json!(false);
+    }
+    for flag in ["too_big", "on_tap"] {
+        if v[flag] == true {
+            out[flag] = json!(true);
+        }
     }
     if v["sticker"] == true && kind == "photo" {
         out["sticker"] = json!(true);
@@ -91,6 +104,30 @@ pub(super) fn extra(v: &Value, kind: i32) -> String {
                 out["person"][key] = json!(text);
             }
         }
+        let about: Vec<Value> = v["person"]["details"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|one| Some(json!({"label":undirected(line(one, "label", 40)?)?,"value":undirected(line(one, "value", 500)?)?})))
+            .take(12)
+            .collect();
+        if !about.is_empty() {
+            out["person"]["details"] = json!(about);
+        }
+        if v["reaction_choices"] == "any" {
+            out["reaction_choices"] = json!("any");
+        } else if let Some(all) = v["reaction_choices"].as_array() {
+            let mut choices: Vec<&str> = vec![];
+            for emoji in all.iter().filter_map(Value::as_str) {
+                let fits = !emoji.is_empty() && emoji.chars().count() <= 32 && !emoji.chars().any(char::is_control);
+                if fits && !choices.contains(&emoji) && choices.len() < 100 {
+                    choices.push(emoji);
+                }
+            }
+            if !choices.is_empty() {
+                out["reaction_choices"] = json!(choices);
+            }
+        }
     }
     if matches!(kind, EVENT | REPLY) {
         if let Ok(id) = ident(v, "sender_id") {
@@ -112,6 +149,11 @@ pub(super) fn extra(v: &Value, kind: i32) -> String {
             out["card"] = card;
         } else if let Some(media) = media {
             out["media"] = media;
+        } else if let Some(coming) = coming::take(&v["coming"]).filter(|_| kind == EVENT && v["recalled"] != true) {
+            out["coming"] = coming;
+        }
+        if v["partial"] == true && kind == EVENT && v["recalled"] != true && out["coming"].is_null() {
+            out["partial"] = json!(true);
         }
         if v["quote"].is_object() {
             let quote = &v["quote"];
@@ -174,6 +216,8 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
             let Some(ts) = ts else { return Ok(true) };
             for m in v["members"].as_array().into_iter().flatten().take(200) {
                 let (Ok(id), Some(name)) = (ident(m, "id"), line(m, "name", 120)) else { continue };
+                let shown = "SELECT picture FROM szp_members WHERE app=?1 AND thread=?2 AND member=?3";
+                let before = media::named(c, shown, &[&app, thread, id]);
                 c.execute(
                     "INSERT INTO szp_members(app,thread,member,name,picture,me,gone,ts,username,phone,chat,start)
                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
@@ -197,6 +241,7 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
                     ],
                 )
                 .map_err(internal)?;
+                media::instead(c, &app, &before, &media::named(c, shown, &[&app, thread, id]))?;
             }
         }
         "reactions" if !outgoing && !thread.is_empty() && !event.is_empty() => {
@@ -247,7 +292,7 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
         }
         "action" => {
             let action = v["action"].as_str().unwrap_or("");
-            let known = ["react", "recall", "edit", "read", "accept", "decline", "fetch", "resolve", "start"].contains(&action);
+            let known = ["react", "recall", "edit", "read", "accept", "decline", "fetch", "resolve", "start", "load", "contact"].contains(&action);
             let (true, Ok(reply), Some(ts)) = (known, token(v, "reply_id"), ts) else { return Ok(true) };
             let mut data = json!({});
             for key in ["emoji", "on", "text", "target_reply_id", "media_id", "part"] {

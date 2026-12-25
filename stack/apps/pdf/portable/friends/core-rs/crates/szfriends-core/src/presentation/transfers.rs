@@ -31,7 +31,7 @@ fn non_empty(text: Option<&str>) -> Option<&str> {
 
 /// It is a download that failed, not something the person tried to send.
 fn not_downloaded(item: &ItemFacts) -> bool {
-    matches!(item.failure_reason.as_deref(), Some(failure::GONE | failure::NOT_FETCHED))
+    matches!(item.failure_reason.as_deref(), Some(failure::GONE | failure::TOO_BIG | failure::NOT_FETCHED))
 }
 
 impl SnapshotBuilder {
@@ -139,7 +139,7 @@ impl SnapshotBuilder {
                 actions.push(Value::Object(self.action("accept_offer", s.text("linked.transfer.get"), "primary")));
             }
             TransferState::Failed if person.linked && not_downloaded(item) => {
-                if item.failure_reason.as_deref() != Some(failure::GONE) {
+                if item.failure_reason.as_deref() == Some(failure::NOT_FETCHED) {
                     actions.push(Value::Object(self.action("accept_offer", s.text("action.try_again"), "link")));
                 }
             }
@@ -299,10 +299,14 @@ impl SnapshotBuilder {
                 TransferState::Failed if item.failure_reason.as_deref() == Some(failure::GONE) => {
                     s.text("linked.transfer.gone")
                 }
+                TransferState::Failed if item.failure_reason.as_deref() == Some(failure::TOO_BIG) => {
+                    s.text("linked.transfer.too_big")
+                }
                 TransferState::Failed if not_downloaded(item) => s.text("linked.transfer.failed"),
                 TransferState::Failed => s.text("linked.status.failed"),
                 _ => s.text_with(&status_key, &values),
             },
+            _ if item.read && self.audience().has(super::PRESENCE) => s.text("message.status.read"),
             _ => s.text_with(&status_key, &values),
         };
         let status_spoken = without_final_period(&status); // the spoken templates end the sentence themselves
@@ -391,6 +395,9 @@ impl SnapshotBuilder {
         if self.audience().has("chats.linked") && !person.linked {
             transfer.insert("media".into(), json!(super::previews::kind_of_file(&name)));
             transfer.insert("caption".into(), json!(item.caption));
+            if self.audience().has(super::AUTO_FILES) {
+                transfer.insert("get".into(), self.get_file(item, person, &name, &size));
+            }
             let album = item.album.as_ref();
             let album = album.map(|(id, index, count)| json!({"id": id, "index": index, "count": count}));
             transfer.insert("album".into(), json!(album));

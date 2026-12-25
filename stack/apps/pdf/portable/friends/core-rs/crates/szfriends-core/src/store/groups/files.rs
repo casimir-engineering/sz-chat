@@ -6,14 +6,16 @@
 //! the creator, and the creator and each member: hidden from the private chat they travel in ([`HIDDEN`]).
 use super::*;
 use crate::store::sync_files::{self, SyncFile};
-use crate::store::sync_log::YOU;
+use crate::store::sync_log::{self, YOU};
 use crate::store::transfers::{self, TransferRecord, TransferState};
 use std::path::{Path, PathBuf};
 use szfriends_identity::{identity::verify, Identity};
 
-/// What this library takes in groups, as a device tells it to others: 2 is files.
-pub(super) const LEVEL: u8 = 2;
-pub(super) const TAKES: u8 = 2;
+/// What the app of a device takes in groups, as the device tells it to others: 4 is files, 5 is
+/// [`members`] too. Library 57 said 2 whatever its app could show, so that counts as nothing.
+pub(super) const TAKES: u8 = 4;
+/// The highest one of the apps here has announced. Remembered, as a phone is also woken without its app.
+const APP: &str = "group_app";
 const DOMAIN: &str = "SZFriends group file v1\0";
 /// Photos and voice messages up to this size go to everybody without being asked for, in groups up to so many people.
 pub const BY_ITSELF: u64 = 10_000_000;
@@ -40,6 +42,10 @@ pub(in crate::store) fn install(c: &Connection) -> Result<()> {
     if new && own::installed(c) {
         // Told while this device had an earlier app.
         c.execute("UPDATE sync_events SET applied=0 WHERE kind=3 AND substr(subject,1,5)='gd/l/'", [])?;
+    }
+    // Whoever it goes to is not in the group any more.
+    if !has_column(c, "group_transfers", "over")? {
+        c.execute_batch("ALTER TABLE group_transfers ADD COLUMN over INTEGER NOT NULL DEFAULT 0;")?;
     }
     Ok(())
 }
@@ -100,6 +106,22 @@ fn keep_level(c: &Connection, device: &Key, level: u8) -> Result<bool> {
         ON CONFLICT DO UPDATE SET level=excluded.level WHERE level<excluded.level";
     Ok(c.execute(sql, params![device, level])? > 0)
 }
+fn app_level(c: &Connection) -> u8 {
+    match sync_log::state(c, APP) {
+        Ok(rusqlite::types::Value::Integer(level)) => level as u8,
+        _ => 0,
+    }
+}
+/// This device's own, and the others hear it.
+fn own_level(c: &Connection, me: &Key) -> Result<()> {
+    let now = app_level(c);
+    c.execute("DELETE FROM group_level WHERE device=?1 AND level<>?2", params![me, now])?;
+    if now == 0 {
+        return Ok(());
+    }
+    let new = keep_level(c, me, now)?;
+    own::tell_level(c, me, now, new)
+}
 /// What every device this person has now takes.
 pub(super) fn level(c: &Connection, root: &Key) -> Result<u8> {
     let mut all = u8::MAX;
@@ -131,9 +153,29 @@ impl Store {
             if super::installed(c)? && owner::available(c)? {
                 install_posts(c)?;
             }
-            let new = keep_level(c, me, LEVEL)?;
-            own::tell_level(c, me, LEVEL, new)
-        })
+            own_level(c, me)
+        })?;
+        self.start_group_members()
+    }
+    /// An app introduced itself; `has`: what it announced. Until one shows files in groups, others send only the words, as
+    /// to an earlier app. Whether that was news.
+    pub fn group_app(&mut self, has: impl Fn(&str) -> bool) -> Result<bool> {
+        let now = match (has("groups.files"), has("groups.members")) {
+            (true, true) => members::TAKES,
+            (true, false) => TAKES,
+            _ => 0,
+        };
+        if now <= app_level(&self.conn) {
+            return Ok(false);
+        }
+        self.write(|c| {
+            sync_log::set_state(c, APP, i64::from(now).into())?;
+            match Store::read_identity(c)? {
+                Some(me) if here(c, "group_level") => own_level(c, &me),
+                _ => Ok(()),
+            }
+        })?;
+        Ok(true)
     }
     /// What this person tells friends beside [`Store::group_devices`].
     pub fn group_level(&self) -> Option<u8> {
@@ -342,6 +384,17 @@ fn ask_for_all(c: &Connection, gid: &str, media: &Media, author: Option<&Key>) -
     }
     Ok(())
 }
+/// They are not in the group any more: nothing waits for them, and what goes to them stops ([`Store::gone_group_files`]).
+pub(super) fn drop_waiting(c: &Connection, gid: &str, conv: &str) -> Result<()> {
+    if here(c, "group_files") {
+        let sql = "DELETE FROM group_asks WHERE conv=?2 AND fid IN(SELECT fid FROM group_files WHERE gid=?1)";
+        c.execute(sql, [gid, conv])?;
+    }
+    if here(c, "group_transfers") {
+        c.execute("UPDATE group_transfers SET over=1 WHERE gid=?1 AND conv=?2 AND outgoing=1", [gid, conv])?;
+    }
+    Ok(())
+}
 /// `[2,"fetch",group,file]` from somebody in the group: it goes to them once it is here. The one to ask for it, when it is
 /// not.
 pub(super) fn wanted(c: &Connection, gid: &str, conv: &str, fid: &Value) -> Result<Vec<String>> {
@@ -349,9 +402,13 @@ pub(super) fn wanted(c: &Connection, gid: &str, conv: &str, fid: &Value) -> Resu
     if !here(c, "group_files") {
         return Err(unknown(c));
     }
-    let sql = "SELECT sender,path FROM group_files WHERE gid=?1 AND fid=?2 LIMIT 1";
-    let post: Option<(Key, Option<String>)> = c.query_row(sql, [gid, fid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-    let (sender, path) = post.ok_or_else(|| unknown(c))?;
+    let sql = "SELECT sender,path,h.pos FROM group_files JOIN group_history h USING(gid,sender,mid) WHERE gid=?1 AND fid=?2";
+    let post: Option<(Key, Option<String>, f64)> =
+        c.query_row(sql, [gid, fid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+    let (sender, path, at) = post.ok_or_else(|| unknown(c))?;
+    if !members::covers(c, gid, &friend(c, conv)?, at)? {
+        return Err(INVALID);
+    }
     let me = own(c)?;
     let there = path.is_some();
     if !there && (sender == me || owner::creator(c, gid)? != me) {
@@ -370,7 +427,7 @@ fn fetch(c: &Connection, gid: &str, fid: &str) -> Result<Vec<String>> {
     let (me, creator) = (own(c)?, owner::creator(c, gid)?);
     let sender: Key = c.query_row("SELECT sender FROM group_files WHERE gid=?1 AND fid=?2 LIMIT 1", [gid, fid], |r| r.get(0))?;
     let from = if creator == me { sender } else { creator };
-    if from == me || level(c, &from)? < TAKES {
+    if from == me || level(c, &from)? < TAKES || super::members::over(c, gid, &me)?.is_some() {
         return Err(StoreError::NotFound);
     }
     let sql = "SELECT conv FROM group_members WHERE gid=?1 AND root=?2 AND conv IS NOT NULL";
@@ -579,18 +636,19 @@ impl Store {
             return vec![];
         }
         let due = || -> Result<Vec<Due>> {
-            let sql = "SELECT a.fid,f.gid,a.conv,f.path,f.media,m.root FROM group_asks a JOIN group_files f ON f.fid=a.fid
+            let sql = "SELECT a.fid,f.gid,a.conv,f.path,f.media,m.root,h.pos FROM group_asks a JOIN group_files f ON f.fid=a.fid
                 JOIN group_history h USING(gid,sender,mid) JOIN group_members m ON m.gid=f.gid AND m.conv=a.conv
                 WHERE f.path IS NOT NULL AND m.answer=1 AND h.body<>char(0) ORDER BY a.at LIMIT 64";
             let mut q = c.prepare(sql)?;
             let rows = q.query_map([], |r| {
                 let path = state_dir.join(r.get::<_, String>(3)?);
                 let due = Due { fid: r.get(0)?, gid: r.get(1)?, conversation: r.get(2)?, path, name: String::new() };
-                Ok((due, r.get::<_, String>(4)?, r.get::<_, Key>(5)?))
+                Ok((due, r.get::<_, String>(4)?, r.get::<_, Key>(5)?, r.get::<_, f64>(6)?))
             })?;
             let mut out = vec![];
-            for (mut one, media, root) in rows.collect::<rusqlite::Result<Vec<_>>>()? {
-                if friend(c, &one.conversation).ok() == Some(root) && level(c, &root)? >= TAKES {
+            for (mut one, media, root, at) in rows.collect::<rusqlite::Result<Vec<_>>>()? {
+                let covered = members::covers(c, &one.gid, &root, at)?;
+                if covered && friend(c, &one.conversation).ok() == Some(root) && level(c, &root)? >= TAKES {
                     one.name = Media::read(&media)?.name;
                     out.push(one);
                 }
@@ -659,10 +717,13 @@ impl Store {
         if !here(c, "group_transfers") {
             return Ok(None);
         }
-        let sql = "SELECT fid,gid,conv FROM group_transfers WHERE transfer=?1 AND outgoing=1";
-        let row: Option<(String, String, String)> =
-            c.query_row(sql, [transfer], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
-        let Some((fid, gid, conv)) = row else { return Ok(None) };
+        let sql = "SELECT fid,gid,conv,over FROM group_transfers WHERE transfer=?1 AND outgoing=1";
+        let row: Option<(String, String, String, bool)> =
+            c.query_row(sql, [transfer], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
+        let Some((fid, gid, conv, over)) = row else { return Ok(None) };
+        if over {
+            return Err(StoreError::Stale);
+        }
         let root = friend(c, &conv)?;
         let inside = "SELECT EXISTS(SELECT 1 FROM group_members WHERE gid=?1 AND root=?2 AND answer=1)";
         if level(c, &root)? < TAKES || !c.query_row(inside, params![gid, root], |r| r.get::<_, bool>(0))? {
@@ -846,17 +907,6 @@ impl Store {
         };
         rows.unwrap_or_default().into_iter().map(one).collect()
     }
-    /// Where the files of a group are kept.
-    pub fn group_file_paths(&self, gid: &str) -> Vec<PathBuf> {
-        if !here(&self.conn, "group_files") {
-            return vec![];
-        }
-        let sql = "SELECT path FROM group_files WHERE gid=?1 AND path IS NOT NULL";
-        let rows = self.conn.prepare(sql).and_then(|mut q| {
-            q.query_map([gid], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()
-        });
-        rows.unwrap_or_default().into_iter().map(|path| self.state_dir().join(path)).collect()
-    }
     /// The files that are here: what the page about storage counts.
     pub fn stored_group_files(&self) -> Vec<Stored> {
         let c = &self.conn;
@@ -914,6 +964,16 @@ impl Store {
         let moving = "SELECT transfer FROM group_transfers JOIN transfers ON transfer_id=transfer
             WHERE fid=?1 AND state IN(0,1,2,3,4)";
         list(&gone, &[]).into_iter().map(|fid| (fid.clone(), list(moving, &[&fid]))).collect()
+    }
+    /// Files on their way to somebody who is not in the group any more.
+    pub fn group_files_for_nobody(&self) -> Vec<String> {
+        if !here(&self.conn, "group_transfers") {
+            return vec![];
+        }
+        let sql = "SELECT transfer FROM group_transfers JOIN transfers ON transfer_id=transfer
+            WHERE over=1 AND outgoing=1 AND state IN(0,1,3)";
+        let rows = self.conn.prepare(sql).and_then(|mut q| q.query_map([], |r| r.get(0))?.collect());
+        rows.unwrap_or_default()
     }
     /// Nothing is kept of it: the files that are left to delete.
     pub fn forget_group_file(&mut self, fid: &str) -> Result<Vec<PathBuf>> {

@@ -4,6 +4,7 @@
 pub mod about;
 pub mod changes;
 pub mod files;
+pub mod members;
 pub(crate) mod own;
 mod owner;
 mod views;
@@ -16,6 +17,11 @@ pub(super) use search::prepare_search;
 pub fn history_seq(handle: &str) -> Option<i64> {
     let seq = handle.strip_prefix('h')?.parse::<i64>().ok()?;
     (seq > 0 && handle == format!("h{seq}")).then_some(seq)
+}
+
+/// Whether it can be the `history_id` of a message, or of a line about who came or went (`members::lines`).
+pub fn is_handle(handle: &str) -> bool {
+    history_seq(handle).is_some() || handle.strip_prefix('e').is_some_and(valid_id)
 }
 
 use super::{
@@ -551,7 +557,7 @@ impl Store {
             return Err(INVALID);
         }
         if event[0] == 2 {
-            return self.write(|c| {
+            let taken = self.write(|c| {
                 let me = own(c)?;
                 let sender = root(c, device)?;
                 if sender == me || friend(c, conv)? != sender {
@@ -567,6 +573,10 @@ impl Store {
                 track_read(c,id)?;
                 owner::receive(c, conv, &sender, device, &me, &mid, sent, &event)
             });
+            if matches!(taken, Err(StoreError::Invalid(why)) if why != LATER) {
+                let _ = self.write(|c| members::refused(c, &root(c, device)?, &event));
+            }
+            return taken;
         }
         if event[0] != 1 {
             return Err(INVALID);

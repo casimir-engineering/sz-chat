@@ -4,6 +4,7 @@
 mod address;
 mod card;
 pub(super) mod chats;
+mod coming;
 mod connect;
 pub(super) mod contacts;
 pub(super) mod media;
@@ -249,6 +250,13 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
+    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_waits'", [])? {
+        tx.execute_batch(coming::SCHEMA).map_err(internal)?;
+        let again = linked::carries(more::COMING);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
+    }
+    needs::again(&tx)?;
     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM szp_pending)", [], |r| r.get::<_, bool>(0)).map_err(internal)? {
         return tx.commit().map_err(internal);
     }
@@ -313,6 +321,8 @@ struct Item<'a> {
     notice: bool,
     /// Its app takes it out without a trace.
     removed: bool,
+    /// It says what became of a picture that was still on its way.
+    settles: bool,
 }
 impl<'a> Item<'a> {
     fn parse(v: &'a Value) -> Result<Self> {
@@ -367,6 +377,7 @@ impl<'a> Item<'a> {
             again: if kind == REPLY { token(v, "again").unwrap_or_default() } else { String::new() },
             notice: kind == EVENT && v["notice"] == true,
             removed: kind == EVENT && v["recalled"] == true && v["removed"] == true,
+            settles: coming::said(v),
         })
     }
     fn insert(&self, c: &Connection, seq: i64, peer: &str, outgoing: bool) -> Result<()> {
@@ -383,6 +394,12 @@ impl<'a> Item<'a> {
                 .map_err(internal)?;
         }
         if self.kind == RECORD {
+            let shown = "SELECT extra FROM szp_threads WHERE app=?1 AND thread=?2 AND outgoing=0";
+            let picture = |extra: String| {
+                let extra: Value = serde_json::from_str(&extra).unwrap_or_default();
+                extra["picture"].as_str().unwrap_or("").to_owned()
+            };
+            let before = picture(media::named(c, shown, &[&app, self.thread]));
             c.execute(
                 "INSERT INTO szp_threads(app,thread,outgoing,seq,event,title,grp,replyable,ts,extra)
                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(app,thread,outgoing) DO UPDATE SET seq=excluded.seq,
@@ -402,6 +419,7 @@ impl<'a> Item<'a> {
                 ],
             )
             .map_err(internal)?;
+            media::instead(c, &app, &before, &picture(media::named(c, shown, &[&app, self.thread])))?;
             return Ok(());
         }
         let search = format!("{}\n{}\n{}", self.title, self.sender, self.body).to_lowercase();
@@ -536,6 +554,18 @@ impl<'a> Item<'a> {
         }
         // Taken back before it was read: nothing is left to read.
         let gone = serde_json::from_str::<Value>(&self.extra).is_ok_and(|extra| extra["recalled"] == true);
+        let mut extra = self.extra.clone();
+        if !self.settles {
+            let before: Option<String> = c
+                .query_row(
+                    "SELECT extra FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=?3 AND event=?4",
+                    params![app, self.thread, outgoing, self.event],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(internal)?;
+            extra = before.and_then(|before| coming::kept(&extra, &before)).unwrap_or(extra);
+        }
         let changed = c
             .execute(
                 "UPDATE szp_items SET title=?5,sender=?6,body=?7,search=?8,rev=?9,extra=?10,seen=max(seen,?11) WHERE app=?1 AND thread=?2
@@ -550,7 +580,7 @@ impl<'a> Item<'a> {
                     self.body,
                     search,
                     self.rev,
-                    self.extra,
+                    extra,
                     gone
                 ],
             )

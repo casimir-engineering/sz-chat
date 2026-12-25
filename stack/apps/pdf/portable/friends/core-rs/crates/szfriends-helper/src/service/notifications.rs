@@ -754,7 +754,11 @@ impl State {
                     "files",
                     match words.filter(|_| preview) {
                         Some(words) => builder.notify_captioned(person, &words),
-                        None => builder.notify_files(person, &names, received, preview),
+                        None => {
+                            let media = self.auto_files_known() && preview;
+                            let media = media.then(|| builder.notify_media(person, &names)).flatten();
+                            media.unwrap_or_else(|| builder.notify_files(person, &names, received, preview))
+                        }
                     },
                     None,
                 )

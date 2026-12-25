@@ -105,6 +105,9 @@ pub(super) const LINKS: &[(&str, &str)] = &[
     // Errors of browsing and copying a friend's shared folders (ADR 0029).
     ("error.friend_offline", "Can’t reach {name} right now. Try again when they’re nearby or online."),
     ("error.friend_unsupported", "{name} needs to update their app before you can see their shared folders."),
+    // Folders of chats.
+    ("error.folder_loop", "A folder can’t go into itself or into a folder inside it."),
+    ("error.name_taken", "You already have a folder called “{name}”. Choose another name."),
     ("error.too_many_files.path", "This folder has too many files to copy at once. Copy its folders one by one."),
 ];
 
@@ -234,6 +237,7 @@ pub(super) const JOIN: &[(&str, &str)] = &[
     ("linked.transfer.get", "Download"),
     ("linked.transfer.failed", "Couldn’t download this"),
     ("linked.transfer.gone", "No longer available"),
+    ("linked.transfer.too_big", "Too big to load here. Open it in the other app."),
     ("linked.recalled.in", "{first} deleted a message"),
     ("linked.recalled.out", "You deleted a message"),
     ("event.recalled.in", "{first} deleted a message"),
@@ -264,6 +268,12 @@ pub(super) const JOIN: &[(&str, &str)] = &[
     ("linked.card.asking", "Getting the link…"),
     ("linked.card.failed", "Couldn’t get the link. Try again."),
     ("linked.card.none", "The link isn’t available here. Open this message in {app}."),
+    // On the empty picture that stands for one that didn’t come.
+    ("linked.coming.failed", "Couldn’t load"),
+    ("linked.coming.again", "Try again"),
+    ("linked.coming.rest", "Loading the rest…"),
+    ("linked.coming.rest_there", "Read the rest in {app}."),
+    ("linked.coming.away", "{app} can’t be reached right now. Try again later."),
     // On somebody's profile, after the app was asked for a chat with them.
     ("linked.start.failed", "{app} couldn’t start this chat. Try again."),
     ("linked.start.gone", "{first} can’t be messaged on {app}."),

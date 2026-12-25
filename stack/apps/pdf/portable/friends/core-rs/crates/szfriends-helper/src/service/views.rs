@@ -173,6 +173,7 @@ impl State {
                     self.describe_mute(group);
                     builder.finish_group(group);
                     self.describe_group_files(builder, group);
+                    self.describe_group_members(builder, group, false);
                 }
                 groups
             }
@@ -183,6 +184,7 @@ impl State {
                 self.describe_mute(&mut group);
                 builder.finish_group(&mut group);
                 self.describe_group_files(builder, &mut group);
+                self.describe_group_members(builder, &mut group, true);
                 group
             },
             ViewKind::Badge => builder.badge(&world.people, world.join_requests.len()),
@@ -198,6 +200,7 @@ impl State {
                         list["szchat_update"] = json!({"android": android, "macos": macos});
                     }
                 }
+                self.privacy_views(builder, &mut list, false, world);
                 if builder.audience().has(chats::CAPABILITY) && !self.removed_computer() {
                     chats::list(self, builder, subscription, &mut list, world.now);
                 }
@@ -213,6 +216,8 @@ impl State {
             ViewKind::Settings => {
                 let mut data = builder.settings(&world.profile, &world.people);
                 data["mesh"] = self.mesh.settings.json();
+                self.auto_files_view(builder, &mut data);
+                self.privacy_views(builder, &mut data, true, world);
                 data
             },
             ViewKind::Join => builder.join(&self.joining_facts()),

@@ -134,6 +134,8 @@ impl<'c> Reader<'c> {
             member_count: extra["member_count"].as_i64(),
             unread: count(&mut self.threads.unread)?.unwrap_or(0),
             muted: is_muted(state, app, thread),
+            reaction_choices: if has("react") { extra["reaction_choices"].clone() } else { Value::Null },
+            loads: has("load"),
             mentioned: count(&mut self.mentioned)?.unwrap_or(0) != 0,
             at: count(&mut self.newest)?.unwrap_or(0),
         };
@@ -155,6 +157,7 @@ struct Row {
     extra: Value,
     result: String,
     edited: bool,
+    rev: i64,
 }
 const ROW: &str = "SELECT i.seq,i.event,i.kind,i.outgoing,i.mine,i.sender,i.body,i.ts,i.twin,i.extra,
  COALESCE((SELECT status FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event AND r.kind=2
@@ -173,6 +176,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         twin: r.get(8)?,
         result: r.get(10)?,
         edited: extra["edited"] == true && r.get::<_, i64>(11)? > 0,
+        rev: r.get(11)?,
         extra,
     })
 }
@@ -277,6 +281,9 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
             more.insert("sticker".into(), json!(true));
         }
         more.insert("duration_ms".into(), file["duration_ms"].clone());
+        if file["too_big"] == true && facts.local_path.is_none() {
+            more.insert("too_big".into(), json!(true));
+        }
         // An update in words alone leaves out that they are only the name of its kind; a sticker's are never a caption.
         let named = file["caption"] == false || file["sticker"] == true && row.body.trim() == "Sticker";
         let caption = if named { "" } else { row.body.as_str() };
@@ -315,6 +322,26 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
             actions.push(("resolve_card", builder.linked_card("get", &app.facts.name)));
         }
     }
+    let coming = extra["coming"].is_object() && !file.is_object() && !card;
+    if coming && look != Look::Row {
+        let at = coming::Place { peer: &app.peer, app: &app.facts.id, thread, event: name, rev: row.rev };
+        let (mut shown, again) = coming::show(state, builder, &at, &extra["coming"], chat.loads);
+        // The words that only name its kind are no caption.
+        shown["caption"] = if extra["coming"]["caption"] == false { Value::Null } else { json!(row.body) };
+        more.insert("coming".into(), shown);
+        if again {
+            actions.push(("load_item", builder.linked_coming("again", "")));
+        }
+    }
+    let partial = extra["partial"] == true && !coming;
+    if partial && look != Look::Row {
+        let at = coming::Place { peer: &app.peer, app: &app.facts.id, thread, event: name, rev: row.rev };
+        let (shown, again) = coming::rest(state, builder, &app.facts.name, &at, chat.loads);
+        more.insert("partial".into(), shown);
+        if again {
+            actions.push(("load_item", builder.linked_coming("again", "")));
+        }
+    }
     let reactions = reactions(state, &app.facts.id, thread, name);
     if !reactions.is_empty() {
         more.insert("reactions".into(), json!(reactions));
@@ -330,7 +357,7 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
     if there && can("recall") {
         actions.push(("recall_message", builder.linked_recall_label()));
     }
-    if there && can("edit") && !file.is_object() && !card {
+    if there && can("edit") && !file.is_object() && !card && !coming && !partial {
         actions.push(("edit_message", builder.linked_edit_label()));
     }
     let sender_id = extra["sender_id"].as_str().unwrap_or("").to_owned();
@@ -1065,7 +1092,7 @@ pub(in crate::service) fn intent(state: &mut State, client: u64, kind: &str, req
         let shown = state.clients.get(&client).is_some_and(|c| c.is_chat_app()) && !state.removed_computer();
         return Some(if shown { shelf::answer(state, client, &id.to_owned(), req) } else { Err(IntentError::new("not_allowed")) });
     }
-    let new = ["conversation_members", "react", "recall_message", "edit_message", "delete_message_here", "set_muted", "mark_read", "resolve_card"];
+    let new = ["conversation_members", "react", "recall_message", "edit_message", "delete_message_here", "set_muted", "mark_read", "resolve_card", "load_item"];
     if kind == "person" && !is_linked(id) {
         let shown = state.clients.get(&client).is_some_and(|c| c.is_chat_app()) && !state.removed_computer();
         return Some(if shown { person::of_ours(state, client, id, req) } else { Err(IntentError::new("not_allowed")) });
@@ -1194,6 +1221,7 @@ pub(in crate::service) fn person_muted(state: &State, person: &szfriends_core::s
 fn on_item(state: &mut State, kind: &str, app: &App, thread: &str, row: &Row, item: &str) -> Answer {
     let media = &row.extra["media"];
     match kind {
+        "accept_offer" if media["too_big"] == true => return Err(IntentError::new("unavailable")),
         "accept_offer" => {
             let media = media["id"].as_str().filter(|_| !row.reply).ok_or_else(|| IntentError::new("stale"))?;
             let want = media::Want {
@@ -1431,6 +1459,26 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
                 return Ok(json!({}));
             }
             on_message(state, &app, &thread, &row, "resolve", json!({}))
+        }
+        "load_item" => {
+            let row = item_in(state, req, &app, &thread)?;
+            if !chat.loads {
+                return Err(unavailable());
+            }
+            let name = if row.name().is_empty() { row.event.as_str() } else { row.name() };
+            let at = coming::Place { peer: &app.peer, app: &app.facts.id, thread: &thread, event: name, rev: row.rev };
+            let rest = json!({});
+            let shown = if row.extra["partial"] == true {
+                &rest
+            } else if row.extra["media"].is_object() || row.extra["card"].is_object() {
+                &Value::Null
+            } else {
+                &row.extra["coming"]
+            };
+            if !coming::ask(state, &builder_for(state, client), &app, &at, shown)? {
+                return Ok(json!({}));
+            }
+            on_message(state, &app, &thread, &row, "load", json!({}))
         }
         "recall_message" => {
             can("recall")?;

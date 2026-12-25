@@ -38,6 +38,7 @@ pub fn error_message(error: &IntentError, strings: &Strings) -> Option<String> {
             strings.error_message(error.code, &details)
         }
         Wording::Fixed(text) => Some((*text).to_owned()),
+        Wording::Said(text) => Some(text.clone()),
         Wording::Named(name) => {
             let mut details = Map::new();
             details.insert("name".into(), json!(name));

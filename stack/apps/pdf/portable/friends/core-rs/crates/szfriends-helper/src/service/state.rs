@@ -61,6 +61,7 @@ impl State {
         for (transfer, folder) in shares.copy_folders() {
             store.set_publish_folder(transfer, folder.clone());
         }
+        super::auto_files::resume(&mut store);
         let lanes = !(test_home && std::env::var_os(ENV_TEST_LANES).is_some_and(|v| v == "0"));
         if fast_transfers && lanes && boost.available() {
             session_capabilities |= szfriends_core::wire::consts::CAPABILITY_DIRECT_WIFI_BOOST;
@@ -106,6 +107,7 @@ impl State {
             assistant_tickets: Default::default(),
             carry: Default::default(),
             connects: plugins::Connects::load(&store),
+            presence: Default::default(),
             #[cfg(feature = "feedback")]
             feedback,
             #[cfg(feature = "translate")]
@@ -121,6 +123,7 @@ impl State {
             calls: Default::default(),
             group_delivery: Default::default(),
             group_files: Default::default(),
+            group_members: Default::default(),
             nearby,
             online,
             #[cfg(feature = "online")]
@@ -199,13 +202,18 @@ impl State {
                     self.channels_known(&client);
                     let audience = audience(&client, &self.capabilities);
                     let id = connection.id();
+                    self.auto_files_app(&audience);
                     self.clients.insert(id, Client { connection, audience, subscriptions: HashMap::new() });
                     self.schedule_reconsider();
+                    if self.store.group_app(|name| client.capabilities.contains(name)).unwrap_or(false) {
+                        self.pump_sync();
+                    }
                 }
             }
             Input::Intent(connection, frame, reply) => self.intent(&connection, &frame, reply),
             Input::Disconnected(id) => {
                 self.calls_disconnected(id);
+                self.presence_gone(id);
                 self.call_history();
                 #[cfg(feature = "feedback")]
                 self.channels_unwatch(id);

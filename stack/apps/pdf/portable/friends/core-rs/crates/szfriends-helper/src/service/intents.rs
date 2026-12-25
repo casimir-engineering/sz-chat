@@ -144,7 +144,21 @@ impl State {
             }
             return match super::folders::handle(self, &kind, frame) {
                 Ok(snapshot) => reply.ok(snapshot),
+                Err(e) if matches!(e.code, "folder_loop" | "name_taken" | "not_found") => {
+                    let message = error_message(&e, &Strings::new(audience));
+                    reply.error(e.code, message.as_deref(), Value::Object(e.details))
+                }
                 Err(e) => reply.error(e.code, None, json!({})),
+            };
+        }
+        if matches!(kind.as_str(), "set_auto_files" | "set_privacy" | "set_typing" | "set_active") {
+            let answer = match kind.as_str() {
+                "set_auto_files" => self.set_auto_files(frame),
+                _ => self.presence_intent(client, &kind, frame),
+            };
+            return match answer {
+                Ok(data) => reply.ok(data),
+                Err(e) => reply.error(e.code, None, Value::Object(e.details)),
             };
         }
         if matches!(kind.as_str(), "set_mesh" | "relay_bitchat" | "message_info" | "mark_group_read") {
@@ -164,6 +178,12 @@ impl State {
             return match answer {
                 Ok(v) => reply.ok(v),
                 Err(error) => reply.error(error.code, None, json!({})),
+            };
+        }
+        if let Some(answer) = self.group_member_intent(client, &kind, frame) {
+            return match answer {
+                Ok(data) => reply.ok(data),
+                Err((code, message)) => reply.error(code, Some(&message), json!({})),
             };
         }
         let about_group = self.group_file_intent(client, &kind, frame);
@@ -303,7 +323,9 @@ impl State {
                 self.device_intent(|s| s.copy_from_devices(device_id.as_deref(), stop)).map_err(|e| worded(e, "device"))
             }
             Intent::FetchFromFriend { transfer_id } => {
-                self.device_intent(|s| s.fetch_from_friend(&transfer_id)).map_err(|e| worded(e, "again"))
+                let asked = self.device_intent(|s| s.fetch_from_friend(&transfer_id)).map_err(|e| worded(e, "again"))?;
+                self.taken_with_a_tap(client, &transfer_id);
+                Ok(asked)
             }
             // ADR 0019: the answer to the boost's question; a question already gone is stale.
             Intent::BoostTransfer { transfer_id } => self.answer_boost(&transfer_id, true),
@@ -512,6 +534,7 @@ impl State {
             }
             Intent::AcceptOffer { transfer_id } => {
                 if self.accept_offer(&transfer_id, false) {
+                    self.taken_with_a_tap(client, &transfer_id);
                     Ok(json!({}))
                 } else {
                     refused("stale")
@@ -564,6 +587,7 @@ impl State {
             Intent::SetAutoAccept { conversation_id, enabled } => {
                 let mut person = self.friend(&conversation_id)?;
                 person.auto_accept = enabled;
+                self.files_switched(&person, enabled);
                 self.store.save_person(&person).map_err(|_| IntentError::new("internal"))?;
                 self.changed();
                 Ok(json!({}))
@@ -777,6 +801,7 @@ impl State {
     }
 
     pub(super) fn after_send(&mut self, conversation_id: &str) {
+        self.writes_in(conversation_id, 0);
         self.changed();
         self.deliver_to(conversation_id);
     }

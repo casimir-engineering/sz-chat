@@ -9,6 +9,7 @@ use szfriends_core::presentation::{AnimalSet, Picture};
 use szfriends_core::presentation::{
     failure, IdState, ItemFacts, ItemKind, OutboxState, PersonFacts, ProfileFacts, RouteKind, RouteMethod, TransferState,
 };
+use szfriends_core::presentation::kind_of_file;
 use szfriends_core::store::{captions, changes};
 use szfriends_core::store::linked::hidden_sql;
 use szfriends_core::store::sync_records::Picture as StoredPicture;
@@ -92,6 +93,7 @@ impl State {
             facts.online_reach = szfriends_core::presentation::OnlineReach::Untried;
         }
         facts.muted = super::plugins::chats::person_muted(self, person);
+        facts.presence = self.presence_facts(person);
         facts.changes = person.relation == Relation::Friend
             && person.identity_key.is_some_and(|root| changes::taken_by(conn, &root));
         facts.chat_deleted = szfriends_core::store::sync_history::chat_deleted(conn, &person.conversation_id);
@@ -104,27 +106,20 @@ impl State {
             facts.found_methods = self.found_methods_of(&person.conversation_id);
         }
         let shown = szfriends_core::store::groups::files::hidden(conn);
-        facts.offers_waiting = conn
-            .query_row(
-                &format!(
-                    "SELECT count(*) FROM transfers WHERE conversation_id = ?1 AND outgoing = 0 AND state = ?2 AND {shown}"
-                ),
-                params![person.conversation_id, TransferState::WaitingForYou as i64],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        if facts.offers_waiting > 0 {
-            facts.waiting_offer_name = conn
-                .query_row(
-                    &format!(
-                        "SELECT file_name FROM transfers WHERE conversation_id = ?1 AND outgoing = 0 AND state = ?2 \
-                         AND {shown} ORDER BY created_at DESC LIMIT 1"
-                    ),
-                    params![person.conversation_id, TransferState::WaitingForYou as i64],
-                    |r| r.get(0),
-                )
-                .ok();
-        }
+        let waiting: Vec<String> = conn
+            .prepare(&format!(
+                "SELECT file_name FROM transfers WHERE conversation_id = ?1 AND outgoing = 0 AND state = ?2 AND {shown} \
+                 ORDER BY created_at DESC"
+            ))
+            .and_then(|mut q| {
+                let rows = q.query_map(params![person.conversation_id, TransferState::WaitingForYou as i64], |r| r.get(0));
+                rows?.collect()
+            })
+            .unwrap_or_default();
+        // A photo has its place in the chat, where one tap brings it: it waits for no answer.
+        let answers = |name: &&String| !self.auto_files_known() || kind_of_file(name) == "file";
+        facts.offers_waiting = waiting.iter().filter(answers).count() as i64;
+        facts.waiting_offer_name = waiting.iter().find(answers).cloned();
         facts.last_preview_item_id = conn
             .query_row(
                 &format!(
@@ -318,7 +313,8 @@ impl State {
                     |r| r.get(0),
                 )
                 .unwrap_or(0);
-            item.accepted_automatically = automatic != 0;
+            // 2: a photo that came by itself, which needs no word.
+            item.accepted_automatically = automatic == 1;
             // Moved or deleted: a file received or copied here that is gone from where it was saved, or one the person
             // sent to You here whose bytes are no longer here (the file it was sent from moved or changed). A received
             // file still there is here whatever its size (the person may have edited it); whether it holds the bytes as
@@ -382,6 +378,15 @@ impl State {
         if let Some(transfer_id) = item.transfer_id.clone() {
             self.meter_facts(&mut item, &transfer_id);
         }
+        // Only what arrived there can have been read there. SENT_AT carries the time the same way.
+        let arrived = match kind {
+            ItemKind::Message => item.outbox_state == Some(OutboxState::Delivered),
+            ItemKind::Transfer => item.state() == TransferState::Delivered,
+            _ => false,
+        };
+        item.read = item.outgoing
+            && arrived
+            && (row.sent_at * 1000.0) as i64 <= self.friend_read_to(&row.conversation_id);
         item
     }
 
