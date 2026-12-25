@@ -478,8 +478,9 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::changeChats(Run run, QStringL
 		co_return made(tr("Marked %1 as read").arg(several(changed)));
 	}
 	struct Before {
-		QStringList pinned, archived, muted;
+		QStringList pinned, archived, muted, withFolder;
 		QStringList pins;
+		QHash<QString, std::pair<qint64, bool>> ends; // Of those muted for a time, and whether a folder also muted them.
 		bool pin = false, archive = false, mute = false;
 	};
 	const auto was = std::make_shared<Before>();
@@ -513,11 +514,19 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::changeChats(Run run, QStringL
 	if (given.contains(u"muted"_q)) {
 		for (const auto &ref : asked) {
 			if (chats.value(ref).muted == was->mute) continue;
+			const auto before = s->row(ref);
+			const auto quietFolder = !was->mute && !str(before, "folder_muted").isEmpty();
+			const auto withFolder = quietFolder && !flag(before, "muted_itself");
+			const auto end = was->mute ? 0 : before[s->folderMute ? u"muted_itself_until_ms"_q : u"muted_until_ms"_q].toInteger();
 			if (s->sharesMute(ref)) {
 				try {
 					(void)co_await call(run, u"set_muted"_q, { { u"conversation_id"_q, ref }, { u"muted"_q, was->mute } });
 					// It would be muted again with the next start.
-					if (s->kept.muted.remove(ref)) s->saveKept();
+					if (s->kept.muted.remove(ref)) {
+						s->saveKept();
+						s->updateBadge();
+						s->refreshList();
+					}
 				} catch (const Refused &) {
 					skipped.append(refs.chat(ref) + u" can’t be muted or unmuted"_q);
 					continue;
@@ -528,6 +537,8 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::changeChats(Run run, QStringL
 			} else {
 				s->setMuted(ref, was->mute);
 			}
+			if (withFolder) was->withFolder.append(ref);
+			else if (end) was->ends.insert(ref, { end, quietFolder });
 			was->muted.append(ref);
 			if (!late.isEmpty()) break;
 		}
@@ -545,9 +556,20 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::changeChats(Run run, QStringL
 		refresh();
 		for (const auto &ref : was->muted) {
 			if (!chats.contains(ref)) continue; // Gone meanwhile. The others still go back.
-			if (s->sharesMute(ref)) {
-				(void)co_await call(again, u"set_muted"_q, { { u"conversation_id"_q, ref }, { u"muted"_q, !was->mute } });
-				if (s->kept.muted.remove(ref)) s->saveKept();
+			const auto [end, quietFolder] = was->ends.value(ref);
+			const auto over = end && end <= QDateTime::currentMSecsSinceEpoch(); // Its own mute would have ended by now.
+			if (over && !quietFolder) continue;
+			if (over || was->withFolder.contains(ref)) {
+				(void)co_await call(again, u"set_muted"_q, { { u"conversation_id"_q, ref }, { u"muted"_q, false }, { u"with_folder"_q, true } });
+			} else if (s->sharesMute(ref)) {
+				auto fields = QJsonObject{ { u"conversation_id"_q, ref }, { u"muted"_q, !was->mute } };
+				if (end) fields.insert(u"until_ms"_q, end);
+				(void)co_await call(again, u"set_muted"_q, fields);
+				if (s->kept.muted.remove(ref)) {
+					s->saveKept();
+					s->updateBadge();
+					s->refreshList();
+				}
 			} else {
 				s->setMuted(ref, !was->mute);
 			}

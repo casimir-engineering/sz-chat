@@ -511,6 +511,8 @@ void ChatWindow::State::onMessageAction(
 	if (command == u"mark_done" || command == u"mark_open") return markInChannel(item);
 	if (command == u"person") return showPerson(senderKey(item));
 	if (command == u"reply") return startReply(item);
+	if (command == u"sticker_add") return addSticker(str(item, "sticker_id"));
+	if (command == u"sticker_remove") return removeSticker(str(item, "sticker_id"));
 	if (command == u"copy") return copyItems({ handle });
 	if (command == u"copy_translation") {
 		QApplication::clipboard()->setText(translated(item));

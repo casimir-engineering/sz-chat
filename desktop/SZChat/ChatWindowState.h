@@ -148,6 +148,7 @@ private:
 	bool deletes = false; // A deleted chat leaves the list, also a group’s.
 	bool sharedMute = false; // A muted group is muted on all of the person’s devices.
 	bool timedMute = false; // Chats with friends are too, and a mute can end by itself.
+	bool folderMute = false; // Folders can be muted, with chats in them that still notify.
 	QSet<QString> sharing; // Chats whose mute is on its way from this app alone to the person’s devices.
 	[[nodiscard]] bool sharesMute(const QString &ref) const;
 	void loadContacts();
@@ -237,8 +238,14 @@ private:
 	void saveKept();
 	bool muted(const QString &ref) const;
 	void setMuted(const QString &ref, bool on, qint64 until = 0);
+	void muteWithFolder(const QString &ref); // It does what its folder does, no longer what was chosen for it.
+	void setFolderMuted(const QString &folder, bool on, qint64 until = 0);
+	void folderMuteMenu(QMenu *menu, const QString &folder, QPoint position);
+	[[nodiscard]] int loudChats(const QString &folder) const; // How many would still notify if it were muted.
+	[[nodiscard]] QString folderMuteWords(const QJsonObject &folder) const;
 	// For how long. The answer is the end, or 0 for always.
 	void muteTimes(QMenu *menu, std::function<void(qint64)> done);
+	void muteLike(QMenu *menu, const QString &ref); // The way back to what its folder does, where there is one.
 	void muteAt(QWidget *button, const QStringList &refs, std::function<void()> then = {});
 	[[nodiscard]] QString muteWords(const QString &ref) const;
 	QJsonObject row(const QString &ref) const;
@@ -331,6 +338,24 @@ private:
 	void buildVoice(QVBoxLayout *chat);
 	void startVoice();
 	void recordVoice();
+	// The person’s own stickers, the same on all their devices, in their order. “recent” names some of them.
+	struct {
+		bool supported = false, known = false, failed = false;
+		qint64 revision = -1;
+		int connection = 0; // Counts them.
+		QJsonArray list, recent;
+		QPushButton *button = nullptr;
+		std::function<void()> redraw; // While they are open.
+	} stickers;
+	[[nodiscard]] bool canSticker() const;
+	void loadStickers();
+	void takeStickers(const QJsonObject &answer);
+	void changeStickers(const QString &command, const QJsonObject &fields, const QString &failed, std::function<void()> then = {});
+	void addSticker(const QString &sticker);
+	void removeSticker(const QString &sticker);
+	void sendSticker(const QString &sticker);
+	void stickerOptions(const QJsonObject &sticker, bool own, QWidget *over, QPoint point);
+	void showStickers();
 	void stopVoice(bool keep);
 	void continueVoice();
 	void deleteVoice();

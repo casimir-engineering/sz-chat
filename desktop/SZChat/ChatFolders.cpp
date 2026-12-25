@@ -90,6 +90,21 @@ bool ChatWindow::State::inside(QString folder, const QString &outer) const {
 	return outer.isEmpty();
 }
 
+int ChatWindow::State::loudChats(const QString &key) const {
+	auto result = 0;
+	for (const auto &ref : chatIds(folder(key), true)) {
+		const auto data = row(ref);
+		if (data.isEmpty() || muted(ref)) continue;
+		const auto elsewhere = [&](const QJsonValue &value) {
+			const auto other = value.toObject();
+			return !flag(other, "muted") && str(other, "muted_in").isEmpty() && !inside(str(other, "id"), key)
+				&& chatIds(other).contains(ref);
+		};
+		if (flag(data, "always_notify") || std::ranges::any_of(folderState[u"folders"_q].toArray(), elsewhere)) ++result;
+	}
+	return result;
+}
+
 // The linked app that every chat in a folder is from, also the chats this device doesn’t show at the moment.
 QString ChatWindow::State::chatsFrom(const QString &folder) const {
 	auto result = QString();
@@ -172,6 +187,7 @@ void ChatWindow::State::renderFolders(const QString &query, const std::function<
 		if (!app.isEmpty() && tabOf(key) != app) continue;
 		if (top && app.isEmpty() && query.isEmpty() && !tabOf(key).isEmpty()) continue;
 		view.folder = view.quiet = true;
+		view.muted = folderMute && (flag(data, "muted") || !str(data, "muted_in").isEmpty());
 		view.avatar = obj(data, "avatar");
 		view.about = tr("folder settings");
 		view.face = [=, this] { openInfo(u"folder:"_q + key); };
@@ -319,6 +335,9 @@ void ChatWindow::State::manageFolders(const QStringList &with, const QString &on
 	name->setPlaceholderText(tr("Folder name"));
 	top->addWidget(name, 1);
 	box->addLayout(top);
+	const auto quiet = label({}, u"meta"_q, true);
+	quiet->setObjectName(u"folderQuiet"_q);
+	box->addWidget(quiet);
 	const auto chats = new QListWidget();
 	chats->setObjectName(u"folderChats"_q);
 	chats->setUniformItemSizes(true);
@@ -514,11 +533,13 @@ void ChatWindow::State::manageFolders(const QStringList &with, const QString &on
 			if (guard) drawPicture();
 		});
 	});
-	const auto update = [=] {
+	const auto update = [=, this] {
 		const auto existing = selectedFolder();
 		drawPicture();
 		goes->setVisible(existing.isEmpty() && !outer.isEmpty());
 		name->setText(str(existing, "name"));
+		quiet->setText(folderMuteWords(existing));
+		quiet->setVisible(!quiet->text().isEmpty());
 		const auto list = members();
 		const auto selected = QSet<QString>(list.cbegin(), list.cend());
 		for (auto i = 0; i < chats->count(); ++i) {

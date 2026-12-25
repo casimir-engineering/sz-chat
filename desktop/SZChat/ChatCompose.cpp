@@ -151,6 +151,10 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 	composer->files = [this](const QMimeData *data, bool commit) { return takeFiles(data, commit); };
 	composer->installEventFilter(this);
 	inputs->addWidget(composer, 1);
+	stickers.button = iconButton(u"stickers"_q, tr("Stickers"), u"sticker"_q);
+	stickers.button->hide();
+	connect(stickers.button, &QPushButton::clicked, this, &State::showStickers);
+	inputs->addWidget(stickers.button);
 	voice.start = iconButton(u"recordVoice"_q, tr("Record voice message"), u"voice"_q);
 	connect(voice.start, &QPushButton::clicked, this, &State::startVoice);
 	inputs->addWidget(voice.start);
@@ -301,6 +305,8 @@ void ChatWindow::State::refreshComposer() {
 	attach->setToolTip(only);
 	attach->setAccessibleName(only);
 	attach->setEnabled(allowed && !draft.sending);
+	stickers.button->setVisible(canSticker() && !editing);
+	stickers.button->setEnabled(allowed);
 	sendButton->setEnabled(allowed && !draft.sending
 		&& (!draft.text.trimmed().isEmpty() || (!draft.paths.isEmpty() && !editing)));
 	const auto speak = can("voice") && ChatVoice::available() && currentCall.isEmpty()

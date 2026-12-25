@@ -87,7 +87,7 @@ QByteArray readPrivate(const QString &path, int limit) {
 	if (!saved) folders.removeLast();
 	// The files of a linked chat and of a group are one folder deeper, each in its own. Those that came by themselves are in one for all friends.
 	const auto own = !folders.isEmpty() && (folders[0] == "received" || folders[0] == "thumbnails");
-	const auto files = (folders.size() == 1 && (own || folders[0] == "Downloads" || folders[0] == "avatars" || folders[0] == "pictures"))
+	const auto files = (folders.size() == 1 && (own || folders[0] == "Downloads" || folders[0] == "avatars" || folders[0] == "pictures" || folders[0] == "stickers"))
 		|| (own && (folders[1] == "linked" || folders[1] == "groups" || folders[1] == "friends") && folders.size() <= 3);
 	const auto feedback = folders.size() == 3 && folders[0] == "feedback" && folders[1] == "in";
 	if (!files && !feedback && !saved) {

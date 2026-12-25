@@ -676,6 +676,7 @@ private:
 };
 
 bool isPicture(const QJsonObject &item) {
+	if (flag(item, "sticker")) return true;
 	const auto media = str(item, "media");
 	if (!media.isEmpty()) return media == u"photo";
 	const auto file = obj(item, "file");
@@ -1137,6 +1138,10 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 			add(QObject::tr("Download %1 to translate…").arg(spokenLanguage(str(state, "from"))), u"translate_again"_q);
 		}
 		if (options.forward && (text || album || !path.isEmpty())) add(QObject::tr("Forward…"), u"forward"_q);
+		if (sticker && !str(item, "sticker_id").isEmpty() && item[u"my_sticker"].isBool()) {
+			if (flag(item, "my_sticker")) add(QObject::tr("Remove from my stickers"), u"sticker_remove"_q);
+			else add(QObject::tr("Add to my stickers"), u"sticker_add"_q);
+		}
 		if (!path.isEmpty()) {
 			menu->addSeparator();
 			add(QObject::tr("Open"), u"open_file"_q);

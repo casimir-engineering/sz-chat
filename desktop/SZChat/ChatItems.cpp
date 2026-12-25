@@ -334,7 +334,7 @@ protected:
 			p.setFont(ChatUi::font(st::meta, true));
 			const auto wide = qMax(st::title + st::line, p.fontMetrics().horizontalAdvance(value) + st::gap + st::line);
 			right -= wide;
-			const auto fill = _row.selected ? fg : (_row.muted || _row.quiet) ? _c.muted : _c.accent;
+			const auto fill = _row.selected ? fg : (_row.folder ? _row.quiet : _row.muted) ? _c.muted : _c.accent;
 			const auto pill = QRect(right, st::rowDetail + 2, wide, st::title + st::line);
 			p.setPen(Qt::NoPen);
 			p.setBrush(fill);
@@ -345,7 +345,7 @@ protected:
 		} else if (_row.unread) {
 			right -= st::dot;
 			p.setPen(Qt::NoPen);
-			p.setBrush(_row.selected ? fg : _c.accent);
+			p.setBrush(_row.selected ? fg : _row.muted ? _c.muted : _c.accent);
 			p.drawEllipse(right, st::rowDetail + (st::margin - st::dot) / 2, st::dot, st::dot);
 			right -= st::gap;
 		} else if (_row.pinned) {
