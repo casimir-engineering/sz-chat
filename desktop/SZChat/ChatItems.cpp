@@ -242,6 +242,7 @@ public:
 		else setAccessibleName((linked ? _row.title + u", "_q + _row.app : _row.title) + u", "_q + _row.detail
 			+ (_row.sign.isEmpty() ? QString() : u", "_q + (_row.sign == u"read" ? QObject::tr("Read") : _row.sign == u"failed" ? QObject::tr("Not sent")
 				: _row.sign == u"waiting" ? QObject::tr("Not sent yet") : QObject::tr("Sent")))
+			+ (_row.mentioned ? u", "_q + QObject::tr("mentions you") : QString())
 			+ (_row.muted ? u", "_q + QObject::tr("Muted") : QString())
 			+ (_row.pinned ? u", "_q + QObject::tr("Pinned") : QString()));
 		setAccessibleDescription(_row.routes.accessible);
@@ -348,6 +349,19 @@ protected:
 			right -= st::title;
 			TelegramUi::icon(u"pinned"_q, muted).paint(&p,
 				QRect(right, st::rowDetail + 2, st::title, st::title));
+			right -= st::gap;
+		}
+		if (_row.mentioned) {
+			const auto side = st::title + st::line;
+			right -= side;
+			const auto fill = _row.selected ? fg : _c.accent;
+			const auto disc = QRect(right, st::rowDetail + 2, side, side);
+			p.setPen(Qt::NoPen);
+			p.setBrush(fill);
+			p.drawEllipse(disc);
+			p.setFont(ChatUi::font(st::meta, true));
+			p.setPen(_row.selected ? _c.selected : TelegramUi::contrastText(fill));
+			p.drawText(disc.adjusted(0, -1, 0, -1), Qt::AlignCenter, u"@"_q);
 			right -= st::gap;
 		}
 		if (!_row.routes.icons.isEmpty()) {

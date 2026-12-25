@@ -506,6 +506,7 @@ void addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const Q
 			const auto shown = next.isEmpty() ? QImage() : decode(next);
 			if (shown.isNull()) continue;
 			*place = i;
+			dialog->setProperty("path", all.at(i));
 			view->show(shown);
 			if (*read) (*read)(next);
 			return told();
@@ -694,6 +695,17 @@ bool show(QWidget *parent, const QString &path, const QString &title, const QStr
 	} else {
 		addPhoto(dialog, layout, image, bytes, path, all, choices);
 		dialog->resize(940, 680);
+	}
+	if (title.isEmpty()) {
+		// A message that disappears or was deleted takes its picture along.
+		dialog->setProperty("path", path);
+		const auto gone = new QTimer(dialog);
+		QObject::connect(gone, &QTimer::timeout, dialog, [=] {
+			// Not from under “Save as…”.
+			if (dialog->findChild<QDialog*>() || QFileInfo::exists(dialog->property("path").toString())) return;
+			dialog->close();
+		});
+		gone->start(1000);
 	}
 	dialog->show();
 	return true;

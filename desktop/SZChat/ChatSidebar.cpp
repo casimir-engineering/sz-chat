@@ -216,6 +216,7 @@ void ChatWindow::State::renderChats() {
 			invited || flag(summary, "unread") || summary[u"unread_count"].toInt() > 0,
 			grouped == isGroup && id == key, isGroup || (!isChannel && flag(summary, "group"))
 		};
+		view.mentioned = flag(summary, "mentioned") && !invited;
 		if (linked) view.count = summary[u"unread_count"].toInt();
 		if (app.isEmpty()) {
 			view.source = str(from, "source");
