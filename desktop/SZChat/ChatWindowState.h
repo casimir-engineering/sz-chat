@@ -147,6 +147,9 @@ private:
 	[[nodiscard]] bool deletable(const QString &ref) const;
 	bool deletes = false; // A deleted chat leaves the list, also a group’s.
 	bool sharedMute = false; // A muted group is muted on all of the person’s devices.
+	bool timedMute = false; // Chats with friends are too, and a mute can end by itself.
+	QSet<QString> sharing; // Chats whose mute is on its way from this app alone to the person’s devices.
+	[[nodiscard]] bool sharesMute(const QString &ref) const;
 	void loadContacts();
 	void loadPeople(const QString &app, int offset, QList<ChatUi::Contact> found);
 	void renderContacts();
@@ -233,7 +236,11 @@ private:
 	void loadKept();
 	void saveKept();
 	bool muted(const QString &ref) const;
-	void setMuted(const QString &ref, bool on);
+	void setMuted(const QString &ref, bool on, qint64 until = 0);
+	// For how long. The answer is the end, or 0 for always.
+	void muteTimes(QMenu *menu, std::function<void(qint64)> done);
+	void muteAt(QWidget *button, const QStringList &refs, std::function<void()> then = {});
+	[[nodiscard]] QString muteWords(const QString &ref) const;
 	QJsonObject row(const QString &ref) const;
 	void chatMenu(const QString &ref, QPoint position);
 	void deleteChat(const QString &ref);
@@ -509,6 +516,7 @@ private:
 	void openChat(const QString &ref);
 	void groupInfo(QVBoxLayout *box, const QString &ref);
 	void addMute(QHBoxLayout *choices);
+	void addMuteWords(QVBoxLayout *box);
 	void addDelete(QHBoxLayout *choices);
 	void addTranslate(QVBoxLayout *box, const QString &ref);
 	void friendInfo(QVBoxLayout *box, const QString &ref);
@@ -522,6 +530,7 @@ private:
 		QVBoxLayout *box = nullptr;
 		QPointer<QWidget> from;
 		QPointer<QPushButton> mute;
+		QPointer<QLabel> quiet; // Until when it is muted.
 		QString ref, token, preview;
 		QJsonObject data;
 		std::function<void(const QJsonObject &)> update, translate;

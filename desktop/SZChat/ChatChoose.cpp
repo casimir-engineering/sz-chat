@@ -125,10 +125,12 @@ void ChatWindow::State::pinChosen() {
 }
 
 void ChatWindow::State::muteChosen() {
-	const auto refs = std::exchange(chosen.refs, {});
-	const auto on = !std::ranges::all_of(refs, [this](const QString &ref) { return muted(ref); });
-	for (const auto &ref : refs) if (muted(ref) != on) setMuted(ref, on);
-	refreshList();
+	const auto refs = chosen.refs;
+	if (!std::ranges::all_of(refs, [this](const QString &ref) { return muted(ref); })) {
+		return muteAt(chosen.mute, refs, [this] { stopChoosing(); });
+	}
+	for (const auto &ref : refs) setMuted(ref, false);
+	stopChoosing();
 }
 
 void ChatWindow::State::readChosen() {

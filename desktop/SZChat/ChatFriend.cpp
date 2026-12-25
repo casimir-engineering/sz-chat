@@ -92,6 +92,7 @@ void ChatWindow::State::friendInfo(QVBoxLayout *box, const QString &ref) {
 	choices->addWidget(message);
 	addMute(choices);
 	page->addLayout(choices);
+	addMuteWords(page);
 	addTranslate(page, ref);
 	const auto facts = new QVBoxLayout();
 	facts->setSpacing(st::margin);

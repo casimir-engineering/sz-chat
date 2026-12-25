@@ -372,6 +372,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 				messages->addWidget(begin, 0, Qt::AlignCenter);
 			}
 			if (!highlighted.isEmpty() && handle == highlighted) {
+				row->setObjectName(u"foundMessage"_q);
 				if (marked.isValid() && marked.elapsed() < kMarked + kFading) new JumpMark(row, int(marked.elapsed()));
 				match = row;
 			}
