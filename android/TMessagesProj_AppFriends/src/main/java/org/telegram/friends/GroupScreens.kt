@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.sp
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 
 @Composable
@@ -149,7 +150,7 @@ private fun GroupMember(member: JSONObject, row: JSONObject?, inbox: JSONObject?
 
 /** The page behind a group's name and picture. */
 @Composable
-internal fun GroupInfo(id: String, groups: GroupFeed?, back: () -> Unit, message: () -> Unit) {
+internal fun GroupInfo(id: String, groups: GroupFeed?, back: () -> Unit, deleted: () -> Unit, message: () -> Unit) {
     val feed = groups(groups != null, groups?.account.orEmpty(), id)
     val data = feed?.data
     val summary = data ?: groups?.data?.entries("groups")?.firstOrNull { it.string("group_id") == id }
@@ -175,6 +176,8 @@ internal fun GroupInfo(id: String, groups: GroupFeed?, back: () -> Unit, message
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(message) { Text("Message") }
                 if (!over && feed != null && "rename" in feed.changeable) TextButton({ renaming = true }) { Text("Rename group") }
+                val chat = remember(summary) { inboxWithGroups(JSONObject(), JSONObject().put("groups", JSONArray(listOfNotNull(summary))))?.entries("rows").orEmpty() }
+                if (chat.any(::deletableChat)) TextButton({ deleteChats(chat, deleted) }) { Text("Delete chat", color = MaterialTheme.colorScheme.error) }
             }
             // Only there when the library can mute groups.
             if (!over && summary?.has("muted") == true && summary.string("state") !in setOf("invited", "declined")) {

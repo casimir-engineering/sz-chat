@@ -271,7 +271,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
             // What it can read, and for how long. A tap opens the page for exactly that.
             val now = session.using
             if (base != null && (!reads.startsWith("Can’t") || !now.granted && !session.once.granted)) ReadRow(reads, enabled) { context = true }
-            if (now.granted) ReadRow("This message only: ${now.summary()}${if (now.all && session.apart) " except your linked apps" else ""}", false)
+            if (now.granted) ReadRow("This message only: ${if (now.all && session.apart) allBut(now.chats.count(::isAppRef)) else now.summary()}", false)
             else if (session.once.granted) ReadRow("Next message only: ${session.once.summary()}", enabled, { session.clearContext() }) { context = false }
             Row(Modifier.fillMaxWidth().keepClear().padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                 TelegramButton(R.drawable.input_attach, "Let it read chats for your next message", colors.onSurfaceVariant, enabled) { context = false }

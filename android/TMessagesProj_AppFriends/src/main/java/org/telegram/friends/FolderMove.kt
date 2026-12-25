@@ -104,5 +104,5 @@ internal fun FolderMover(store: FolderStore, folders: List<ChatFolder>, chats: S
             }
         }
     }
-    if (naming) NameFolder(store, "New folder", "", null, "Move here", { naming = false }) { move(null, it) }
+    if (naming) NameFolder(store, "New folder", "", null, "Create", { naming = false }) { move(null, it) }
 }

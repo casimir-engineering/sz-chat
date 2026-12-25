@@ -130,6 +130,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     val refs = selectedRows.mapTo(linkedSetOf(), ::chatRef)
     // The chats that are being put into folders, and their name or number. They stay the same while the list behind changes.
     var filing by remember { mutableStateOf<Pair<Set<String>, String>?>(null) }
+    var more by remember { mutableStateOf(false) }
     BackHandler(localIds.isNotEmpty()) { picked = emptySet() }
     // The chat that a swipe just put into the archive, or took out of it.
     var swiped by remember { mutableStateOf<String?>(null) }
@@ -248,19 +249,25 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                     if (base != null) TelegramButton(R.drawable.msg_addfolder, "Add to folder") {
                         filing = refs to (selectedRows.singleOrNull()?.string("title") ?: "${refs.size} chats")
                     }
-                    // Feedback channels never go to Assistant.
-                    if (base != null && refs.none(::isChannelRef)) TelegramButton(R.drawable.msg_bot, "Ask Assistant") { assistant(refs) }
-                    if (localIds.size == 1) {
-                        TelegramButton(R.drawable.msg_settings, "Chat options") { selected = localIds.first() }
-                    } else {
-                        TelegramButton(if (allPinned) R.drawable.msg_unpin else R.drawable.msg_pin,
-                            if (allPinned) "Unpin" else "Pin to top", enabled = library.loaded) {
-                            batch(index.batch(localIds, pin = !allPinned))
-                        }
-                    }
                     TelegramButton(if (allArchived) R.drawable.msg_unarchive else R.drawable.msg_archive,
                         if (allArchived) "Unarchive" else "Archive", enabled = library.loaded) {
                         batch(index.batch(localIds, archive = !allArchived))
+                    }
+                    val goes = selectedRows.filter(::deletableChat)
+                    if (goes.isNotEmpty()) TelegramButton(R.drawable.msg_delete, if (goes.size == 1) "Delete chat" else "Delete chats", enabled = library.loaded) {
+                        deleteChats(goes) { picked = emptySet() }
+                    }
+                    Box {
+                        TelegramButton(R.drawable.ic_ab_other, "More options") { more = true }
+                        DropdownMenu(more, { more = false }, shape = MaterialTheme.shapes.large, containerColor = MaterialTheme.colorScheme.surface) {
+                            if (library.loaded) MenuAction(if (allPinned) R.drawable.msg_unpin else R.drawable.msg_pin, if (allPinned) "Unpin" else "Pin to top") {
+                                more = false
+                                batch(index.batch(localIds, pin = !allPinned))
+                            }
+                            // Feedback channels never go to Assistant.
+                            if (base != null && refs.none(::isChannelRef)) MenuAction(R.drawable.msg_bot, "Ask Assistant") { more = false; assistant(refs) }
+                            if (localIds.size == 1) MenuAction(R.drawable.msg_settings, "Chat options") { more = false; selected = localIds.first() }
+                        }
                     }
                 }
             } else SearchHeader(history, (app?.name ?: folder?.name)?.let { "Search $it" }) {

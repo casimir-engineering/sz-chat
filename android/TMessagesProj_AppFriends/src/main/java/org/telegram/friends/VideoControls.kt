@@ -47,7 +47,7 @@ internal fun videoActions(video: CallVideo, group: Boolean): VideoActions {
         video.result(Source.Screen, it.resultCode == Activity.RESULT_OK && it.data != null, it.data)
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text("Share your screen?") },
+        title = { StaysOverLock(); Text("Share your screen?") },
         text = {
             val audience = if (group) "Everyone who joins this call" else "The other person"
             Text("$audience can see the app or screen you choose, including any visible notifications. " +

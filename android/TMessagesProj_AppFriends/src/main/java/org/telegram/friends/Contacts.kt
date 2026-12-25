@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -23,6 +24,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,6 +37,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -42,8 +46,14 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.Locale
 
-/** Somebody to write to. [chat] is the conversation with them, [app] the linked app they are in, null for SZ Chat's own. */
-internal data class Contact(val chat: String, val name: String, val avatar: JSONObject?, val app: PluginApp?)
+/** Somebody to write to. [chat] is the conversation with them, or empty while there is none, [app] the linked app they are
+ * in, null for SZ Chat's own. [id] is what the app calls them. [asks]: they want to become a friend. */
+internal data class Contact(val chat: String, val name: String, val avatar: JSONObject?, val app: PluginApp?, val id: String = chat,
+    val asks: Boolean = false) {
+    val key get() = if (app == null) id else "${app.id}:$id"
+    /** Where the profile of somebody without a chat is asked for. */
+    fun person() = PersonRef("app:${app?.id}:contacts", id, name, avatar)
+}
 
 /** One letter of the list and the people under it. */
 internal data class Letter(val label: String, val people: List<Contact>)
@@ -78,6 +88,11 @@ internal fun friendContacts(list: JSONObject?): List<Contact> = dialogs(list, nu
         !it.optBoolean("blocked") && it.optJSONObject("waiting")?.string("kind") != "request" && it.string("request_direction") != "outgoing"
 }.map { Contact(it.string("conversation_id"), it.string("title"), it.optJSONObject("avatar"), null) }
 
+/** Who wants to become a friend, as the list of chats has them. */
+internal fun friendRequests(list: JSONObject?): List<Contact> = dialogs(list, null)
+    .filter { incomingRequest(it) && !isAppRequest(it.string("conversation_id")) }
+    .map { Contact(it.string("conversation_id"), it.string("title"), it.optJSONObject("avatar"), null, asks = true) }
+
 /** The people in the linked apps. */
 internal class AppContacts {
     /** By app. An app that has not answered yet is missing. */
@@ -86,8 +101,16 @@ internal class AppContacts {
     var failed by mutableStateOf(emptySet<String>())
         private set
 
+    /** The apps that gave their whole contact list. The others show whom one has a chat with. */
+    var whole by mutableStateOf(emptySet<String>())
+        private set
+    private var faces by mutableStateOf<Map<String, JSONObject>>(emptyMap())
+
+    fun face(one: Contact) = faces[one.key]
+
     suspend fun load(app: PluginApp) {
         try {
+            if (LISTED in FriendsHost.helperCapabilities()) return list(app)
             val found = mutableListOf<Contact>()
             var read = 0
             do {
@@ -103,7 +126,38 @@ internal class AppContacts {
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { failed = failed + app.id }
     }
+
+    private suspend fun list(app: PluginApp) {
+        val found = mutableListOf<JSONObject>()
+        do {
+            val page = FriendsHost.call("plugin_contacts", JSONObject().put("app_id", app.id).put("offset", found.size))
+            val rows = page.entries("contacts")
+            found += rows
+        } while (page.optBoolean("more") && rows.isNotEmpty())
+        people = people + (app.id to found.distinctBy { it.string("id") }.map {
+            Contact(it.string("conversation_id"), it.string("name"), it.optJSONObject("avatar"), app, it.string("id"))
+        })
+        whole = if (found.any { !it.string("id").startsWith("chat:") }) whole + app.id else whole - app.id
+        failed = failed - app.id
+    }
+
+    /** Gets the pictures of the people on the screen. One that is still on its way comes with a later change. */
+    suspend fun show(some: List<Contact>) {
+        if (LISTED !in FriendsHost.helperCapabilities()) return
+        for ((app, missing) in some.filter { it.app != null && face(it)?.string("kind") != "image" }.groupBy { it.app!!.id }) {
+            try {
+                val ids = org.json.JSONArray(missing.take(100).map { it.id })
+                val rows = FriendsHost.call("plugin_contacts", JSONObject().put("app_id", app).put("ids", ids)).entries("contacts")
+                faces = faces + rows.mapNotNull { row -> row.optJSONObject("avatar")?.let { "$app:${row.string("id")}" to it } }
+            } catch (_: TimeoutCancellationException) { }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { }
+        }
+    }
 }
+
+/** The library knows an app's own contact list. */
+internal const val LISTED = "contacts.linked"
 
 /** [back] is null where the page is not opened from another one. [bottom]: what stands over its end. */
 @Composable
@@ -129,6 +183,9 @@ internal fun Contacts(list: JSONObject?, ready: Boolean, plugins: PluginStore, b
     val rows = remember(list) { list?.entries("rows").orEmpty().associateBy { it.string("conversation_id") } }
     val own = ordinaryChats()
     val friends = remember(own) { own?.let(::friendContacts) }
+    val asking = remember(own) { friendRequests(own) }
+    // A request is answered where friends are added.
+    val show = { one: Contact -> if (one.asks) addFriends() else open(one) }
     val tabs = listOf(null) + apps
     val tab = tabs.indexOfFirst { it?.id == tabId }.coerceAtLeast(0)
     val places = rememberSaveableStateHolder()
@@ -140,15 +197,17 @@ internal fun Contacts(list: JSONObject?, ready: Boolean, plugins: PluginStore, b
         val words = query
         if (!words.isNullOrBlank()) {
             // The person's own friends come first, then the apps in the order of their tabs.
-            val hits by produceState<List<Contact>?>(null, words, friends, book.people, apps.map { it.id }) {
+            val hits by produceState<List<Contact>?>(null, words, friends, asking, book.people, apps.map { it.id }) {
                 value = withContext(Dispatchers.Default) {
-                    tabs.flatMap { app -> Alphabet.sort(peopleOf(app).orEmpty().filter { found(words, it.name) }).flatMap { it.people } }
+                    asking.filter { found(words, it.name) } + tabs.flatMap { app -> Alphabet.sort(peopleOf(app).orEmpty().filter { found(words, it.name) }).flatMap { it.people } }
                 }
             }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom)) {
+            val state = rememberLazyListState()
+            Faces(book, state, hits, change) { hits?.getOrNull(it) }
+            LazyColumn(Modifier.fillMaxSize(), state, PaddingValues(bottom = bottom)) {
                 if (hits?.isEmpty() == true) item { NothingFound(Modifier.padding(horizontal = 18.dp)) }
-                itemsIndexed(hits.orEmpty(), key = { _, it -> it.chat }) { _, one ->
-                    PersonRow(one, rows[one.chat], change, badge = true) { open(one) }
+                itemsIndexed(hits.orEmpty(), key = { _, it -> it.key }) { _, one ->
+                    PersonRow(one, rows[one.chat], book, change, badge = true) { show(one) }
                 }
             }
             return@Column
@@ -173,11 +232,15 @@ internal fun Contacts(list: JSONObject?, ready: Boolean, plugins: PluginStore, b
         HorizontalPager(pager, Modifier.weight(1f), key = { tabs.getOrNull(it)?.id ?: "own:$it" }, userScrollEnabled = tabs.size > 1) { place ->
             val app = tabs.getOrNull(place)
             places.SaveableStateProvider(app?.id ?: "own") {
-                ContactList(peopleOf(app), rows, change, app != null && app.id in book.failed, bottom, open) {
+                ContactList(peopleOf(app), rows, book, change, app != null && app.id in book.failed, bottom, open) {
                     if (app == null) {
                         ContactsAction(R.drawable.msg_addcontact, "Add friends", addFriends)
                         if (newGroup != null) ContactsAction(R.drawable.msg_groups_create, "New group", newGroup)
-                    } else if (!peopleOf(app).isNullOrEmpty()) Text("People you have a chat with",
+                        if (asking.isNotEmpty()) Text("Friend requests", Modifier.padding(start = 21.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)
+                            .semantics { heading() }, color = MaterialTheme.colorScheme.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        for (one in asking) PersonRow(one, rows[one.chat], book, change, badge = false, Modifier.padding(start = 44.dp)) { show(one) }
+                        if (asking.isNotEmpty() && !friends.isNullOrEmpty()) HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    } else if (app.id !in book.whole && !peopleOf(app).isNullOrEmpty()) Text("People you have a chat with",
                         Modifier.padding(start = 16.dp, end = 32.dp, top = 12.dp, bottom = 6.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
                 }
@@ -188,7 +251,7 @@ internal fun Contacts(list: JSONObject?, ready: Boolean, plugins: PluginStore, b
 
 /** The people of one tab under their letters. [top] stands above them. */
 @Composable
-private fun ContactList(people: List<Contact>?, rows: Map<String, JSONObject>, change: Any?, failed: Boolean, bottom: Dp,
+private fun ContactList(people: List<Contact>?, rows: Map<String, JSONObject>, book: AppContacts, change: Any?, failed: Boolean, bottom: Dp,
     open: (Contact) -> Unit, top: @Composable () -> Unit) {
     val letters by produceState<List<Letter>?>(null, people) {
         if (people != null) value = withContext(Dispatchers.Default) { Alphabet.sort(people) }
@@ -202,6 +265,8 @@ private fun ContactList(people: List<Contact>?, rows: Map<String, JSONObject>, c
     }
     val lines = remember(shown) { shown.flatMap { letter -> letter.people.mapIndexed { at, one -> one to letter.label.takeIf { at == 0 } } } }
     var touched by remember { mutableStateOf<String?>(null) }
+    // The line above them is the first.
+    Faces(book, state, lines, change) { lines.getOrNull(it - 1)?.first }
     // Few people need no strip of letters.
     val strip = lines.size >= 20 && shown.size >= 4
     Box(Modifier.fillMaxSize()) {
@@ -211,13 +276,13 @@ private fun ContactList(people: List<Contact>?, rows: Map<String, JSONObject>, c
                 Text("No contacts yet", Modifier.fillMaxWidth().padding(34.dp), textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            itemsIndexed(lines, key = { _, (one) -> one.chat }) { _, (one, letter) ->
+            itemsIndexed(lines, key = { _, (one) -> one.key }) { _, (one, letter) ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.width(44.dp).clearAndSetSemantics { }, Alignment.CenterEnd) {
                         if (letter != null) Text(letter.asLabel(), Modifier.width(28.dp), fontSize = 22.sp, fontWeight = FontWeight.Medium,
                             textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    PersonRow(one, rows[one.chat], change, badge = false, Modifier.padding(end = if (strip) 20.dp else 0.dp)) { open(one) }
+                    PersonRow(one, rows[one.chat], book, change, badge = false, Modifier.padding(end = if (strip) 20.dp else 0.dp)) { open(one) }
                 }
             }
         }
@@ -272,13 +337,26 @@ private fun LetterStrip(letters: List<String>, modifier: Modifier, touch: (Int?)
     }
 }
 
+/** Gets the pictures of those on the screen once it stands still. */
+@Composable
+private fun Faces(book: AppContacts, state: LazyListState, people: Any?, change: Any?, at: (Int) -> Contact?) {
+    val find by rememberUpdatedState(at)
+    LaunchedEffect(book, state, people, change) {
+        snapshotFlow { state.layoutInfo.visibleItemsInfo.map { it.index } }.collectLatest { shown ->
+            delay(150)
+            book.show(shown.mapNotNull { find(it) })
+        }
+    }
+}
+
 /** [row] is their chat in the list, which has their picture too. An older chat is not in there: then their profile is asked. */
 @Composable
-private fun PersonRow(one: Contact, row: JSONObject?, change: Any?, badge: Boolean, modifier: Modifier = Modifier, open: () -> Unit) {
-    val known = row?.optJSONObject("avatar") ?: one.avatar
+private fun PersonRow(one: Contact, row: JSONObject?, book: AppContacts, change: Any?, badge: Boolean, modifier: Modifier = Modifier, open: () -> Unit) {
+    val listed = one.app != null && LISTED in FriendsHost.helperCapabilities()
+    val known = row?.optJSONObject("avatar") ?: book.face(one) ?: one.avatar
     val asked by produceState<JSONObject?>(null, one.chat, change, known == null) {
         // A picture that is still on its way comes with a later change.
-        if (known != null || value?.string("kind") == "image") return@produceState
+        if (listed || known != null || value?.string("kind") == "image") return@produceState
         delay(120)
         try { value = FriendsHost.call("person", JSONObject().put("conversation_id", one.chat)).optJSONObject("avatar") }
         catch (_: TimeoutCancellationException) { }

@@ -349,7 +349,7 @@ private fun DeviceJoin(
         "idle" -> "Enter the username from your other device."
         "waiting" -> "Approve on your other device, then enter the code it shows."
         "checking" -> "Checking the code…"
-        "joined" -> "Your friends and chats sync when your devices are nearby or online."
+        "joined" -> "Your friends and chats appear here while both devices are on."
         else -> join.string("message")
     }
     if (message.isNotBlank()) Text(message)

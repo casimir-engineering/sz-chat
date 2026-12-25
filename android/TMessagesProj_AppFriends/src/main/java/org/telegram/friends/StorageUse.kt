@@ -107,7 +107,9 @@ internal fun LazyListScope.storageUse(use: StorageUse?) {
         val title = chat.string("title")
         Row(Modifier.fillMaxWidth().clickable(enabled = !use.busy, onClickLabel = "Delete photos and files") { use.asking = chat }
             .padding(horizontal = 18.dp, vertical = 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-            FriendsAvatar(chat.optJSONObject("avatar") ?: remember(title) { initialsAvatar(title) }, 42.dp)
+            val picture = chat.optJSONObject("avatar")
+            if (chat.string("conversation_id").startsWith("group:") && picture?.string("kind") != "image") GroupAvatar(42.dp)
+            else FriendsAvatar(picture ?: remember(title) { initialsAvatar(title) }, 42.dp)
             Column(Modifier.weight(1f)) {
                 Text(title, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(Kept.entries.filter { it.bytes(chat) > 0 }.joinToString(" · ") { it.label }, fontSize = 13.sp,

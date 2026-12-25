@@ -105,7 +105,7 @@ internal fun AddPeople(group: JSONObject, feed: GroupSession, close: () -> Unit)
                         Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, lineHeight = 19.sp)
                     }
                     if (friends.isEmpty() && group.string("cannot_add_note").isBlank())
-                        Text("All your friends are in this group or invited already.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("No other friends to add.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     ListSearch(filter, friends.size, hint = "Search friends", enabled = !busy) { filter = it }
                 }
             }

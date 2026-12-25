@@ -48,6 +48,7 @@ class Messenger : Application() {
         PhoneAssistant.install(this)
         MuteTimes.install(this)
         NeedsYouNotices.install(this)
+        AppLock.started()
         FriendsHost.install(this, FriendsConfig("SZ Chat", "szmessenger", listOf("*"),
             qrImage = ::friendsIdQr, supportsIdScanner = true, releaseHints = BuildConfig.UPDATE_ENABLED))
         MeshRelay.install(this)
@@ -170,7 +171,7 @@ private sealed interface Page {
         Privacy -> "Privacy"
         Lock -> "App lock"
         Calls -> "Calls"
-        Mesh -> "Mesh relay"
+        Mesh -> "Help people nearby"
         PhoneAssistant -> "Phone assistant"
         AddFriends -> "Add friends"
         Contacts -> "Contacts"
@@ -556,7 +557,8 @@ private fun MessengerScreens() {
                     Page.Contacts -> holder.SaveableStateProvider("contacts:$account") {
                         Contacts(visibleList, ready, plugins, home, { fromContacts = true; page = Page.AddFriends },
                             { fromContacts = true; page = Page.NewGroup(account) }.takeIf { groupList != null }) {
-                            page = Page.Details(Page.Chat(it.chat), account, null, current)
+                            page = if (it.chat.isBlank()) Page.Person(account, current, it.person())
+                                else Page.Details(Page.Chat(it.chat), account, null, current)
                         }
                     }
                     Page.Settings -> holder.SaveableStateProvider("settings") {
@@ -609,7 +611,7 @@ private fun MessengerScreens() {
                         }
                     }
                     is Page.GroupInfo -> if (current.account == account) key(account, current.id) {
-                        GroupInfo(current.id, groupList, back) { page = current.from as? Page.Group ?: Page.Group(account, current.id) }
+                        GroupInfo(current.id, groupList, back, home) { page = current.from as? Page.Group ?: Page.Group(account, current.id) }
                     }
                     is Page.Chat -> holder.SaveableStateProvider("chat:$account:${current.id}:${current.highlight.orEmpty()}") {
                         DraftScreen(current.id, library) { draft ->
@@ -627,6 +629,7 @@ private fun MessengerScreens() {
         }
     } }
     FeedbackSheet()
+    ChatDeletion(library)
 }
 
 @Composable

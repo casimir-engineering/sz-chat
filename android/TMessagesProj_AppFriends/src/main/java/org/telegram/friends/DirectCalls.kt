@@ -138,7 +138,13 @@ internal class DirectCalls(
         busy = false
     }
 
+    /** Without a [reason] it is the person who hangs up. */
     override fun end(reason: String?) {
+        if (reason == null) call?.let { CallHistory.declined(it.key.id) }
+        stop(reason)
+    }
+
+    private fun stop(reason: String? = null) {
         val key = call?.key
         reset()
         if (key != null) hangUp(key)
@@ -148,7 +154,7 @@ internal class DirectCalls(
 
     fun shutdown() {
         closed = true
-        end()
+        stop()
         wake.trySend(Unit)
     }
 
@@ -183,7 +189,7 @@ internal class DirectCalls(
     }
 
     private fun updateAvailability() {
-        if (!polling && !keepDuringPermission(call, permission) && (call != null || busy)) end()
+        if (!polling && !keepDuringPermission(call, permission) && (call != null || busy)) stop()
         audio?.let { if (it.muted != captureMuted) it.mute(captureMuted) }
         wake.trySend(Unit)
     }
@@ -212,7 +218,9 @@ internal class DirectCalls(
             ?.takeIf { current() }
         if (next == null) {
             if (call != null || busy) reset()
-            missed?.let(BackgroundCalls::missed)
+            if (before?.phase == Phase.Incoming && reason in setOf("answered_elsewhere", "declined_elsewhere"))
+                CallHistory.elsewhere(before.key.id, taken = reason == "answered_elsewhere")
+            else missed?.let(BackgroundCalls::missed)
             endedBeforeAnswer(before, reason)?.let { error = it }
             return
         }
@@ -236,7 +244,10 @@ internal class DirectCalls(
         // Talking to them, or calling them back, answers a call missed before.
         if (next.phase != Phase.Incoming && before?.phase != next.phase) IncomingNotifications.cancelMissed(context, next)
         if (next.phase != Phase.Active) return
-        if (startedAt == null) startedAt = SystemClock.elapsedRealtime()
+        if (startedAt == null) {
+            startedAt = SystemClock.elapsedRealtime()
+            CallHistory.answered(next.key.id)
+        }
         if (video == null || video?.conferenceMedia != next.conferenceMedia) {
             video?.close()
             video = CallVideo(context, { error = it }, ::updateAvailability,
@@ -353,7 +364,7 @@ internal class DirectCalls(
                 continue
             }
             if (!current()) {
-                if (call != null || busy) end()
+                if (call != null || busy) stop()
                 FriendsHost.ready.first { it }
                 delay(250)
                 continue

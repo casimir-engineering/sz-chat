@@ -109,9 +109,10 @@ internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () 
             if ("calls.direct" in FriendsHost.helperCapabilities()) SettingsLink(R.drawable.msg_calls, "Calls", calls)
             SettingsLink(R.drawable.msg_notifications, "Notifications and sounds", notifications)
             SettingsLink(R.drawable.msg_permissions, "Privacy", privacy)
+            SettingsLink(R.drawable.msg_secret, "App lock", lock)
             SettingsLink(R.drawable.msg_newphone, "Devices", devices)
             SettingsLink(R.drawable.msg_filled_storageusage, "Data and storage", storage)
-            if ("mesh.relay" in FriendsHost.helperCapabilities()) SettingsLink(R.drawable.msg_link, "Mesh relay", mesh)
+            if ("mesh.relay" in FriendsHost.helperCapabilities()) SettingsLink(R.drawable.msg_link, "Help people nearby", mesh)
             AppearanceLink(appearance)
             if (Translation.offered) SettingsLink(R.drawable.msg_translate, "Translation", translation)
             if ("chat.folders" in FriendsHost.helperCapabilities()) {
@@ -274,7 +275,6 @@ internal fun StorageSettings(settings: JSONObject?, back: () -> Unit) {
                 item { Text(auto.string("label").asLabel(), Modifier.padding(18.dp), color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold) }
                 val friends = auto.entries("friends")
-                if (friends.isEmpty()) item { Text("Manage this in Contact info.", Modifier.padding(horizontal = 18.dp)) }
                 item { ListSearch(query, friends.size, Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) { query = it } }
                 val shown = friends.filter { found(query, it.string("title")) }
                 if (shown.isEmpty() && friends.isNotEmpty()) item { NothingFound(Modifier.padding(horizontal = 18.dp)) }
@@ -331,13 +331,13 @@ internal fun MeshSettings(settings: JSONObject?, back: () -> Unit) {
     val context = LocalContext.current
     fun set(field: String, value: Any) = run("set_mesh", JSONObject().put(field, value))
     Column(Modifier.fillMaxSize()) {
-        Header("Mesh relay", back = back)
+        Header("Help people nearby", back = back)
         if (mesh == null) return@Column
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text("Forward encrypted packets for nearby devices while SZ Chat is open, or all the time if it stays connected in the background.", Modifier.padding(18.dp),
+            Text("Your phone passes on encrypted messages for people nearby while SZ Chat is open, or all the time if it stays connected in the background.", Modifier.padding(18.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
             Preference("SZ Chat", mesh.friends) { set("friends", it) }
-            Preference("BitChat", mesh.bitChat, "Bluetooth only") { set("bitchat", it) }
+            Preference("Other apps nearby", mesh.bitChat, "Bluetooth only") { set("bitchat", it) }
             if (mesh.bitChat && !MeshRelay.granted(context)) {
                 val access = if (android.os.Build.VERSION.SDK_INT >= 31) "Nearby devices" else "Location"
                 Text("To relay over Bluetooth, allow $access in Android settings.",

@@ -70,7 +70,7 @@ internal fun groupState(data: JSONObject) = when (data.string("state")) {
     "waiting" -> when {
         !distributed(data) -> "Waiting for everyone to join"
         data.optBoolean("is_creator") -> "Waiting for the first friend to join"
-        else -> "Waiting for creator confirmation"
+        else -> "Joining…"
     }
     "declined" -> "Invitation declined"
     "active" -> "Group chat"
@@ -98,6 +98,7 @@ internal fun inboxWithGroups(inbox: JSONObject?, groups: JSONObject?): JSONObjec
             .put("group_id", id).put("group_state", state).put("title", group.string("title"))
             .put("subtitle", groupNotice(group) ?: preview.ifBlank { groupState(group) })
             .put("latest_history_id", group.string("latest_history_id"))
+            .put("chat_deleted", group.optBoolean("chat_deleted")).put("can_delete", group.optJSONArray("features") != null && "delete" in group.strings("features"))
             .putOpt("avatar", group.optJSONObject("avatar"))
             .put("unread_count", unread).put("unread", state == "invited" || unread > 0)
             .put("timestamp_ms", group.optLong("updated_at") * 1000).put("time_label", groupTime(group.optLong("updated_at")))
@@ -125,7 +126,7 @@ internal fun groupBubbles(snapshot: JSONObject): List<JSONObject> {
             JSONObject().put("kind", "day").put("item_id", "d_$it").put("label", dayLabel(it))
         }
         val status = if (outgoing) when (row.string("state")) {
-            "accepted_by_owner" -> "Accepted by creator"
+            "accepted_by_owner" -> "Sent"
             "delivered" -> "Delivered"
             "failed" -> "Failed"
             "queued" -> "Queued"
@@ -172,9 +173,9 @@ internal fun initialsAvatar(name: String): JSONObject {
 internal fun groupExplanation(data: JSONObject): String {
     if (!distributed(data)) return "Everyone must be friends and accept. Then the creator can go offline."
     val creator = data.string("creator_name").ifBlank { "the creator" }
-    val who = if (data.optBoolean("is_creator")) "Your device forwards messages as friends join. Delivery pauses when you’re offline."
-        else "Only $creator must be your friend. Their device forwards messages as people join. Delivery pauses when they’re offline."
-    return "$who\nMembers see who wrote each message. No past messages are shared."
+    val who = if (data.optBoolean("is_creator")) "Messages arrive only while you’re online."
+        else "Messages arrive only while $creator is online."
+    return "$who New members don’t see earlier messages."
 }
 
 internal fun groupPageOffset(page: JSONObject, offset: Int): Int {

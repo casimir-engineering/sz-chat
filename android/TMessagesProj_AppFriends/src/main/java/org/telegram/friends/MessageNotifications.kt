@@ -330,8 +330,11 @@ internal object MessageNotifications : NotificationPresenter {
             if (shown.id == IncomingNotifications.MISSED_ID) manager.notify(shown.tag, shown.id,
                 Notification.Builder.recoverBuilder(context, old).setContentText(null).setOnlyAlertOnce(true).build())
             if (shown.id != CHILD || old.extras.getBoolean(HIDDEN)) continue
-            manager.notify(shown.tag, CHILD, hidden(context, shown.tag, old.extras.getString(REVISION).orEmpty(), old.number,
-                old.category == Notification.CATEGORY_MESSAGE && old.actions != null, old.group == GROUP, silent = true))
+            val card = hidden(context, shown.tag, old.extras.getString(REVISION).orEmpty(), old.number,
+                old.category == Notification.CATEGORY_MESSAGE && old.actions != null, old.group == GROUP, silent = true)
+            // "Mark as read" may have been tapped just before, and needs to know up to where.
+            old.extras.getString(NOTICE_HISTORY)?.let { card.extras.putString(NOTICE_HISTORY, it) }
+            manager.notify(shown.tag, CHILD, card)
         }
     }
 

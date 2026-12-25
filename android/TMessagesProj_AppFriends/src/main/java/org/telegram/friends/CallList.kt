@@ -28,33 +28,38 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import app.shenzhen.friends.plugin.FriendsHost
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** One call this phone made or was offered. [seconds] is null when nobody was on the line. */
+/** One call this phone made or was offered. [seconds] is null when nobody was on the line, or when Android ended the app
+ *  during the call: then only [answered] is known. [elsewhere]: another device of the person's took it. */
 internal data class PastCall(
     val id: String, val peer: String, val name: String, val group: Boolean, val outgoing: Boolean,
     val at: Long, val seconds: Long? = null, val missed: Boolean = false, val video: Boolean = false,
+    val answered: Boolean = false, val elsewhere: Boolean = false,
 ) {
     /** The chat it belongs to. */
     val chat get() = if (group) "group:$peer" else peer
 
     val label get() = when {
         missed -> "Missed"
-        outgoing && seconds == null -> "Not answered"
-        seconds == null -> "Declined"
-        else -> (if (outgoing) "Outgoing" else "Incoming") + (if (video) " video call" else "") + ", " + callLength(seconds)
+        elsewhere -> "Answered on another device"
+        seconds == null && !answered -> if (outgoing) "Not answered" else "Declined"
+        else -> (if (outgoing) "Outgoing" else "Incoming") + (if (video) " video call" else " call".takeIf { seconds == null }.orEmpty()) +
+            seconds?.let { ", " + callLength(it) }.orEmpty()
     }
 
     fun json() = JSONObject().put("id", id).put("peer", peer).put("name", name).put("group", group).put("outgoing", outgoing)
         .put("at", at).put("seconds", seconds ?: JSONObject.NULL).put("missed", missed).put("video", video)
+        .put("answered", answered).put("elsewhere", elsewhere)
 
     companion object {
         fun of(row: JSONObject) = PastCall(row.string("id"), row.string("peer"), row.string("name"), row.optBoolean("group"),
             row.optBoolean("outgoing"), row.optLong("at"), if (row.isNull("seconds")) null else row.optLong("seconds"),
-            row.optBoolean("missed"), row.optBoolean("video"))
+            row.optBoolean("missed"), row.optBoolean("video"), row.optBoolean("answered"), row.optBoolean("elsewhere"))
     }
 }
 
@@ -102,11 +107,14 @@ internal object CallHistory {
         if (calls.any { it.id == id }) save(calls.map { if (it.id == id) change(it) else it })
     }
 
+    /** Until it is answered or declined, a call that comes in is a missed one, also if Android ends the app meanwhile. */
     fun began(call: DirectCall) {
         if (calls.any { it.id == call.key.id }) return
         save(listOf(PastCall(call.key.id, call.key.peer, call.name, call.key.conference, call.phase != Phase.Incoming,
-            System.currentTimeMillis())) + calls)
+            System.currentTimeMillis(), missed = call.phase == Phase.Incoming)) + calls)
     }
+
+    fun answered(id: String) = change(id) { it.copy(answered = true, missed = false) }
 
     fun ended(call: DirectCall, startedAt: Long?) = change(call.key.id) { past ->
         past.copy(name = call.name.ifBlank { past.name }, seconds = startedAt?.let { (SystemClock.elapsedRealtime() - it) / 1000 })
@@ -115,7 +123,26 @@ internal object CallHistory {
     /** One of the two showed a picture. Only then was it a video call, and the chat says the same. */
     fun pictures(id: String) { if (calls.any { it.id == id && !it.video }) change(id) { it.copy(video = true) } }
 
+    /** The person hung up. However else the ringing ends, it stays a missed call. */
+    fun declined(id: String) = change(id) { it.copy(missed = false) }
+
     fun missed(call: DirectCall) = change(call.key.id) { it.copy(missed = true) }
+
+    /** The library says so as soon as the ringing ends. */
+    fun elsewhere(id: String, taken: Boolean) = change(id) { it.copy(missed = false, elsewhere = taken) }
+
+    /** The person may have taken or declined it on another device. The chat knows that a moment later, by the ID of the call. */
+    suspend fun settle(context: Context) {
+        for ((peer, missed) in calls.filter { it.missed && !it.group }.take(20).groupBy { it.peer }) {
+            val lines = try { snapshotOf("conversation_preview", JSONObject().put("conversation_id", peer))?.entries("items").orEmpty() }
+                catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { continue }
+            for (past in missed) {
+                val state = lines.firstOrNull { it.string("item_id") == past.id }?.optJSONObject("call")?.string("state") ?: continue
+                if (state == "talked" || state == "declined") change(past.id) { it.copy(missed = false, elsewhere = state == "talked") }
+            }
+            if (calls.firstOrNull { it.peer == peer && !it.group }?.missed != true) IncomingNotifications.cancelMissed(context, noticeTag(account, peer))
+        }
+    }
 
     fun forget(id: String) = save(calls.filter { it.id != id })
     fun clear() = save(emptyList())
@@ -158,9 +185,13 @@ internal fun CallChoice(name: String, cancel: () -> Unit, call: (video: Boolean)
 internal fun CallList(back: () -> Unit, open: (PastCall) -> Unit) {
     var clearing by remember { mutableStateOf(false) }
     var held by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
     val rows = FriendsHost.list.collectAsState().value?.entries("rows").orEmpty().associateBy { it.string("conversation_id") }
     val colors = MaterialTheme.colorScheme
     val calls = CallHistory.calls
+    // Each time one of these chats gets a new line, which may be the call that was taken on another device.
+    val missed = calls.filter { it.missed && !it.group }.take(20)
+    LaunchedEffect(missed.map { it.id }, missed.map { rows[it.peer]?.string("subtitle") }) { CallHistory.settle(context) }
     Column(Modifier.fillMaxSize()) {
         Header("Calls", back = back) {
             if (calls.isNotEmpty()) TelegramButton(R.drawable.msg_delete, "Clear the list") { clearing = true }
@@ -173,7 +204,9 @@ internal fun CallList(back: () -> Unit, open: (PastCall) -> Unit) {
                 Box {
                     Row(Modifier.fillMaxWidth().combinedClickable(onLongClickLabel = "More", onLongClick = { held = past.id }, onClickLabel = "Open the chat") { open(past) }
                         .padding(start = 16.dp, end = 6.dp, top = 9.dp, bottom = 9.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-                        FriendsAvatar((if (past.group) GroupPictures.of(past.peer) else row?.optJSONObject("avatar")) ?: remember(name) { initialsAvatar(name) }, 48.dp)
+                        val picture = if (past.group) GroupPictures.of(past.peer) else row?.optJSONObject("avatar")
+                        if (past.group && picture == null) GroupAvatar(48.dp)
+                        else FriendsAvatar(picture ?: remember(name) { initialsAvatar(name) }, 48.dp)
                         Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
                             Text(name, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 color = if (past.missed) colors.error else colors.onSurface)

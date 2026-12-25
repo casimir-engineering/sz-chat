@@ -82,7 +82,7 @@ internal fun PublisherControls(video: CallVideo) {
 internal fun PublisherDialog(directory: VideoSources, focus: String, dismiss: () -> Unit, choose: (Publisher?) -> Unit) {
     var query by remember { mutableStateOf("") }
     AlertDialog(onDismissRequest = dismiss,
-        title = { Text("Choose video") }, text = {
+        title = { StaysOverLock(); Text("Choose video") }, text = {
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                 item {
                     PublisherRow(null, focus.isEmpty()) {

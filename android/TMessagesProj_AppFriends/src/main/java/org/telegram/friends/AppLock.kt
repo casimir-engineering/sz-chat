@@ -98,13 +98,24 @@ internal object AppLock {
 
     /** Whether it is locked now. Closes it if the time is up. */
     fun check(): Boolean {
-        if (on && !closed && left > 0 && SystemClock.elapsedRealtime() - left >= after * 1000L) {
-            closed = true
+        val before = locked
+        // The phone's screen lock can be set or taken off while the app is in the background.
+        secure = hasScreenLock(app)
+        if (on && !closed && left > 0 && SystemClock.elapsedRealtime() - left >= after * 1000L) closed = true
+        if (locked && !before) {
             screen?.get()?.let(::cover)
-            MessageNotifications.hideAll(app)
+            hideCards()
         }
         return locked
     }
+
+    private fun hideCards() {
+        MessageNotifications.hideAll(app)
+        NeedsYouNotices.hide(app)
+    }
+
+    /** Android may have ended the app before the time was up. Then the cards still say everything. */
+    fun started() { if (locked) hideCards() }
 
     fun attach(activity: Activity) {
         screen = java.lang.ref.WeakReference(activity)
@@ -119,13 +130,12 @@ internal object AppLock {
     }
 
     fun entered(activity: Activity) {
-        secure = hasScreenLock(app)
         check()
         main.removeCallbacks(timer)
         left = 0
         if (!asking && SystemClock.elapsedRealtime() - refused > 1000) offer = true
         // Nothing of the chats may show for a moment before the lock is drawn.
-        if (locked) cover(activity)
+        if (locked) cover(activity) else uncover(activity)
     }
 
     fun left() {
@@ -172,8 +182,14 @@ internal object AppLock {
     fun open() {
         closed = false
         left = 0
+        screen?.get()?.let(::uncover)
+    }
+
+    /** Also when the phone has no screen lock any more: then nobody is asked, and what was open must come back. */
+    private fun uncover(activity: Activity) {
         covered.forEach { it.visibility = View.VISIBLE }
         covered.clear()
+        activity.findViewById<View>(android.R.id.content).alpha = 1f
     }
 
     /** The window of a call stays above the lock. */
@@ -181,12 +197,16 @@ internal object AppLock {
 
     // Dialogs and menus are windows of their own, above the lock.
     fun cover(activity: Activity) {
+        // The lock screen asks once more before it is gone, and what is open must stay.
+        if (!locked) return
         val own = activity.window.decorView
         val token = (own.layoutParams as? WindowManager.LayoutParams)?.token
         val belongs = mutableSetOf<IBinder>()
         own.windowToken?.let { belongs += it }
         for (window in WindowInspector.getGlobalWindowViews()) {
             val parent = (window.layoutParams as? WindowManager.LayoutParams)?.token ?: continue
+            // It may have been covered just before it was known to be a call.
+            if (window in calls && covered.remove(window)) window.visibility = View.VISIBLE
             if (window === own || window in calls || parent != token && parent !in belongs) continue
             window.windowToken?.let { belongs += it }
             if (window.visibility != View.VISIBLE) continue
@@ -215,7 +235,8 @@ private class Held(private val real: LifecycleOwner) : LifecycleOwner {
         val state = real.lifecycle.currentState
         registry.currentState = when {
             state == Lifecycle.State.DESTROYED && registry.currentState == Lifecycle.State.INITIALIZED -> return
-            held -> minOf(state, Lifecycle.State.CREATED)
+            // On coming back, "resumed" is passed on before the first frame, so [held] alone is too late.
+            held || AppLock.locked -> minOf(state, Lifecycle.State.CREATED)
             else -> state
         }
     }

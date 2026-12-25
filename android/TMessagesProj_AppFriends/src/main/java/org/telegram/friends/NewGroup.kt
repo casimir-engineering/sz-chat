@@ -187,7 +187,7 @@ internal fun GroupPicker(
         text = { LazyColumn(Modifier.heightIn(max = 460.dp)) {
             item {
                 Text(if (direct) "Everyone sees the list and must be friends. Once all accept, you can go offline."
-                    else "Your friends can join independently. Your device forwards messages while online. Members see who wrote each message. No past messages are shared.")
+                    else "Friends can join at any time. Messages arrive only while you’re online. New members don’t see earlier messages.")
                 if (groupsOnOneDevice()) Text(GROUP_DEVICE_LIMIT, Modifier.padding(top = 8.dp))
                 Text("${ids.size} invitations".asLabel(), Modifier.padding(vertical = 12.dp),
                     color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)

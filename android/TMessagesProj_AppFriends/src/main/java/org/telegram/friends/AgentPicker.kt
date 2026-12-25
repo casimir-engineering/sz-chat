@@ -186,6 +186,7 @@ internal fun ContextPicker(session: AssistantSession, agent: Agent, base: Folder
         }
         // One tap for the two that need nothing more.
         Choice("All chats", reach == Reach.ALL, when {
+            lasting && partly && rights.linkedChats.isNotEmpty() -> "Only ${rights.linkedChats.size} from your linked apps now. Tap to include them all"
             lasting && partly -> "Without your linked apps now. Tap to include them"
             lasting -> "Names and messages, also in linked apps and in chats you start later"
             else -> "Names and messages, also in linked apps"

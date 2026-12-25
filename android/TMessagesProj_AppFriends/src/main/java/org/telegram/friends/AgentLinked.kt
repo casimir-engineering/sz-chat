@@ -18,7 +18,10 @@ internal fun Allowed.whole(grant: Access): Access =
 
 /** [grant] in words, for the person. */
 internal fun Allowed.summary(grant: Access) =
-    if (grant.all && linked != LinkedReach.YES && hasLinkedChats()) "all chats except your linked apps" else grant.summary()
+    if (grant.all && linked != LinkedReach.YES && hasLinkedChats()) allBut(linkedChats.size) else grant.summary()
+
+/** All chats, but of linked apps only those [chosen] one by one. */
+internal fun allBut(chosen: Int) = if (chosen == 0) "all chats except your linked apps" else "all chats, but only $chosen from your linked apps"
 
 /** Saves what the agent may read from now on. A new choice of all chats or of a folder is [wider]: it includes linked apps. */
 internal suspend fun AssistantSession.allow(agent: Agent, rights: Allowed, next: Access, wider: Boolean): Boolean {

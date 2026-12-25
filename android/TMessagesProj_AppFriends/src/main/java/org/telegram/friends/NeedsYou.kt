@@ -111,7 +111,7 @@ internal object NeedsYouNotices {
             val before = told.getString(item.app, null)
             if (before == null || before.substringAfter(' ') != item.id || (before.substringBefore(' ').toIntOrNull() ?: 0) < item.reminder) {
                 if (Notifications.allowed(app) && post(item, sound = true)) told.edit().putString(item.app, time).apply()
-            } else shown.firstOrNull { it.tag == item.app }?.let { old ->
+            } else if (!AppLock.check()) shown.firstOrNull { it.tag == item.app }?.let { old ->
                 // Other words for the same request. Dismissed, it stays away until the connector asks again.
                 val was = old.notification.extras
                 if (was.getCharSequence(NotificationCompat.EXTRA_TITLE)?.toString() != item.title ||
@@ -129,18 +129,32 @@ internal object NeedsYouNotices {
             .setData(Uri.fromParts("szchat-needs", item.app, null)).putExtra(APP, item.app).putExtra(ID, item.id)
             .putExtra(OPEN, item.open).putExtra(ROUTE, route(item)).putExtra(CAN_TAP, item.canTap),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        fun base() = NotificationCompat.Builder(app, CHANNEL).setSmallIcon(R.drawable.chat_notification)
-            .setColor(0xff11acfa.toInt()).setLocalOnly(true)
-            // From Android 16 on, the second notification outside a group is made silent, and that could be this one or a message.
-            .setGroup(GROUP).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
-        manager().notify(NOTICES, base().setGroupSummary(true).setSilent(true).setContentTitle("SZ Chat")
-            .setContentText("One of your apps needs you").setContentIntent(MessageNotifications.openChat(app, NEEDS_YOU)).build())
-        manager().notify(item.app, NOTICE, base().setContentTitle(item.title).setContentText(item.text)
+        manager().notify(NOTICES, hidden(app).setGroupSummary(true).setSilent(true)
+            .setContentIntent(MessageNotifications.openChat(app, NEEDS_YOU)).build())
+        if (AppLock.check()) manager().notify(item.app, NOTICE, hidden(app).setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setContentIntent(tap).setSilent(!sound).setOnlyAlertOnce(!sound).build())
+        else manager().notify(item.app, NOTICE, base(app).setContentTitle(item.title).setContentText(item.text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(item.text)).setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setContentIntent(tap).setSilent(!sound).setOnlyAlertOnce(!sound)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(base().setContentTitle("SZ Chat").setContentText("One of your apps needs you").build()).build())
+            .setPublicVersion(hidden(app).build()).build())
     }.isSuccess
+
+    private fun base(context: Context) = NotificationCompat.Builder(context, CHANNEL).setSmallIcon(R.drawable.chat_notification)
+        .setColor(0xff11acfa.toInt()).setLocalOnly(true)
+        // From Android 16 on, the second notification outside a group is made silent, and that could be this one or a message.
+        .setGroup(GROUP).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+    private fun hidden(context: Context) = base(context).setContentTitle("SZ Chat").setContentText("One of your apps needs you")
+
+    /** The app has just locked: the cards that are there lose their words. They come back with the next change after it is open. */
+    @SuppressLint("MissingPermission")
+    fun hide(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (!Notifications.allowed(context)) return
+        for (shown in manager.activeNotifications) if (shown.id == NOTICE) manager.notify(shown.tag, NOTICE, hidden(context)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER).setContentIntent(shown.notification.contentIntent)
+            .setSilent(true).setOnlyAlertOnce(true).build())
+    }
 
     /** A tap on the card or on the line in a chat. */
     fun tap(from: Context, item: NeedsYou) {

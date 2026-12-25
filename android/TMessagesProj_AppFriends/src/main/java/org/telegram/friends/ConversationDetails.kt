@@ -186,6 +186,11 @@ internal fun ConversationDetails(
 
     fun choose(action: JSONObject, shown: String = "") {
         if (!ready || busy) return
+        // The same question as in the list of chats.
+        if (action.string("action") == "delete_history" && row != null && canDeleteChats()) {
+            deleteChats(listOf(row), removed)
+            return
+        }
         if (action.optJSONObject("confirm") != null || action.optJSONObject("arm") != null ||
             action.string("action") == "accept_key_change"
         ) pending = ContactChoice(action, shown)

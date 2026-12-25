@@ -81,9 +81,8 @@ internal fun CallOverlay(ready: Boolean, account: String) {
                 title = { Text("Call group?") },
                 text = {
                     Text(run {
-                        val sharing = if (client.groupMedia) "Participants on supported versions can share video or a screen. Another device may take over if you leave."
-                            else "Only you can share your camera or screen."
-                        "${target.name}\n\nYour microphone turns on when someone joins. Your device mixes the audio. $sharing"
+                        val sharing = if (client.groupMedia) "" else " Only you can share your camera or screen."
+                        "${target.name}\n\nYour microphone turns on when someone joins.$sharing"
                     })
                 },
                 confirmButton = { TextButton(onClick = { authorize(target) }) { Text("Call") } },
@@ -235,7 +234,6 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
     val group = call?.key?.conference == true
     val hosting = call?.key?.host == true
     val sending = controls?.takeIf { call?.canPublish == true }
-    val host = call?.hostName?.takeUnless { locked }.orEmpty().ifBlank { "The host" }
     val name = if (locked) "SZ Chat" else if (group) call.name.ifBlank { "Group call" }
         else peer?.string("title").orEmpty().ifBlank { call?.name.orEmpty().ifBlank { "Voice call" } }
     val count = call?.participants ?: 0
@@ -324,8 +322,7 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
                             maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                     }
                     if (!locked && call?.reconnecting != true) Text(when (call?.route) {
-                        "mixed" -> if (call.continuing) "Mixing group audio"
-                            else "You’re hosting"
+                        "mixed" -> "Connected"
                         "lan" -> "Local network"
                         "p2p_wifi" -> "Wi-Fi Direct"
                         "bluetooth" -> "Bluetooth"
@@ -337,8 +334,8 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
             Column(if (hasVideo) Modifier.background(Color.Black.copy(.68f), androidx.compose.foundation.shape.RoundedCornerShape(26.dp))
                 .padding(vertical = 8.dp) else Modifier, horizontalAlignment = Alignment.CenterHorizontally) {
                 val status = when {
-                    group && incoming && call.conferenceMedia -> "Answering turns on your microphone. Participants on supported versions can share video or screens. Another participant may take over mixing the audio."
-                    group && incoming -> "Answering turns on your microphone. The host mixes everyone’s audio. Only the host can share video or a screen."
+                    group && incoming && call.conferenceMedia -> "Answering turns on your microphone."
+                    group && incoming -> "Answering turns on your microphone. Only the host can share video or a screen."
                     call?.reconnecting == true -> when (video?.source) {
                         Source.Screen -> "Sharing paused · Microphone off"
                         Source.Camera -> "Video paused · Microphone off"
@@ -360,10 +357,7 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
                     showLimit && group && !hosting && call?.conferenceMedia != true -> "Only the host can share video or a screen."
                     showLimit && video?.canReceive == true -> "Can receive video only"
                     showLimit -> "Voice only · Video unavailable"
-                    active && call?.continuing == true -> if (call.route == "mixed") "Your device is mixing the audio."
-                        else "The group call is continuing."
-                    active && group && !hosting -> "$host mixes the group audio."
-                    active && hosting && call?.conferenceMedia == true -> "Your device is mixing the audio."
+                    active && call?.continuing == true && call.route != "mixed" -> "The group call is continuing."
                     else -> ""
                 }
                 if (status.isNotEmpty()) Text(status, color = Color.White.copy(.88f), textAlign = TextAlign.Center, fontSize = 14.sp)

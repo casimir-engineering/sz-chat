@@ -162,7 +162,10 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
                         TranslateChat(id, it, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                     } }
                     ContactSection {
-                        ContactRow(if (channel) "Remove from chats" else "Delete chat", tint = colors.error, enabled = ready && !busy) { deleting = true }
+                        ContactRow(if (channel) "Remove from chats" else "Delete chat", tint = colors.error, enabled = ready && !busy) {
+                            if (channel || !canDeleteChats()) deleting = true
+                            else deleteChats(listOf(JSONObject().put("conversation_id", id).put("title", title).put("group", group)), deleted)
+                        }
                     }
                 }
             }
