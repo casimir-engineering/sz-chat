@@ -182,6 +182,7 @@ QByteArray readPrivate(const QString &given, int limit) {
 	const auto root = same(parent, downloads) ? downloads : base;
 	const auto saved = root == downloads;
 	auto inside = QString();
+	auto sticker = false;
 	if (!saved) {
 		if (!path.startsWith(base + home + u'/', Qt::CaseInsensitive)) return {};
 		inside = parent.mid(base.size());
@@ -194,6 +195,7 @@ QByteArray readPrivate(const QString &given, int limit) {
 		const auto feedback = folders.size() == 3 && folders[0] == u"feedback"_qs && folders[1] == u"in"_qs;
 		// Where messages keep the picture of a sticker that was sent.
 		const auto sent = folders.size() == 2 && folders[0] == u"stickers"_qs && folders[1] == u"sent"_qs;
+		sticker = sent || (folders.size() == 1 && folders[0] == u"stickers"_qs);
 		if (!files && !feedback && !sent) return {};
 	}
 	const auto file = Handle(CreateFileW(wide(exact(path)), GENERIC_READ,
@@ -204,8 +206,8 @@ QByteArray readPrivate(const QString &given, int limit) {
 	if (!file || GetFileType(file.get()) != FILE_TYPE_DISK || !GetFileInformationByHandle(file.get(), &info)
 		|| !GetFileInformationByHandleEx(file.get(), FileAttributeTagInfo, &tag, sizeof(tag))
 		|| (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-		// In its own folders the library gives one picture several names: in the collection, in a chat, as one that was sent.
-		|| (saved && info.nNumberOfLinks != 1)
+		// The library gives a sticker’s picture a second name when it is sent.
+		|| (!sticker && info.nNumberOfLinks != 1)
 		|| ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(tag.ReparseTag))) return {};
 	// A folder on the way that is a link leads somewhere else than its name says.
 	const auto from = folderPlace(root);

@@ -144,6 +144,8 @@ def _():
     r = [w.element_info.rectangle for w in kept]
     say("moving in it:", [moves((a.left, a.top, a.right, a.bottom)) for a in r])
     kept[0].click_input()
+    time.sleep(4)
+    there("sticker-")[0].click_input()
     time.sleep(5)
     say("the app got:", got)
     shot("sent")
@@ -161,6 +163,9 @@ def _():
     if undo:
         undo[-1].click_input()
     time.sleep(1.5)
+    if not there("sticker-"):
+        click("stickers")
+        time.sleep(2)
     say("back:", len(there("sticker-")))
     shot("undone")
 
@@ -192,7 +197,8 @@ def _():
     shot("updated")
     say("moving after the update:", [(q, moves(q)) for q in shapes()])
     click("stickers")
-    time.sleep(2)
+    time.sleep(3)
+    shot("panel-after-restart")
     for _ in range(3):
         kept = there("sticker-")
         if not kept:
