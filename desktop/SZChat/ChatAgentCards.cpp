@@ -92,7 +92,9 @@ void ChatWindow::State::Agent::showPause() {
 	box->addWidget(title);
 	if (!question->detail.isEmpty()) {
 		const auto quiet = question->kind != Pause::Kind::Card;
-		box->addWidget(ChatHide::personal(label(question->detail, quiet ? u"meta"_q : QString(), true)));
+		const auto detail = ChatHide::personal(label(question->detail, quiet ? u"meta"_q : QString(), true));
+		detail->setObjectName(u"assistantDetail"_q);
+		box->addWidget(detail);
 	}
 	if (!question->rows.isEmpty()) box->addWidget(tree(question->rows));
 	const auto bottom = new QHBoxLayout();
@@ -103,7 +105,7 @@ void ChatWindow::State::Agent::showPause() {
 	};
 	switch (question->kind) {
 	case Pause::Kind::Card: {
-		const auto note = question->again ? tr("I ask because I read text by other people for this.")
+		const auto note = question->again ? tr("I ask because I read text by other people in this conversation.")
 			: !question->always.isEmpty() ? tr("“Always allow this” lets me %1 without asking. You can take it back in Agent settings.").arg(question->always)
 			: QString();
 		if (!note.isEmpty()) box->addWidget(label(note, u"meta"_q, true));
@@ -164,10 +166,13 @@ void ChatWindow::State::Agent::showPause() {
 	box->addLayout(bottom);
 	question->view = besideBubbles(card, st::columnWidth);
 	s->assistantMessages->addWidget(question->view);
-	if (const auto plan = card->findChild<QWidget*>(u"assistantPlan"_q)) {
+	for (const auto &part : { u"assistantPlan"_q, u"assistantDetail"_q }) {
+		const auto plan = card->findChild<QWidget*>(part);
+		if (!plan) continue;
 		// Only here do the texts have the size they are shown with. A long one scrolls by itself.
+		plan->ensurePolished();
 		for (const auto text : plan->findChildren<QLabel*>()) text->ensurePolished();
-		plan->layout()->invalidate();
+		if (plan->layout()) plan->layout()->invalidate();
 		if (plan->heightForWidth(st::columnWidth - 2 * st::inset) > kTallest) {
 			const auto scroll = new QScrollArea();
 			scroll->setFrameShape(QFrame::NoFrame);

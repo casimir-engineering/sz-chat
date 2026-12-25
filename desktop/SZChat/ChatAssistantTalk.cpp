@@ -171,11 +171,12 @@ void ChatWindow::State::showTalk() {
 	const auto box = new QVBoxLayout(card);
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::gap);
-	box->addWidget(label(tr("Tell me what to do in SZ Chat: sort chats into folders, find a chat or a message, change a setting. "
-		"You see here what I changed, and you can undo most of it."), {}, true));
-	if (!QSettings().value(u"assistant/told"_q).toBool()) {
+	box->addWidget(label(tr("Tell me what to do in SZ Chat: sort chats into folders, find a chat or a message, write to somebody, look something up on the web. "
+		"You see here what I did. I ask you before I send a message, unless you allowed it for good, and always before I delete a chat or a message. You can undo most other things."), {}, true));
+	if (!QSettings().value(u"assistant/toldAll"_q).toBool()) {
 		box->addWidget(label(tr("What you write here goes to OpenRouter and the company that runs the model, together with this conversation, "
-			"the names of your folders and the chats you let me read. We ask them not to keep it."), u"meta"_q, true));
+			"the names of your folders and the chats you let me read. We ask them not to keep it. "
+			"What I look up on the web goes to DuckDuckGo or Bing and to the pages I open."), u"meta"_q, true));
 	}
 	if (translationKey().isEmpty() && !translation.passing) {
 		box->addWidget(control(u"assistantSetKey"_q, tr("Enter your OpenRouter key"), [this] { askKey(w, [this](QString) { showTalk(); }); }), 0, Qt::AlignLeft);
@@ -250,7 +251,7 @@ void ChatWindow::State::submitAssistantPrompt() {
 		const auto quiet = QSignalBlocker(assistantComposer);
 		assistantComposer->clear();
 	}
-	QSettings().setValue(u"assistant/told"_q, true);
+	QSettings().setValue(u"assistant/toldAll"_q, true);
 	if (first) showTalk();
 	else appendAssistantTurn(u"user"_q, prompt);
 	agent->ask(prompt, key);

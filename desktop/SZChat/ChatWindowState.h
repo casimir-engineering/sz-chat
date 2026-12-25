@@ -235,6 +235,9 @@ private:
 	void chatMenu(const QString &ref, QPoint position);
 	void deleteChat(const QString &ref);
 	void forgetChat(const QString &ref);
+	void dropChat(const QString &ref);
+	// What is asked before that, and what to know about it.
+	[[nodiscard]] std::pair<QString, QString> deleteQuestion(const QString &name, const QString &ref, bool together) const;
 	// Several chats or folders of the list, chosen to do one thing with all of them. A folder is folder:<id>.
 	struct {
 		QStringList refs;

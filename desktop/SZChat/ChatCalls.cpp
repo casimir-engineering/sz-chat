@@ -191,7 +191,11 @@ void ChatWindow::State::updateCalls(const QJsonObject &state) {
 	const auto incoming = phase == u"incoming";
 	if (ringing && (!incoming || key != currentCall || flag(state, "busy"))) {
 		if (flag(state, "available") && !flag(state, "busy")
-			&& (phase == u"idle" || (incoming && key != currentCall))) finishRing(true);
+			&& (phase == u"idle" || (incoming && key != currentCall))) {
+			// Answered or declined on another of the person's devices, it wasn't missed.
+			const auto reason = str(state, "reason");
+			finishRing(reason != u"answered_elsewhere" && reason != u"declined_elsewhere");
+		}
 		setRinging(false);
 	}
 	if (!key.isEmpty() && (phase == u"active" || phase == u"outgoing" || incoming)) {

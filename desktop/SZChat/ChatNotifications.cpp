@@ -94,11 +94,16 @@ void ChatWindow::State::clearAlerts(QString target, bool includeCalls, quint64 t
 	}
 }
 
+// The library's notification of a missed call is a message to an app that doesn't know them.
+static QString kindOf(const QJsonObject &request) {
+	return str(request, "event") == u"missed_call" ? u"missed"_q : str(request, "kind");
+}
+
 QString ChatWindow::State::alertText(const QJsonObject &request) const {
-	const auto kind = str(request, "kind");
+	const auto kind = kindOf(request);
 	const auto names = notifications.names;
 	if (kind == u"call") return names ? str(request, "body").simplified().left(512) : tr("Incoming call");
-	if (kind == u"missed") return tr("Missed call");
+	if (kind == u"missed") return names && !str(request, "body").isEmpty() ? str(request, "body").simplified().left(512) : tr("Missed call");
 	if (kind == u"join" && names) return tr("Approve it only if you’re setting it up now.");
 	if (names && notifications.preview) return str(request, "body").simplified().left(512);
 	if (kind == u"needs_you") return tr("A linked app needs you.");
@@ -142,7 +147,7 @@ void ChatWindow::State::withdrawAlerts(const QJsonObject &what) {
 			// One notification for several messages goes on without this one, under its old name or a new one.
 			const auto rest = std::find_if(left.begin(), left.end(), [&](const QJsonObject &request) {
 				const auto key = str(request, "key");
-				return str(request, "kind") == alert.kind && (key == line.first || !known(key));
+				return kindOf(request) == alert.kind && (key == line.first || !known(key));
 			});
 			if (rest == left.end()) continue;
 			lines.append({ str(*rest, "key"), alertText(*rest) });
@@ -175,7 +180,7 @@ void ChatWindow::State::withdrawAlerts(const QJsonObject &what) {
 
 void ChatWindow::State::incomingAlert(QJsonObject request) {
 	if (!online) return;
-	const auto kind = str(request, "kind");
+	const auto kind = kindOf(request);
 	const auto target = str(request, "thread");
 	const auto key = str(request, "key");
 	if (kind.isEmpty() || target.isEmpty() || key.isEmpty()) return;

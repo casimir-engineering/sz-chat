@@ -41,7 +41,7 @@ Folders Folders::read(const QJsonObject &state) {
 	auto result = Folders();
 	result.revision = state[u"revision"].toInt();
 	for (const auto value : state[u"folders"].toArray()) {
-		auto one = Folder{ value[u"id"].toString(), value[u"name"].toString(), value[u"parent_id"].toString(), {} };
+		auto one = Folder{ value[u"id"].toString(), value[u"name"].toString(), value[u"parent_id"].toString(), {}, value[u"tab"].toString() };
 		for (const auto chat : value[u"chat_ids"].toArray()) one.chats.append(chat.toString());
 		result.items.append(one);
 	}
@@ -56,6 +56,10 @@ const Folder *Folders::with(const QString &id) const {
 const Folder *Folders::called(const QString &name) const {
 	for (const auto &one : items) if (key(one.name) == key(name)) return &one;
 	return nullptr;
+}
+
+QString Folders::linked(const QString &tab) const {
+	return tabs.contains(tab) ? tab : QString();
 }
 
 QStringList Folders::inside(const QString &parent) const {
@@ -78,9 +82,10 @@ QJsonObject folderChats(QStringView op, const QString &folder, const QStringList
 	return { { u"op"_q, op.toString() }, { u"folder_id"_q, folder }, { u"chat_ids"_q, QJsonArray::fromStringList(chats) } };
 }
 
-QJsonObject placeFolder(const QString &folder, const QString &parent, int place) {
+QJsonObject placeFolder(const QString &folder, const QString &parent, int place, const QString &tab) {
 	auto result = QJsonObject{ { u"op"_q, u"place"_q }, { u"folder_id"_q, folder } };
 	if (!parent.isEmpty()) result.insert(u"parent_id"_q, parent);
+	else if (!tab.isEmpty()) result.insert(u"tab"_q, tab);
 	if (place >= 0) result.insert(u"index"_q, place);
 	return result;
 }
@@ -305,7 +310,7 @@ QJsonArray FolderPlan::back(const Folders &now, const std::function<bool(const Q
 				place = std::max(place, beside.indexOf(id) + 1);
 			}
 			beside.insert(place, live->id);
-			result.append(placeFolder(live->id, parent, int(place)));
+			result.append(placeFolder(live->id, parent, int(place), now.linked(old->tab)));
 		}
 		const auto less = among(i->add, live->chats, true);
 		if (!less.isEmpty()) result.append(folderChats(u"remove", live->id, less));

@@ -162,7 +162,7 @@ Tool::Tool(const QJsonObject &row)
 , group(row[u"group"].toString())
 , about(row[u"about"].toString())
 , always(row[u"always"].toString())
-, words(strings(row[u"words"])) {
+ {
 	const auto type = row[u"kind"].toString();
 	kind = type == u"undo" ? ToolKind::Undo : type == u"ask" ? ToolKind::Ask : type == u"open" ? ToolKind::Open : ToolKind::Look;
 	const auto takes = row[u"takes"].toObject();
@@ -269,27 +269,6 @@ bool gaveUp(const QString &text) {
 		u"|keine Möglichkeit|peux pas|impossible|pas possible|no puedo|не могу|无法|不能|没法|不支持|做不到|没有办法"_q,
 		QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
 	return signs.match(text).hasMatch();
-}
-
-bool askedFor(const QString &words, const Tool &tool, const QStringList &named) {
-	static const auto gaps = QRegularExpression(u"[\\s\"“”„«»‘’']+"_q);
-	static const auto between = QRegularExpression(u"[^\\p{L}\\p{N}]+"_q);
-	const auto flat = [](const QString &text) { return plain(text).replace(gaps, u" "_q).trimmed(); };
-	const auto said = flat(words);
-	const auto parts = said.split(between, Qt::SkipEmptyParts);
-	static const auto nots = QStringList{ u"not"_q, u"don"_q, u"dont"_q, u"never"_q, u"without"_q, u"nicht"_q, u"nie"_q, u"kein"_q,
-		u"keine"_q, u"ohne"_q, u"ne"_q, u"pas"_q, u"jamais"_q, u"sans"_q };
-	if (std::ranges::any_of(parts, [](const QString &part) { return nots.contains(part); })) return false;
-	for (const auto &sign : { u"别"_q, u"不"_q, u"勿"_q }) if (said.contains(sign)) return false;
-	const auto asks = std::ranges::any_of(tool.words, [&](const QString &word) {
-		const auto one = flat(word);
-		const auto letters = std::ranges::all_of(one, [](QChar letter) { return letter.unicode() < 0x2E80; });
-		return letters ? parts.contains(one) : said.contains(one);
-	});
-	return asks && !named.isEmpty() && std::ranges::all_of(named, [&](const QString &name) {
-		const auto part = flat(name);
-		return !part.isEmpty() && said.contains(part);
-	});
 }
 
 }

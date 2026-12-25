@@ -125,6 +125,7 @@ QJsonObject ChatWindow::State::Agent::findChats(const QVariantMap &given) {
 		list.append(row);
 	}
 	auto result = QJsonObject{ { u"chats"_q, list }, { u"total"_q, hits.size() } };
+	if (!shown.isEmpty()) refs.personal = true;
 	if (hits.size() > from + shown.size()) result.insert(u"more_from"_q, from + shown.size());
 	if (unnamed) result.insert(u"note"_q, u"You may not read the names of %1 of these. Act on them without names, or use ask_access if the task needs names."_q.arg(unnamed));
 	if (hidden) result.insert(u"not_searched"_q, u"%1 chats whose names you may not read. Search with the person’s own words, or use ask_access."_q.arg(hidden));
@@ -141,11 +142,13 @@ QJsonObject ChatWindow::State::Agent::listFolders() {
 			{ u"chats"_q, here }, { u"chat_count"_q, folder.chats.size() } };
 		if (const auto outer = all.with(folder.parent)) row.insert(u"in"_q, outer->name);
 		list.append(row);
+		refs.personal = true;
 	}
 	return { { u"folders"_q, list } };
 }
 
-QJsonObject ChatWindow::State::Agent::facts(const QString &ref) {
+ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::facts(Run run, QString ref) {
+	refs.personal = true;
 	const auto chat = chats.value(ref);
 	auto within = QJsonArray();
 	for (const auto &folder : folders().items) if (folder.chats.contains(ref)) within.append(folder.name);
@@ -156,20 +159,33 @@ QJsonObject ChatWindow::State::Agent::facts(const QString &ref) {
 		result.insert(u"blocked"_q, chat.blocked);
 		result.insert(u"can_be_called"_q, !chat.blocked && !str(s->contact(ref), "drop_label").isEmpty());
 	}
-	return result;
+	const auto there = co_await chatActions(run, ref);
+	auto names = QJsonArray();
+	for (const auto one : there) names.append(one[u"action"]);
+	result.insert(u"actions"_q, names);
+	co_return result;
 }
 
 // The latest messages, the oldest first. This changes nothing, not even what is unread.
-ChatAgent::Task<QJsonArray> ChatWindow::State::Agent::items(Run run, QString chat) {
+ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::thread(Run run, QString chat) {
 	const auto group = chat.startsWith(u"group:"_q);
 	const auto view = group ? u"group_conversation"_q : u"conversation_preview"_q;
 	const auto params = group ? QJsonObject{ { u"group_id"_q, chat.mid(6) } } : QJsonObject{ { u"conversation_id"_q, chat } };
 	const auto data = co_await look(run, view, params);
 	if (data.isEmpty()) throw Refusal{ u"This chat isn’t available now."_q };
-	if (!group) co_return data[u"items"].toArray();
+	co_return data;
+}
+
+QJsonArray ChatWindow::State::Agent::itemsOf(const QString &chat, const QJsonObject &view) {
+	if (!chat.startsWith(u"group:"_q)) return view[u"items"].toArray();
 	auto result = QJsonArray();
-	for (const auto value : data[u"messages"].toArray()) result.append(groupItem(value.toObject()));
-	co_return result;
+	for (const auto value : view[u"messages"].toArray()) result.append(groupItem(value.toObject()));
+	return result;
+}
+
+ChatAgent::Task<QJsonArray> ChatWindow::State::Agent::items(Run run, QString chat) {
+	const auto view = co_await thread(run, chat);
+	co_return itemsOf(chat, view);
 }
 
 ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::readChat(Run run, QString chat, int count) {
@@ -194,9 +210,11 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::readChat(Run run, QString
 		const auto time = sent > 0 ? QDateTime::fromSecsSinceEpoch(sent).toString(u"yyyy-MM-dd HH:mm"_q)
 			: QStringList{ day, str(item, "time_label") }.join(u' ').trimmed();
 		if (!time.isEmpty()) row.insert(u"time"_q, time);
+		if (const auto offered = messageActions(item); !offered.isEmpty()) row.insert(u"actions"_q, offered);
 		rows.append(row);
 	}
 	while (rows.size() > count) rows.removeFirst();
+	refs.personal = true;
 	co_return QJsonObject{ { u"name"_q, title(chat) }, { u"messages_oldest_first"_q, rows } };
 }
 
@@ -229,6 +247,7 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::readLast(Run run, QString
 		}
 		list.append(row);
 	}
+	refs.personal = true;
 	auto result = QJsonObject{ { u"chats"_q, list } };
 	if (!left.isEmpty()) {
 		result.insert(u"not_read"_q, left);
@@ -254,6 +273,7 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::search(Run run, QString q
 		hits.append(QJsonObject{ { u"chat"_q, refs.chat(ref) }, { u"name"_q, title(ref) }, { u"message"_q, refs.message(ref, str(hit, "message_id")) },
 			{ u"from"_q, str(hit, "sender_label") }, { u"time"_q, str(hit, "time_label") }, { u"text"_q, text } });
 	}
+	refs.personal = true;
 	auto result = QJsonObject{ { u"found"_q, hits } };
 	const auto closed = std::ranges::count_if(order, [this](const QString &ref) { return !reads(ref); });
 	if (chat.isEmpty() && closed) result.insert(u"not_searched"_q, u"%1 chats you may not read. Use ask_access if the task needs them."_q.arg(closed));
@@ -270,7 +290,33 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::prepare(Run run, QString too
 	} else if (tool == u"list_folders") {
 		look([=, this] { return listFolders(); });
 	} else if (tool == u"chat_facts") {
-		look([=, this] { return facts(refOf(given)); });
+		result.run = [=, this]() -> ChatAgent::Task<Outcome> {
+			const auto told = co_await facts(run, refOf(given));
+			co_return Outcome{ told, {}, nullptr, nullptr };
+		};
+	} else if (tool == u"web_search" || tool == u"web_page") {
+		result.run = [=, this]() -> ChatAgent::Task<Outcome> {
+			auto told = QJsonObject();
+			if (tool == u"web_search") told = co_await searchWeb(run, given[u"words"_q].toString());
+			else told = co_await readPage(run, given[u"address"_q].toString());
+			co_return Outcome{ told, {}, nullptr, nullptr };
+		};
+	} else if (tool == u"write_message") {
+		result = co_await writeMessage(run, given);
+	} else if (tool == u"write_draft") {
+		result.run = [=, this] { return writeDraft(run, refOf(given), given[u"text"_q].toString()); };
+	} else if (tool == u"message_forward") {
+		result = co_await forwardMessage(run, given);
+	} else if (tool == u"message_react") {
+		result = co_await reactTo(run, given);
+	} else if (tool == u"message_edit") {
+		result = co_await editMessage(run, given);
+	} else if (tool == u"message_delete") {
+		result = co_await deleteMessage(run, given);
+	} else if (tool == u"message_action") {
+		result = co_await messageAction(run, given);
+	} else if (tool == u"chat_action") {
+		result = co_await chatAction(run, refOf(given), given[u"action"_q].toString());
 	} else if (tool == u"list_settings") {
 		look([=, this] {
 			const auto now = settingsNow();
@@ -539,9 +585,9 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::moveFolder(Run run, QVariantM
 	const auto old = int(all.inside(folder.parent).indexOf(folder.id));
 	if (parent == folder.parent && (place < 0 || place == old)) co_return Outcome{ done(u"It is there already."_q), {}, nullptr, nullptr };
 	const auto nested = s->nestedFolders;
-	const auto move = [=, id = folder.id](const QString &outer, int to) {
-		return [=](const Folders &) {
-			return QJsonArray{ nested ? placeFolder(id, outer, to) : QJsonObject{ { u"op"_q, u"move"_q }, { u"folder_id"_q, id }, { u"index"_q, to } } };
+	const auto move = [=, id = folder.id](const QString &outer, int to, const QString &tab = {}) {
+		return [=](const Folders &now) {
+			return QJsonArray{ nested ? placeFolder(id, outer, to, now.linked(tab)) : QJsonObject{ { u"op"_q, u"move"_q }, { u"folder_id"_q, id }, { u"index"_q, to } } };
 		};
 	};
 	const auto now = co_await apply(run, move(parent, place));
@@ -549,7 +595,7 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::moveFolder(Run run, QVariantM
 	const auto line = parent == folder.parent ? tr("Moved “%1” to place %2").arg(folder.name).arg(now.inside(parent).indexOf(folder.id) + 1)
 		: !into.id.isEmpty() ? tr("Moved “%1” into “%2”").arg(folder.name, into.name)
 		: tr("Moved “%1” out of “%2”").arg(folder.name, outer ? outer->name : QString());
-	co_return made(line, [=, this](Run again) -> ChatAgent::Task<> { (void)co_await apply(again, move(folder.parent, old)); });
+	co_return made(line, [=, this](Run again) -> ChatAgent::Task<> { (void)co_await apply(again, move(folder.parent, old, parent.isEmpty() ? QString() : folder.tab)); });
 }
 
 ChatAgent::Task<Outcome> ChatWindow::State::Agent::deleteFolder(Run run, Folder folder) {
@@ -557,27 +603,35 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::deleteFolder(Run run, Folder 
 		return [=](const Folders &) { return QJsonArray{ QJsonObject{ { u"op"_q, op }, { u"folder_id"_q, id } } }; };
 	};
 	const auto old = folders();
+	const auto anew = std::make_shared<QString>();
 	(void)co_await apply(run, act(u"delete"_q));
 	co_return made(tr("Deleted the folder “%1”. What was in it is still here.").arg(folder.name), [=, this](Run again) -> ChatAgent::Task<> {
-		auto kept = true;
-		try {
-			(void)co_await apply(again, act(u"restore"_q));
-		} catch (const Refusal &) {
-			kept = false;
+		if (anew->isEmpty()) {
+			auto kept = true;
+			try {
+				(void)co_await apply(again, act(u"restore"_q));
+			} catch (const Refusal &) {
+				kept = false;
+			}
+			// It may have been done although no answer came.
+			if (kept || folders().with(folder.id)) co_return;
 		}
-		if (kept) co_return;
 		// The library remembers only the last eight. An older one is made anew, with what was in it.
 		co_await loadOlder(again);
 		refresh();
 		auto there = folder.chats;
 		there.removeIf([this](const QString &chat) { return !chats.contains(chat); });
 		const auto fresh = co_await apply(again, [=](const Folders &now) {
+			// Made by an earlier click, which couldn’t put it in its place.
+			if (now.with(*anew)) return QJsonArray();
 			auto action = QJsonObject{ { u"op"_q, u"create"_q }, { u"name"_q, folder.name }, { u"chat_ids"_q, QJsonArray::fromStringList(there) } };
 			if (now.nested && now.with(folder.parent)) action.insert(u"parent_id"_q, folder.parent);
+			else if (const auto tab = now.linked(folder.tab); !tab.isEmpty()) action.insert(u"tab"_q, tab);
 			return QJsonArray{ action };
 		});
-		const auto live = fresh.called(folder.name);
+		const auto live = fresh.with(*anew) ? fresh.with(*anew) : fresh.called(folder.name);
 		if (!live) throw Refusal{ u"The folder couldn’t be made again."_q };
+		*anew = live->id;
 		const auto id = live->id, outer = live->parent;
 		(void)co_await apply(again, [=](const Folders &now) {
 			const auto place = int(old.inside(folder.parent).indexOf(folder.id));

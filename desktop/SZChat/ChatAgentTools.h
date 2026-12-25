@@ -54,7 +54,6 @@ struct Tool {
 
 	QString name, group, about;
 	QString always; // What “Always allow this” lets it do. Empty where that isn’t offered.
-	QStringList words; // What a person says who asks for exactly this.
 	ToolKind kind = ToolKind::Look;
 	QList<ToolField> fields;
 };
@@ -83,8 +82,6 @@ struct ToolBox {
 
 // Whether an answer says that something can’t be done, in the languages people use most here.
 [[nodiscard]] bool gaveUp(const QString &text);
-// Whether `words` ask for exactly this, in the person’s own words and without a “not” anywhere.
-[[nodiscard]] bool askedFor(const QString &words, const Tool &tool, const QStringList &named);
 
 }
 Q_DECLARE_METATYPE(QList<ChatAgent::PlannedFolder>)

@@ -83,14 +83,18 @@ struct ChatCallEngine::Session final : QObject {
 		state["auto_view"] = autoView;
 		state["text_priority"] = textPriority;
 		state["video_kind"] = remote();
+		if (id().isEmpty() && !over.isEmpty()) state["reason"] = over;
 		if (state == published) return;
 		published = state;
 		Q_EMIT owner->stateChanged(state);
 	}
 
-	void release(const QString &key) {
+	// A call that still rings is declined only when the person says so. Anything else that ends it here leaves it missed.
+	void release(const QString &key, bool declined = false) {
 		if (client && client->isReady() && !key.isEmpty()) {
-			client->send("call_end", { { "call_id", key } });
+			auto fields = QJsonObject{ { "call_id", key } };
+			if (!declined && phase() == "incoming") fields["unanswered"] = true;
+			client->send("call_end", fields);
 		}
 	}
 
@@ -130,14 +134,14 @@ struct ChatCallEngine::Session final : QObject {
 		publish();
 	}
 
-	void end() {
+	void end(bool declined = false) {
 		// A start reply carries the first usable ID. Cancel that ID even if
 		// the user closes the call before the helper finishes dialing.
 		if (request == Request::Start && !pending.isEmpty()) {
 			aborting = true;
 			return;
 		}
-		release(id());
+		release(id(), declined);
 		reset();
 	}
 
@@ -243,7 +247,9 @@ struct ChatCallEngine::Session final : QObject {
 			}
 			const auto connecting = call.value("connecting").toBool();
 			const auto name = call.value("name").toString();
+			over = result.value("reason").toString();
 			reset();
+			over.clear();
 			if (result.value("reason").toString() == "needs_update") {
 				Q_EMIT owner->error(name.isEmpty()
 					? tr("Your friend needs a newer version of SZ Chat to take this call.")
@@ -497,6 +503,7 @@ struct ChatCallEngine::Session final : QObject {
 	Request request = Request::Poll;
 	QString pending;
 	QString peer;
+	QString over; // Why the call that just ended did.
 	QString source;
 	QString focus;
 	QJsonObject call;
@@ -542,7 +549,7 @@ void ChatCallEngine::answer() {
 }
 
 void ChatCallEngine::end() {
-	_session->end();
+	_session->end(true);
 }
 
 void ChatCallEngine::setMuted(bool enabled) {

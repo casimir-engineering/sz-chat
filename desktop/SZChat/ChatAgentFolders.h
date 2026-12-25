@@ -8,6 +8,7 @@ namespace ChatAgent {
 struct Folder {
 	QString id, name, parent;
 	QStringList chats;
+	QString tab; // Where the person put it, for the way back. The model never hears of it.
 };
 
 struct Folders {
@@ -18,13 +19,16 @@ struct Folders {
 	[[nodiscard]] QStringList inside(const QString &parent) const; // In the person’s order.
 	[[nodiscard]] bool within(QString folder, const QString &outer) const; // Also true for the folder itself.
 
+	[[nodiscard]] QString linked(const QString &tab) const; // Nothing for that of an app that isn’t linked any more.
+
 	int revision = 0;
 	bool nested = false;
+	QStringList tabs; // That are there to put a folder in.
 	QList<Folder> items;
 };
 
 [[nodiscard]] QJsonObject folderChats(QStringView op, const QString &folder, const QStringList &chats);
-[[nodiscard]] QJsonObject placeFolder(const QString &folder, const QString &parent, int place = -1);
+[[nodiscard]] QJsonObject placeFolder(const QString &folder, const QString &parent, int place = -1, const QString &tab = {});
 // The one the person means, also where its name is written a little differently.
 [[nodiscard]] Folder folderFor(const Folders &all, const QString &name);
 

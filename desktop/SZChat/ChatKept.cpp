@@ -146,32 +146,37 @@ void ChatWindow::State::deleteChat(const QString &ref) {
 	const auto data = row(ref);
 	const auto name = str(data, "title");
 	const auto ours = ref.startsWith(u"group:"_q);
-	const auto linked = linkedRef(ref);
-	const auto text = ours ? tr("The messages are deleted on your devices. The others keep their copies.")
-			+ (str(data, "state") == u"active" ? u"\n\n"_q + tr("You stay in the group, and the chat comes back when somebody writes.") : QString())
-		: linked ? tr("The messages are deleted on your devices. The others keep their copies.")
-			+ u"\n\n"_q + tr("It comes back when somebody writes.")
-		: tr("The messages are deleted on your devices. %1 keeps their copy, and anything you sent that is still waiting to go won’t be sent.").arg(name)
-			+ u"\n\n"_q + tr("%1 stays in your contacts.").arg(name);
-	if (!confirm(ours || flag(data, "group") ? tr("Delete the chat “%1”?").arg(name) : tr("Delete your chat with %1?").arg(name),
-		text, tr("Delete"))) return;
+	const auto question = deleteQuestion(name, ref, ours || flag(data, "group"));
+	if (!confirm(question.first, question.second, tr("Delete"))) return;
 	forgetChat(ref);
 }
 
+std::pair<QString, QString> ChatWindow::State::deleteQuestion(const QString &name, const QString &ref, bool together) const {
+	const auto text = ref.startsWith(u"group:"_q) ? tr("The messages are deleted on your devices. The others keep their copies.")
+			+ (str(row(ref), "state") == u"active" ? u"\n\n"_q + tr("You stay in the group, and the chat comes back when somebody writes.") : QString())
+		: linkedRef(ref) ? tr("The messages are deleted on your devices. The others keep their copies.")
+			+ u"\n\n"_q + tr("It comes back when somebody writes.")
+		: tr("The messages are deleted on your devices. %1 keeps their copy, and anything you sent that is still waiting to go won’t be sent.").arg(name)
+			+ u"\n\n"_q + tr("%1 stays in your contacts.").arg(name);
+	return { together ? tr("Delete the chat “%1”?").arg(name) : tr("Delete your chat with %1?").arg(name), text };
+}
+
 void ChatWindow::State::forgetChat(const QString &ref) {
-	const auto ours = ref.startsWith(u"group:"_q);
 	send(u"delete_history"_q, {{ u"conversation_id"_q, ref }}, [=, this](bool ok, QJsonObject) {
-		if (!ok) return;
-		if (openRef() == ref || (pages->currentWidget() == info.page && info.ref == ref)) closeConversation();
-		// What only this app keeps of it.
-		kept.pins.removeAll(ref);
-		kept.archived.remove(ref);
-		saveKept();
-		drafts.remove(ours ? u"g/"_q + ref.mid(6) : u"p/"_q + ref);
-		saveDrafts();
-		clearAlerts(ref);
-		refreshList();
+		if (ok) dropChat(ref);
 	});
+}
+
+// Its messages are deleted. What only this app keeps of it goes too.
+void ChatWindow::State::dropChat(const QString &ref) {
+	if (openRef() == ref || (pages->currentWidget() == info.page && info.ref == ref)) closeConversation();
+	kept.pins.removeAll(ref);
+	kept.archived.remove(ref);
+	saveKept();
+	drafts.remove(ref.startsWith(u"group:"_q) ? u"g/"_q + ref.mid(6) : u"p/"_q + ref);
+	saveDrafts();
+	clearAlerts(ref);
+	refreshList();
 }
 
 // What was written and not sent, for this user of the Mac only.

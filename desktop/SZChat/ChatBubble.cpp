@@ -166,9 +166,16 @@ QList<Link> links(const QString &text) {
 		const auto match = found.next();
 		auto words = match.captured();
 		// The end of the sentence is not part of the address.
-		while (!words.isEmpty() && (u".,;:!?'*"_q.contains(words.back())
-				|| (words.endsWith(u')') && words.count(u')') > words.count(u'('))
-				|| (words.endsWith(u']') && words.count(u']') > words.count(u'[')))) words.chop(1);
+		auto round = words.count(u')') - words.count(u'(');
+		auto square = words.count(u']') - words.count(u'[');
+		auto size = words.size();
+		for (; size > 0; --size) {
+			const auto last = words.at(size - 1);
+			if (last == u')' && round > 0) --round;
+			else if (last == u']' && square > 0) --square;
+			else if (!u".,;:!?'*"_q.contains(last)) break;
+		}
+		words.truncate(size);
 		const auto address = QUrl(words.startsWith(u"www."_q, Qt::CaseInsensitive) ? u"https://"_q + words : words);
 		if (!address.isValid() || address.host().isEmpty()) continue;
 		result.append({ int(match.capturedStart()), int(words.size()), address });
@@ -787,8 +794,11 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	line->setSpacing(0);
 	const auto kind = str(item, "kind");
 	if (kind != u"message" && kind != u"transfer") {
-		const auto text = str(item, "label");
+		auto text = str(item, "label");
 		if (!text.isEmpty()) {
+			// When it was matters for a call one missed.
+			const auto time = str(item, "event") == u"call" ? str(item, "time_label") : QString();
+			if (!time.isEmpty()) text += u" · "_q + time;
 			line->addWidget(notice(text, options.limit), 0, Qt::AlignCenter);
 		}
 		return root;
