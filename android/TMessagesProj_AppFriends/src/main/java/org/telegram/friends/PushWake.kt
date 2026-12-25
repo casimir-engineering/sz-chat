@@ -298,8 +298,9 @@ internal object PushWake {
             if (BuildConfig.DEBUG) Log.w("SZChat.Push", "Unreadable push", e)
             null
         } ?: return
-        if (!local.first(hint.event)) return
+        // Also one that this phone knows already shows that they arrive.
         Quiet.came(context)
+        if (!local.first(hint.event)) return
         if (hint.call && !IncomingNotifications.canNotify(context)) return
         // Longer than the caller waits. Released early once the app has what it was woken for.
         val lock = awake(context, if (hint.call) 40_000 else 32_000)

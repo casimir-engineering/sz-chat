@@ -20,7 +20,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import app.shenzhen.friends.plugin.FriendsHost
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -30,15 +32,17 @@ import java.util.UUID
 private const val CAPABILITY = "push.rest.v1"
 private const val MINUTE = 60_000L
 private const val DAY = 24 * 60 * MINUTE
+/** A push that gets through takes a second or two. */
+private const val ARRIVES = 20_000L
 
 /**
  * The app stops between pushes, like Telegram and Signal: no service, and no notification that it runs. A push starts
  * it for a message or a call. [ConnectionCheck] looks now and then for what a push may have missed.
  *
- * Only where no push has ever reached this phone does it stay connected with its service. Main thread only.
+ * Where no push arrives, only those looks are left. Who doesn't want to wait can keep it connected. Main thread only.
  */
 internal object Quiet {
-    class State(val moving: Boolean, val rests: Boolean)
+    class State(val moving: Boolean, val rests: Boolean, val asked: Boolean)
 
     /** Asked for a push that did not come, the app asks again, rarer each time. */
     private val AGAIN = longArrayOf(2 * MINUTE, 15 * MINUTE, 60 * MINUTE, 6 * 60 * MINUTE, DAY)
@@ -65,12 +69,120 @@ internal object Quiet {
     /** A push has reached this phone, now or with an earlier version. */
     fun proven(context: Context) = prefs(context).getLong("came", 0) > 0 || PushWake.reached(context)
 
-    /** Off screen, the app stops between pushes. Otherwise it stays connected with its service. */
-    fun rests(context: Context) = possible(context) && !always(context) && proven(context)
+    /** Pushes used to arrive, but don't get through at the moment. */
+    fun lost(context: Context) = prefs(context).getLong("lost", 0) > 0
+
+    /**
+     * Off screen, the app stops between pushes, also where none arrives: people don't accept a notification that stays.
+     * It stays connected with its service only for who asked for that.
+     */
+    fun rests(context: Context) = !always(context)
 
     /** Time to ask the host for a push, to learn whether one arrives here. */
-    fun askDue(context: Context) = possible(context) && !proven(context) && prefs(context).run {
+    fun askDue(context: Context) = possible(context) && (!proven(context) || lost(context)) && prefs(context).run {
         since(getLong("asked", 0)) >= getInt("asks", 0).let { if (it == 0) 0 else AGAIN[minOf(it, AGAIN.size) - 1] }
+            // They may be back soon.
+            .let { if (lost(context)) minOf(it, 30 * MINUTE) else it }
+    }
+
+    /** No push arrives here: messages wait for the next look, and a call doesn't ring. */
+    private fun unreached(context: Context): Boolean {
+        if (lost(context) || !PushWake.supported(context)) return true
+        val prefs = prefs(context)
+        // The first request for an address can fail while the phone is only just online.
+        if (PushWake.active(context)) { if (prefs.contains("none")) prefs.edit { remove("none") } }
+        else {
+            // Never had an address in all this time: known at the first look, also right after an update.
+            val installed = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).firstInstallTime }.getOrNull()
+            if (!proven(context) && installed != null && since(installed) > 10 * MINUTE) return true
+            if (PushWake.missing && !prefs.contains("none")) prefs.edit { putLong("none", now()) }
+        }
+        if (prefs.contains("none")) return since(prefs.getLong("none", 0)) > MINUTE
+        return possible(context) && !proven(context) && prefs.getInt("asks", 0) >= 3 && since(prefs.getLong("asked", 0)) > MINUTE
+    }
+
+    /** Said once, above the chats. */
+    enum class Late { Now, Always }
+    var late by mutableStateOf<Late?>(null)
+        private set
+    private fun judgeLate(context: Context) {
+        late = if (always(context) || prefs(context).getBoolean("told_late", false) || !unreached(context)) null
+            else if (lost(context)) Late.Now else Late.Always
+    }
+    fun lateTold(context: Context) {
+        prefs(context).edit { putBoolean("told_late", true) }
+        late = null
+    }
+
+    private var testing = false
+    private fun doubts(context: Context) = prefs(context).contains("doubt")
+
+    /**
+     * Do pushes still get through? Asked when the network changed, when a message was found that no push announced, and
+     * otherwise a few times a day. False if nothing could be learned, as the host was out of reach too.
+     */
+    private suspend fun test(context: Context): Boolean {
+        if (testing) return false
+        if (!possible(context) || !proven(context) || always(context)) return true
+        testing = true
+        try {
+            // Asked anew, as the network may be a better one.
+            if (lost(context)) return requested(context)
+            repeat(2) {
+                val from = now()
+                if (!requested(context)) return false
+                var waited = 0L
+                while (waited < ARRIVES) {
+                    delay(500)
+                    waited += 500
+                    if (prefs(context).getLong("came", 0) >= from) return true
+                }
+            }
+            // One check alone may have hit a bad moment.
+            if (!doubts(context)) {
+                prefs(context).edit { putLong("doubt", now()) }
+                log("no push came")
+            } else {
+                prefs(context).edit { putLong("lost", now()); remove("doubt"); putInt("asks", 1) }
+                log("pushes don't get through")
+            }
+            return true
+        } finally {
+            testing = false
+        }
+    }
+
+    /** Just woken or on another network, the library needs a moment to reach the host again. */
+    private suspend fun requested(context: Context): Boolean {
+        repeat(12) {
+            if (runCatching { ask(context, rest = false, push = true).asked }
+                    .onFailure { if (it is CancellationException && it !is TimeoutCancellationException) throw it }
+                    .getOrDefault(false)) return true
+            delay(2_000)
+        }
+        return false
+    }
+
+    /** No sign of a push for hours, though it may only be that nobody wrote. */
+    private fun testDue(context: Context) = proven(context) && !lost(context) && prefs(context).run {
+        since(maxOf(getLong("came", 0), getLong("asked", 0))) > 3 * 60 * MINUTE }
+
+    // Its number is a new one with every connection, so another Wi-Fi counts too.
+    private fun network(context: Context) =
+        "${vpn(context)} ${context.getSystemService(ConnectivityManager::class.java)?.activeNetwork?.networkHandle}"
+
+    /** Time to try whether pushes get through: another way to the Internet, or none came for hours. */
+    fun tries(context: Context) = !always(context) && vpn(context) != null && !(prefs(context).run {
+        // The host was out of reach a moment ago: not at every look.
+        since(getLong("tried", 0)) < 60 * MINUTE && getString("tried_on", null) == network(context)
+    }) && if (doubts(context)) since(prefs(context).getLong("doubt", 0)) > 2 * MINUTE
+        else testDue(context) || network(context) != prefs(context).getString("network", null)
+
+    suspend fun attempt(context: Context) {
+        if (testing || vpn(context) == null || doubts(context) && !tries(context)) return
+        val here = network(context)
+        prefs(context).edit { putLong("tried", now()); putString("tried_on", here) }
+        if (test(context)) prefs(context).edit { putString("network", here); remove("tried"); remove("tried_on") }
     }
 
     /** What still goes on in the library. [rest]: if nothing does, it lets go of its connections. */
@@ -80,11 +192,14 @@ internal object Quiet {
             prefs(context).edit { putLong("asked", now()); putInt("asks", prefs(context).getInt("asks", 0) + 1) }
             log("asked for a push")
         }
-        return State(reply.optBoolean("moving"), reply.optBoolean("rests"))
+        return State(reply.optBoolean("moving"), reply.optBoolean("rests"), reply.optBoolean("asked"))
     }
 
     fun came(context: Context) {
-        prefs(context).edit { putLong("came", now()); putLong("ran", now()); remove("waited") }
+        prefs(context).edit {
+            putLong("came", now()); putLong("ran", now()); remove("waited")
+            remove("lost"); remove("doubt"); putInt("asks", 0)
+        }
         log("push came")
     }
 
@@ -103,14 +218,19 @@ internal object Quiet {
     /** The person opened the app. What waited is there within a minute; anything later came by itself. */
     fun opened(context: Context, scope: CoroutineScope) = scope.launch {
         judge(context)
+        judgeLate(context)
+        // Once more each time the person comes back, as pushes may arrive again on the same network.
+        if (lost(context) && since(prefs(context).getLong("asked", 0)) > MINUTE) prefs(context).edit { putInt("asks", 0) }
+        if (tries(context)) BackgroundCalls.testing(context) { attempt(context) }
         launch {
             delay(MINUTE)
             if (BackgroundCalls.visible) prefs(context).edit { remove("rested") }
         }
-        // Known before the person leaves, so that no notification comes and goes then.
-        while (BackgroundCalls.visible && !proven(context)) {
+        while (BackgroundCalls.visible) {
+            judgeLate(context)
+            if (doubts(context) && !testing && tries(context)) BackgroundCalls.testing(context) { attempt(context) }
             if (askDue(context)) try { ask(context, rest = false, push = true) }
-                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: CancellationException) { throw e }
                 catch (_: Exception) { }
             delay(2_000)
         }
@@ -120,6 +240,9 @@ internal object Quiet {
     fun found(context: Context, time: String?, scope: CoroutineScope) {
         val at = runCatching { Instant.parse(time).toEpochMilli() }.getOrNull() ?: return
         val prefs = prefs(context)
+        // Announced by no push, though the host sent one: tried now, not at the next change of network.
+        if (rests(context) && proven(context) && !lost(context) && now() - at > MINUTE && prefs.getLong("came", 0) < at)
+            BackgroundCalls.testing(context) { attempt(context) }
         val rested = prefs.getLong("rested", 0)
         // The app ran since then, but without the Internet: that was not this phone's doing.
         if (!BackgroundCalls.visible || rested == 0L || at < rested || now() - at < 3 * MINUTE ||

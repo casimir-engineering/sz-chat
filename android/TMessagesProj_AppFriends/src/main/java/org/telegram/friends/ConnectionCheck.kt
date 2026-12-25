@@ -43,7 +43,13 @@ internal object ConnectionCheck {
         val wanted = BackgroundCalls.checks
         if (wanted) {
             if (BackgroundCalls.serving) lock = PushWake.awake(context, AWAKE)
-            else BackgroundCalls.work(context) { Quiet.fetch() }
+            else {
+                BackgroundCalls.work(context) {
+                    Quiet.fetch()
+                    if (Quiet.askDue(context)) Quiet.ask(context, rest = false, push = true)
+                }
+                if (Quiet.tries(context)) BackgroundCalls.testing(context) { Quiet.attempt(context) }
+            }
         }
         Quiet.ran(context)
         set(context, wanted)

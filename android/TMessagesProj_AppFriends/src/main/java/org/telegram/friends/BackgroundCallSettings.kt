@@ -48,6 +48,30 @@ private fun openStart(activity: Activity) = open(activity,
 private fun startHint() = if (Quiet.maker == "Xiaomi") "Turn on Autostart on the next page."
     else "Look for Autostart or App launch in your phone’s settings, and turn it on for SZ Chat."
 
+private fun showsConnection(context: Context) = context.getSystemService(NotificationManager::class.java)?.let {
+    it.areNotificationsEnabled() &&
+        it.getNotificationChannel(IncomingNotifications.LISTENER_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+} == true
+
+private fun openConnection(activity: Activity) {
+    IncomingNotifications.ensureChannels(activity)
+    open(activity, Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+        .putExtra(Settings.EXTRA_CHANNEL_ID, IncomingNotifications.LISTENER_CHANNEL), Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+}
+
+/** Right after "Stay connected" was chosen. */
+@Composable
+private fun HideConnection(close: () -> Unit) {
+    val activity = LocalActivity.current ?: return
+    AlertDialog(onDismissRequest = close,
+        title = { Text("SZ Chat stays connected") },
+        text = { Text("Your phone shows a notification for this. You can hide it: turn off “Connection status” on the next page. " +
+            "Messages and calls still reach you.") },
+        confirmButton = { TextButton(onClick = { close(); openConnection(activity) }) { Text("Hide it") } },
+        dismissButton = { TextButton(onClick = close) { Text("Keep it") } })
+}
+
 /**
  * Above the chats: once, what helps messages and calls to arrive on this phone, and once more if messages waited.
  * Settings keeps the choice.
@@ -86,8 +110,19 @@ internal fun SleepOffer() {
         text = { Text("Your phone may otherwise hold messages and calls back until you open SZ Chat. " + startHint()) },
         confirmButton = { TextButton(onClick = { explain = false; openStart(activity) }) { Text("Open settings") } },
         dismissButton = { TextButton(onClick = { explain = false }) { Text("Not now") } })
+    var hide by rememberSaveable { mutableStateOf(false) }
+    if (hide) HideConnection { hide = false }
     val waited = Quiet.tell
+    val late = Quiet.late
     when {
+        late != null -> Offer("Messages can come late, and calls may not ring",
+            (if (late == Quiet.Late.Now) "Your phone can’t reach Google right now. " else "Your phone doesn’t get them through Google. ") +
+                "If SZ Chat stays connected, they reach you right away. That uses more battery.", "Stay connected",
+            { Quiet.lateTold(activity) }) {
+            Quiet.lateTold(activity)
+            BackgroundCalls.stay(activity, true)
+            hide = showsConnection(activity)
+        }
         waited == Quiet.Lack.Start -> Offer("Messages waited until you opened SZ Chat",
             "Allow it to start by itself, and they reach you right away. " + startHint(), "Open settings",
             { Quiet.told(activity) }) { Quiet.told(activity); openStart(activity) }
@@ -131,17 +166,16 @@ internal fun BackgroundSettings() {
     var allowed by remember { mutableStateOf(IncomingNotifications.canNotify(activity)) }
     var fullScreen by remember { mutableStateOf(IncomingNotifications.canFullScreen(activity)) }
     val manager = requireNotNull(activity.getSystemService(NotificationManager::class.java))
-    fun visible() = manager.areNotificationsEnabled() &&
-        manager.getNotificationChannel(IncomingNotifications.LISTENER_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
-    var showStatus by remember { mutableStateOf(visible()) }
+    var showStatus by remember { mutableStateOf(showsConnection(activity)) }
+    var hide by rememberSaveable { mutableStateOf(false) }
+    if (hide) HideConnection { hide = false }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        showStatus = visible()
+        showStatus = showsConnection(activity)
         allowed = IncomingNotifications.canNotify(activity)
         fullScreen = IncomingNotifications.canFullScreen(activity)
     }
     var restricted by remember { mutableStateOf(!Quiet.exempt(activity)) }
     var autostart by remember { mutableStateOf(Quiet.autostart(activity)) }
-    // Without pushes there is no choice: the app stays connected.
     val possible = remember { Quiet.possible(activity) && Quiet.proven(activity) }
     var always by remember { mutableStateOf(Quiet.always(activity)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -151,7 +185,7 @@ internal fun BackgroundSettings() {
     if (restricted) Needed("Let SZ Chat run in the background", if (possible)
         "Messages and calls then reach you more reliably while the phone sleeps."
         else "Otherwise messages may only arrive when you pick the phone up.") { askToRunAsleep(activity) }
-    if (possible && Quiet.maker != null && autostart != true) Needed("Allow SZ Chat to start by itself",
+    if (Quiet.maker != null && autostart != true) Needed("Allow SZ Chat to start by itself",
         "Your phone may otherwise hold messages and calls back until you open SZ Chat. " + startHint()) { openStart(activity) }
     if (!allowed) Needed("Allow call notifications") {
         open(activity, if (!manager.areNotificationsEnabled())
@@ -164,17 +198,14 @@ internal fun BackgroundSettings() {
         open(activity, Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, packageUri(activity)),
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
     }
-    if (possible) Preference("Stay connected in the background", always,
-        "Messages and calls then arrive even when your phone can’t reach Google. Shows a permanent notification.") {
-        Quiet.setAlways(activity, it)
+    Preference("Stay connected in the background", always,
+        "Messages and calls then reach you right away even when your phone can’t reach Google. Uses more battery. " +
+            "Your phone shows a notification for this, which you can hide.") {
+        BackgroundCalls.stay(activity, it)
         always = it
+        hide = it && showStatus
     }
-    if (!possible || always) Column(Modifier.fillMaxWidth().clickable(role = Role.Button) {
-        IncomingNotifications.ensureChannels(activity)
-        open(activity, Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-            .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
-            .putExtra(Settings.EXTRA_CHANNEL_ID, IncomingNotifications.LISTENER_CHANNEL), Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-    }.padding(horizontal = 18.dp, vertical = 12.dp)) {
+    if (always) Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { openConnection(activity) }.padding(horizontal = 18.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Connection status", Modifier.weight(1f), fontSize = 17.sp)
             Text(if (showStatus) "Shown" else "Hidden", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)

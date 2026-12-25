@@ -273,6 +273,8 @@ internal object IncomingNotifications {
         manager(context).notify(SERVICE_ID, notification)
     }
 
+    fun showsStatus(context: Context) = manager(context).activeNotifications.any { it.id == SERVICE_ID }
+
     private fun status(context: Context, channel: String = SERVICE_CHANNEL): NotificationCompat.Builder {
         ensureChannels(context)
         return base(context, channel)
@@ -283,7 +285,9 @@ internal object IncomingNotifications {
     }
 
     fun ongoing(context: Context, connecting: Boolean = false, calls: Boolean = true, transfer: Boolean = false): Notification = status(context, LISTENER_CHANNEL)
-        .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
+        // Android takes back that a person hid it, if it was never shown before.
+        .setForegroundServiceBehavior(if (transfer) NotificationCompat.FOREGROUND_SERVICE_DEFERRED
+            else NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         .setPriority(NotificationCompat.PRIORITY_LOW)
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
         .setContentTitle(when {

@@ -161,6 +161,8 @@ internal object BackgroundCalls {
             resumed.add(owner)
             IncomingNotifications.cancelStopped(owner)
             settling?.cancel()
+            // Ended while it is on screen, the app comes back only with its service.
+            if (Quiet.always(app)) serves = true
             Quiet.opened(app, scope)
         }
         // onPause is the last visible handoff. Keep a pending incoming
@@ -344,11 +346,37 @@ internal object BackgroundCalls {
     /** A VPN went or came while the app was at rest, or the Internet is back. */
     fun networkTurned(context: Context, done: () -> Unit) {
         work(context) { Quiet.fetch() }
+        if (Quiet.tries(context)) testing(context) { Quiet.attempt(context) }
         scope.launch {
             delay(5_000) // Until the errand has taken over.
             done()
             Quiet.watch(context)
         }
+    }
+
+    /** Whether pushes get through takes longer to tell than fetching. */
+    fun testing(context: Context, task: suspend () -> Unit) {
+        attach(context)
+        tasks++
+        val lock = PushWake.awake(app, 100_000)
+        scope.launch {
+            try {
+                withTimeoutOrNull(95_000) {
+                    FriendsHost.ready.first { it }
+                    task()
+                }
+            } finally {
+                tasks--
+                if (lock.isHeld) lock.release()
+            }
+        }
+    }
+
+    /** The person turned "Stay connected" on or off, on screen. */
+    fun stay(context: Context, value: Boolean) {
+        Quiet.setAlways(context, value)
+        serves = value
+        refresh()
     }
 
     /** A push is being handled: the app stays until it is. */
@@ -380,9 +408,9 @@ internal object BackgroundCalls {
                 val free = tasks == 0 && calls != null && calls.call == null && !calls.busy && !microphone
                 val state = if (calls == null) null else ask(rest = free && SystemClock.elapsedRealtime() >= settleAt)
                 when {
-                    state?.rests == true -> done = true
+                    state?.rests == true && tasks == 0 -> done = true
                     // What it ran for is done, or a push came at last.
-                    service != null && state?.moving == false && calls?.call == null && !microphone -> {
+                    service != null && state?.moving == false && tasks == 0 && calls?.call == null && !microphone -> {
                         errand.start()
                         serves = false
                         refresh()
@@ -397,8 +425,7 @@ internal object BackgroundCalls {
                 }
                 if (!done) delay(when {
                     age < 30_000 -> 1_000
-                    age < 180_000 || service == null -> 5_000
-                    else -> 30_000
+                    else -> 5_000
                 })
             }
             if (Quiet.rests(app) && resumed.isEmpty()) {
@@ -437,17 +464,16 @@ internal object BackgroundCalls {
     /** A service that could not come to the foreground is gone. The next start must not wait for it. */
     fun refused(context: Context) {
         starting = false
-        if (resumed.isEmpty()) IncomingNotifications.stopped(context)
+        if (resumed.isEmpty() && !Quiet.rests(context)) IncomingNotifications.stopped(context)
     }
 
     // A call needs none while it rings: it has its own notification, and answering opens a window.
-    private val needsService get() = microphone || (listening && (resumed.isEmpty() && serves ||
+    private val needsService get() = microphone || (listening && (serves && (resumed.isEmpty() || Quiet.always(app)) ||
         client?.call?.let { it.phase != Phase.Incoming } == true ||
         client?.busy == true))
 
-    /** Off screen, where no push may wake this phone or one may have been missed. */
-    val checks get() = resumed.isEmpty() && if (Quiet.rests(app)) service == null else service != null && listening &&
-        !(PushWake.active(app) && Quiet.proven(app))
+    /** Always: a push may be missed on any phone, and the alarm outlives the app if Android ends it, also in a transfer. */
+    val checks get() = true
     val serving get() = service != null
 
     fun command(sender: CallService, intent: Intent?): Boolean {
@@ -509,9 +535,11 @@ class CallService : Service() {
     private data class Status(
         val listening: Boolean, val microphone: Boolean, val token: String?, val phase: Phase?,
         val name: String?, val hostName: String?, val group: Boolean, val startedAt: Long?, val connecting: Boolean,
-        val calls: Boolean,
+        val calls: Boolean, val transfer: Boolean,
     )
     private var status: Status? = null
+    /** The person wiped the notification away. */
+    private var wiped = false
     private var owner: DirectCalls? = null
     private var listenerEnabled = false
     private var microphoneEnabled = false
@@ -544,19 +572,20 @@ class CallService : Service() {
     ): Boolean {
         val connecting = microphone && token == null
         val next = Status(listening, microphone, token, call?.phase, call?.name, call?.hostName,
-            call?.key?.conference == true, startedAt, connecting, calls)
+            call?.key?.conference == true, startedAt, connecting, calls, Quiet.rests(this))
         val previous = status
         if (previous == next) return true
         val types = callServiceTypes(Build.VERSION.SDK_INT, listening, microphone)
         return try {
-            val notification = if (token == null || call == null) IncomingNotifications.ongoing(this, connecting, calls, transfer = Quiet.rests(this))
+            val notification = if (token == null || call == null) IncomingNotifications.ongoing(this, connecting, calls, transfer = next.transfer)
                 else IncomingNotifications.active(this, token, call, startedAt)
             if (previous == null || previous.listening != listening || previous.microphone != microphone) {
                 startForeground(IncomingNotifications.SERVICE_ID, notification, types)
             } else {
+                if (previous.token == null && !next.transfer && !IncomingNotifications.showsStatus(this)) wiped = true
                 // The background listener must remain foreground. Restarting it from a
                 // background callback can be refused by Android, leaving calls unreachable.
-                IncomingNotifications.updateStatus(this, notification)
+                if (token != null || previous.token != null || !wiped) IncomingNotifications.updateStatus(this, notification)
             }
             status = next
             true
