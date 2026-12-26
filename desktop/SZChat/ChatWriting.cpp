@@ -156,6 +156,7 @@ void ChatWindow::State::writeTranslated(const QString &to, bool agreed) {
 	writing.key = key;
 	writing.asked = draft.text;
 	refreshWriting();
+	composer->setFocus(); // The click took the keys to the button, and whoever types on means the field.
 	auto fields = QJsonObject{ { u"conversation_id"_q, id }, { u"text"_q, said } };
 	if (!to.isEmpty()) fields.insert(u"to"_q, to);
 	if (agreed) fields.insert(u"agreed"_q, true);
