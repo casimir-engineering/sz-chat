@@ -342,7 +342,7 @@ private fun DeviceJoin(
     var scanning by remember { mutableStateOf(false) }
     if (scanning) FriendsScanner(onCancel = { scanning = false }, onText = {
         scanning = false
-        id = it
+        id = it.text
     })
 
     val message = when (state) {

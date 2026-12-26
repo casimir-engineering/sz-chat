@@ -274,8 +274,11 @@ internal fun ConversationDetails(
                 }
                 if (!codeInWarning) verification?.let { item ->
                     ContactSection {
-                        ContactRow(item.string("label"), item.string("body"))
+                        val warning = item.optBoolean("warning")
+                        ContactRow(item.string("label"), item.string("body"), tint = if (warning) colors.error else colors.onSurface,
+                            detail = if (warning) colors.error else colors.onSurfaceVariant)
                         codeAndAnswer(item)
+                        if (canCompare()) CompareChoices(id, title, item, ready && !busy)
                     }
                 }
                 if (automatic?.optBoolean("available") == true) ContactSection {
@@ -350,6 +353,7 @@ internal fun ContactRow(
     clickLabel: String? = null,
     enabled: Boolean = true,
     leftToRight: Boolean = false,
+    detail: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -360,7 +364,7 @@ internal fun ContactRow(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, color = if (enabled) tint else colors.onSurface.copy(alpha = .38f), fontSize = 16.sp,
                 style = if (leftToRight) LocalTextStyle.current.leftToRight() else LocalTextStyle.current)
-            subtitle?.takeIf { it.isNotBlank() }?.let { Text(it, color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp) }
+            subtitle?.takeIf { it.isNotBlank() }?.let { Text(it, color = detail, fontSize = 13.sp, lineHeight = 18.sp) }
         }
         trailing?.let { Text(it, color = colors.primary, fontWeight = FontWeight.Medium) }
     }

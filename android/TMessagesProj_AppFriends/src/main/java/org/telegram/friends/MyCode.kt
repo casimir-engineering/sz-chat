@@ -47,13 +47,24 @@ internal fun MyCode(close: () -> Unit) {
     val code by key(id, given) { produceState<Bitmap?>(null) {
         if (given) value = withContext(Dispatchers.Default) { runCatching { friendsIdBitmap(id) }.getOrNull() }
     } }
+    // Scanned from this screen it also shows that it is really this person's, so it is another one each time. A picture
+    // of it can't, so Share gives the plain one.
+    val own = canCompare()
+    val live = if (own) nativeView("my_code") else null
+    val shown by produceState<Bitmap?>(null, live, given) {
+        value = if (given && live?.string("friends_id") == id) withContext(Dispatchers.Default) { ownCode(live) } else null
+    }
+    ScanQuestion(live?.optJSONObject("question"))
     fun notice(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
     AlertDialog(onDismissRequest = close, title = { Text(name.ifBlank { "My QR code" }) }, text = {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
             if (given) {
-                CodePicture(code, "My QR code")
+                CodePicture(if (own) shown else code, "My QR code")
                 Text("@$id", style = LocalTextStyle.current.leftToRight(), color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, textAlign = TextAlign.Center)
-                Text(note.ifBlank { "Your friend scans this in SZ Chat to send you a friend request." }, fontSize = 14.sp, lineHeight = 19.sp, textAlign = TextAlign.Center)
+                Text(note.ifBlank {
+                    if (own) "Others scan this in SZ Chat to add you, or to check that it’s really you they’re writing to."
+                    else "Your friend scans this in SZ Chat to send you a friend request."
+                }, fontSize = 14.sp, lineHeight = 19.sp, textAlign = TextAlign.Center)
             } else Text(note.ifBlank { "Your QR code isn’t ready yet. Connect to the internet and it appears here." })
         }
     }, confirmButton = {

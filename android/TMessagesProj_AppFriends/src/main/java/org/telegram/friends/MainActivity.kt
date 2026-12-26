@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.shenzhen.friends.home.FriendsHome
 import app.shenzhen.friends.plugin.*
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.conflate
 import org.json.JSONObject
 import org.telegram.ui.Components.CubicBezierInterpolator
@@ -170,6 +171,7 @@ private sealed interface Page {
     data class GroupInfo(val account: String, val id: String, val from: Page) : Page
     data class Person(val account: String, val from: Page, val person: PersonRef) : Page
     data class Shared(val account: String, val chat: String, val title: String, val kind: SharedKind, val from: Page) : Page
+    data class Compare(val account: String, val chat: String, val title: String, val from: Page) : Page
     data class ShareTo(val given: SharedIn) : Page
 
     /** For a feedback: which screen it is, never whose. */
@@ -202,6 +204,7 @@ private sealed interface Page {
         is Details -> if (isChannelRef(chat.id)) "Channel info" else "Contact info"
         is Person -> "Contact info"
         is Shared -> "Shared media"
+        is Compare -> "Compare"
         is ShareTo -> "Send to"
         is GroupInfo -> "Group info"
     }
@@ -279,13 +282,27 @@ private fun MessengerScreens() {
     var scannedId by remember(account) { mutableStateOf<String?>(null) }
     var connecting by remember(account) { mutableStateOf<String?>(null) }
     val scan = remember { { scanning = true } }
-    fun use(text: String) {
-        val friend = readScan(text) as? Scan.Friend
-        if (friend != null) {
-            scannedId = friend.id
+    var found by remember(account) { mutableStateOf<JSONObject?>(null) }
+    val looks = rememberCoroutineScope()
+    fun use(code: Scanned) {
+        val friend = readScan(code.text) as? Scan.Friend
+        fun add(id: String) {
+            scannedId = id
             page = Page.AddFriends
-        } else scanned = text
+        }
+        if (friend == null) scanned = code.text
+        else if (!canCompare()) add(friend.id)
+        else looks.launch {
+            val said = scanContact(code)
+            val chat = said?.string("conversation_id").orEmpty()
+            when (said?.string("result")) {
+                null, "new" -> add(said?.string("friends_id").orEmpty().ifBlank { friend.id })
+                "checked", "friend" -> if (chat.isNotBlank()) page = Page.Chat(chat)
+            }
+            found = said
+        }
     }
+    found?.let { ScanOutcome(it) { found = null } }
     if (scanning) FriendsScanner(onCancel = { scanning = false }, anyCode = true) {
         scanning = false
         use(it)
@@ -388,6 +405,7 @@ private fun MessengerScreens() {
             (current is Page.Folders && current.account != account) ||
             (current is Page.Person && current.account != account) ||
             (current is Page.Shared && current.account != account) ||
+            (current is Page.Compare && current.account != account) ||
             (current is Page.Details && current.account != account)) page = Page.Chats
     }
     // Its app was unlinked, here or on another device.
@@ -515,6 +533,7 @@ private fun MessengerScreens() {
             is Page.GroupInfo -> page = current.from
             is Page.Person -> page = current.from
             is Page.Shared -> page = current.from
+            is Page.Compare -> page = current.from
             is Page.Devices -> page = current.from
             is Page.FriendsSee -> page = current.from
             is Page.Assistant -> { dismissInput(); page = current.from }
@@ -555,6 +574,7 @@ private fun MessengerScreens() {
         LocalFolderAround provides { chat -> folders.state?.around(if (chat.startsWith("group/")) "group:" + chat.removePrefix("group/") else chat)?.name },
         LocalCarriers provides carriers, LocalGroups provides groupList?.data,
         LocalShowShared provides { chat, title, kind -> dismissInput(); page = Page.Shared(account, chat, title, kind, page) },
+        LocalCompare provides { chat, title -> dismissInput(); page = Page.Compare(account, chat, title, page) },
         LocalShowPerson provides { person -> dismissInput(); page = Page.Person(account, page, person) }) { Surface(Modifier.fillMaxSize()) {
         TranslationNotices()
         Box {
@@ -579,6 +599,7 @@ private fun MessengerScreens() {
                     (to == (from as? Page.GroupInfo)?.from) ||
                     (to == (from as? Page.Person)?.from) ||
                     (to == (from as? Page.Shared)?.from) ||
+                    (to == (from as? Page.Compare)?.from) ||
                     (to == (from as? Page.Devices)?.from) ||
                     (to == (from as? Page.FriendsSee)?.from) ||
                     (to == (from as? Page.Folders)?.from) ||
@@ -677,6 +698,7 @@ private fun MessengerScreens() {
                             page = if (current.chat.startsWith("group:")) Page.Group(account, current.chat.removePrefix("group:"), item) else Page.Chat(current.chat, item)
                         }
                     }
+                    is Page.Compare -> if (current.account == account) key(account, current.chat) { ComparePage(current.chat, current.title, back) }
                     is Page.NewGroup -> if (current.account == account) {
                         NewGroup(groupList, leave, { page = Page.AddFriends }) { page = Page.Group(account, it) }
                     }

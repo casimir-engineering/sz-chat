@@ -131,13 +131,20 @@ internal fun scannedQrId(payload: String): String? {
     return id.takeIf { scannedFriendsId(it) == it }
 }
 
-internal fun qrPayload(pixels: ScanPixels, thorough: Boolean = false): String? {
+/** What the scanner read. [raw]: a QR code's own bytes, before they became text. [camera]: the camera saw it just now, it isn't a saved picture. */
+internal class Scanned(val text: String, val raw: ByteArray? = null, val camera: Boolean = false) {
+    fun seen() = Scanned(text, raw, true)
+}
+
+internal fun qrPayload(pixels: ScanPixels, thorough: Boolean = false): String? = qrCode(pixels, thorough)?.text
+
+private fun qrCode(pixels: ScanPixels, thorough: Boolean): com.google.zxing.Result? {
     val hints = if (thorough) mapOf(DecodeHintType.TRY_HARDER to true) else null
     val source = PlanarYUVLuminanceSource(pixels.bytes, pixels.width, pixels.height, 0, 0,
         pixels.width, pixels.height, false)
     for (luma in listOf(source, source.invert())) {
         try {
-            return QRCodeReader().decode(BinaryBitmap(HybridBinarizer(luma)), hints).text
+            return QRCodeReader().decode(BinaryBitmap(HybridBinarizer(luma)), hints)
         } catch (_: ReaderException) { /* Try inverted or printed text. */ }
     }
     return null
@@ -299,9 +306,11 @@ internal class FriendsRecognition(private val languagePath: () -> String) : Clos
     }
 
     // Returns a Friends ID, printed or in a QR code. With anyCode, any QR code's content as it is.
-    fun recognize(pixels: ScanPixels, live: Boolean = false, anyCode: Boolean = false): String? {
+    fun recognize(pixels: ScanPixels, live: Boolean = false, anyCode: Boolean = false): Scanned? {
         // Do not reinterpret an invalid QR (e.g. a URL) as printed text.
-        qrPayload(pixels, thorough = !live)?.let { return if (anyCode) it else scannedQrId(it) }
+        qrCode(pixels, thorough = !live)?.let { code ->
+            return (if (anyCode) code.text else scannedQrId(code.text))?.let { Scanned(it, code.rawBytes) }
+        }
         val api = engine()
         val w = pixels.width
         val h = pixels.height
@@ -318,7 +327,7 @@ internal class FriendsRecognition(private val languagePath: () -> String) : Clos
                     else TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT
                 api.setImage(pixels.bytes, w, h, 1, w)
             }
-            return api.getUTF8Text()?.let(::scannedFriendsId)
+            return api.getUTF8Text()?.let(::scannedFriendsId)?.let { Scanned(it) }
         } finally { api.clear() }
     }
 

@@ -90,7 +90,7 @@ object FriendsHost : SZFriends.Listener {
      */
     private fun capabilities(): List<String> {
         val guest = runCatching { SZFriends.role() == "guest" }.getOrDefault(false)
-        if (FriendsHome.isolated(app)) return (CAPABILITIES - "files.share") + listOf("files.private", "calls.direct", "calls.group", "calls.group.media", "groups", "chats.linked", "push.wake.v1", "feedback.v1", "translate.v1", "translate.v2", "translate.relay", "translate.arrive", "needs_you", "link_state", "chats.presence", "chats.seen", "groups.files", "groups.members", "groups.mention", "stickers", "files.auto", "storage.chats", "calls.history", "voice.text.v1", "chats.channels")
+        if (FriendsHome.isolated(app)) return (CAPABILITIES - "files.share") + listOf("files.private", "calls.direct", "calls.group", "calls.group.media", "groups", "chats.linked", "push.wake.v1", "feedback.v1", "translate.v1", "translate.v2", "translate.relay", "translate.arrive", "needs_you", "link_state", "chats.presence", "chats.seen", "groups.files", "groups.members", "groups.mention", "stickers", "files.auto", "storage.chats", "calls.history", "voice.text.v1", "chats.channels", "compare")
         val locate = runCatching { com.shenzhen.friends.FriendsPlugin.showsFiles(app) }.getOrDefault(false)
         return CAPABILITIES.filter { !(guest && it == "background.reachable") } +
             listOfNotNull("files.locate".takeIf { locate }, "friends.guest".takeIf { guest })
@@ -271,7 +271,7 @@ object FriendsHost : SZFriends.Listener {
                 if (Notifications.presenter != null) put("szchat.notifications")
             })
             .put("open_formats", JSONArray(config.openFormats))
-            .put("locale", "en")
+            .put("locale", app.resources.configuration.locales[0].toLanguageTag())
         SZFriends.send(hello.toString())
     }
 

@@ -301,6 +301,9 @@ internal object Translation {
         return answer.optJSONObject("job")?.let { FriendsHost.call("translate_result", work(it)) } ?: answer
     }
 
+    /** The person writes something they may want translated: the library gets ready, so that they wait less. */
+    suspend fun near(chat: String) { if ("translate.near" in FriendsHost.helperCapabilities()) FriendsHost.call("translate_draft_near", JSONObject().put("conversation_id", chat)) }
+
     private fun ask(kind: String, fields: JSONObject) {
         scope.launch {
             try { finish(FriendsHost.call(kind, fields)) }

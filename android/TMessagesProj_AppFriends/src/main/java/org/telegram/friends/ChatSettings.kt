@@ -39,12 +39,12 @@ internal fun nativeView(view: String): JSONObject? {
     return data
 }
 
-internal suspend fun watchNativeView(view: String, account: String, accept: (JSONObject) -> Unit) = coroutineScope {
+internal suspend fun watchNativeView(view: String, account: String, params: JSONObject? = null, accept: (JSONObject) -> Unit) = coroutineScope {
     while (isActive) {
         var subscription: String? = null
         try {
             withContext(NonCancellable) {
-                val routed = FriendsHost.request(FriendsHost.HOST, "subscribe", JSONObject().put("view", view))
+                val routed = FriendsHost.request(FriendsHost.HOST, "subscribe", JSONObject().put("view", view).apply { params?.let { put("params", it) } })
                 val id = routed.reply.optJSONObject("result")?.string("subscription")
                 if (id.isNullOrBlank()) return@withContext
                 subscription = id

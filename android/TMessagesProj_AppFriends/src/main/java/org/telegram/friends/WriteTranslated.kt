@@ -1,6 +1,7 @@
 package org.telegram.friends
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -53,6 +54,7 @@ internal class WriteTranslated(private val chat: String, private val draft: Muta
     var asks by mutableStateOf<(() -> Unit)?>(null)
     private var job: Job? = null
     private var asked = ""
+    private var nearAt = 0L
 
     fun start(to: String? = null, agreed: Boolean = false) {
         val before = draft.value
@@ -74,6 +76,14 @@ internal class WriteTranslated(private val chat: String, private val draft: Muta
             catch (_: Exception) { Translation.tell(FAILED) }
             finally { if (job === coroutineContext[Job]) busy = false }
         }
+    }
+
+    /** While they write, every now and then. */
+    fun near() {
+        val now = SystemClock.elapsedRealtime()
+        if (nearAt != 0L && now - nearAt < NEAR_MS) return
+        nearAt = now
+        scope.launch { runCatching { Translation.near(chat) } }
     }
 
     /** Whoever types on keeps what they typed. */
@@ -104,7 +114,10 @@ internal class WriteTranslated(private val chat: String, private val draft: Muta
         }
     }
 
-    private companion object { const val FAILED = "Couldn’t translate this. Try again." }
+    private companion object {
+        const val FAILED = "Couldn’t translate this. Try again."
+        const val NEAR_MS = 15_000L
+    }
 }
 
 @Composable
@@ -120,6 +133,7 @@ internal fun rememberWriteTranslated(chat: String, draft: MutableState<Draft>): 
 internal fun WriteTranslatedButton(writer: WriteTranslated, draft: Draft, translate: JSONObject?, enabled: Boolean) {
     if (!WriteButton.of(LocalContext.current).on || !Translation.writing || translate == null) return
     if (draft.own != null || draft.body.none(Char::isLetter)) return
+    LaunchedEffect(writer, draft.body) { writer.near() }
     val to = translate.string("write")
     val name = if (to.isEmpty()) "Translate" else "Translate to ${languageName(to)}"
     Box(Modifier.size(Sizes.field).combinedClickable(remember { MutableInteractionSource() }, ripple(bounded = false, radius = 20.dp), enabled = enabled && !writer.busy,

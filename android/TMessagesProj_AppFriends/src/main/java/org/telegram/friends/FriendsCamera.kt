@@ -25,7 +25,7 @@ internal class FriendsCamera(
     private val onReady: () -> Unit,
     private val onPhoto: (ByteArray?) -> Unit,
     private val anyCode: Boolean,
-    private val result: (String?) -> Unit,
+    private val result: (Scanned?) -> Unit,
 ) : TextureView.SurfaceTextureListener {
     private val context = preview.context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -111,7 +111,7 @@ internal class FriendsCamera(
         }
     }
 
-    private fun finish(value: String?) {
+    private fun finish(value: Scanned?) {
         main.post {
             if (!closed && !capturing) {
                 close()

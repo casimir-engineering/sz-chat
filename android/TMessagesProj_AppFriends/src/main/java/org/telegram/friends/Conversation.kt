@@ -142,6 +142,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     val linked = isLinkedRef(id)
     val features = remember(writing) { writing?.optJSONArray("features")?.let { writing.strings("features").toSet() }.orEmpty() }
     val showPerson = LocalShowPerson.current
+    val compare = LocalCompare.current
     val tapCard = rememberCardTaps(id) { error = it }
     val files = rememberFileActions({ forward = listOf(it) }) { error = it }
     val stickers = rememberStickerActions(id) { error = it }
@@ -364,7 +365,10 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                 if (!search.visible && change == null) channel?.AnswerNote(remember(data, draft.value.quoted) {
                     draft.value.quoted?.let { quoted -> data?.entries("items")?.firstOrNull { it.string("item_id") == quoted } }
                 }, answer)
-                if (!search.visible) NeedsYouLine(id)
+                if (!search.visible) {
+                    NeedsYouLine(id)
+                    CompareLine(data?.optJSONObject("compare_waiting")) { compare(id, header?.string("title").orEmpty()) }
+                }
             }
             if (!search.visible && composer != null && (change != null || composer.optBoolean("visible"))) Composer(id, draft, composer, {
                 anchor = null

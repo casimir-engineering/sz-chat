@@ -36,7 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun FriendsScanner(onCancel: () -> Unit, anyCode: Boolean = false, onText: (String) -> Unit) {
+internal fun FriendsScanner(onCancel: () -> Unit, anyCode: Boolean = false, onText: (Scanned) -> Unit) {
     val wanted = if (anyCode) "QR code or Friends ID" else "unique Friends ID"
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -71,7 +71,7 @@ internal fun FriendsScanner(onCancel: () -> Unit, anyCode: Boolean = false, onTe
             }.getOrNull()
         }
         jpeg = null
-        if (found != null) currentResult(found)
+        if (found != null) currentResult(found.seen())
         else notice = if (bitmap == null) "Couldn’t open the photo. Try again."
             else "No $wanted found. Move closer and retake the photo."
     }
@@ -121,7 +121,7 @@ internal fun FriendsScanner(onCancel: () -> Unit, anyCode: Boolean = false, onTe
                             }, anyCode) { id ->
                                 if (lifecycle.currentState == Lifecycle.State.RESUMED) {
                                     live = false
-                                    if (id != null) currentResult(id)
+                                    if (id != null) currentResult(id.seen())
                                     else notice = "Camera unavailable. Try again or choose an image."
                                 }
                             }
