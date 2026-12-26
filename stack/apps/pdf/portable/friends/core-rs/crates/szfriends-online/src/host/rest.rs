@@ -161,6 +161,11 @@ impl HostClient {
         }
     }
 
+    /// Whether the host spoke within the last `seconds`, a sleep of this device counted in.
+    pub(super) fn just_heard(&self, seconds: f64) -> bool {
+        self.now() - self.rest.heard < seconds && (wall() - self.rest.heard_at).abs() < seconds
+    }
+
     /// The phone slept past the time the host's ping was due.
     pub(super) fn rest_overdue(&self) -> bool {
         self.resting()

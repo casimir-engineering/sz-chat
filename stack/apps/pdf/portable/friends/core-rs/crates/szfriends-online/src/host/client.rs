@@ -32,8 +32,11 @@ const SPREAD: f64 = 2.0;
 /// in the background as long as without that answer.
 const ANSWERED_MOST: f64 = 30.0;
 const ANSWERED_MOST_BACKGROUND: f64 = 300.0;
-/// Something suggests that the connection is gone: a ping unanswered for so long settles it.
-const CHECK_TIMEOUT: f64 = 5.0;
+/// The person does something, or what they sent stays without an answer: the host has so long for a word, then another
+/// connection is opened beside this one. One that failed is tried again after as long.
+const CHECK_WITHIN: f64 = 2.0;
+/// Nothing is asked so soon after the host said something.
+const CHECK_HEARD: f64 = 1.0;
 /// The longest pause after a host that takes no more connections for now.
 const REFUSED_MOST: f64 = 60.0;
 pub(super) const RESERVES_PER_CONNECTION: u32 = 20;
@@ -82,6 +85,15 @@ pub struct HostClient {
     mailbox: bool,
     mailbox_delivery: Option<(String, String)>,
     pub(super) generation: u64,
+    /// The highest number given to a connection so far.
+    generations: u64,
+    /// The host was asked whether it is still there: when a connection is opened beside this one, and the number of the
+    /// one being opened. The first word on this one ends both ([`Self::answered_check`]).
+    beside_at: f64,
+    beside: Option<u64>,
+    beside_around: bool,
+    /// It took no more: none is opened again until this connection speaks, or ends.
+    beside_refused: bool,
     /// When a connection that goes around this side's VPN looks for the way through it again (`around.rs`).
     pub(super) look: super::around::Look,
     pub(super) socket: Option<Socket>,
@@ -172,6 +184,11 @@ impl HostClient {
             mailbox: false,
             mailbox_delivery: None,
             generation: 0,
+            generations: 0,
+            beside_at: f64::INFINITY,
+            beside: None,
+            beside_around: false,
+            beside_refused: false,
             look: super::around::Look::default(),
             socket: None,
             candidates: Vec::new(),
@@ -300,10 +317,57 @@ impl HostClient {
         }
     }
 
-    /// Something the person sent stays without an answer: is this connection still there?
+    /// The person does something, or what they sent stays without an answer: is this connection still there? Without a
+    /// word soon another one is opened beside it, and the first of the two that speaks is kept. This one is not closed
+    /// for being slow. No connection at all: the next try does not wait.
     pub fn check(&mut self) {
-        if self.phase == Phase::CheckedIn && !self.pong_due.is_finite() {
-            self.ping_now(CHECK_TIMEOUT);
+        let now = self.now();
+        if self.phase != Phase::CheckedIn {
+            // Once for each wait: a host that takes nobody is not called at every word the person sends.
+            if self.retry_at.is_finite() && self.running && !self.refused() && now - self.failed_at >= CHECK_WITHIN {
+                self.retry_at = now;
+            }
+            return;
+        }
+        if self.beside_at.is_finite() || self.beside.is_some() || self.beside_refused || self.just_heard(CHECK_HEARD) {
+            return;
+        }
+        self.beside_at = now + CHECK_WITHIN;
+        self.ping_now(PONG_TIMEOUT);
+    }
+
+    /// The host spoke on the connection in use: nothing is opened beside it.
+    fn answered_check(&mut self) {
+        self.beside_at = f64::INFINITY;
+        // One that comes up all the same finds its number gone and closes.
+        self.beside = None;
+        self.beside_around = false;
+        self.beside_refused = false;
+    }
+
+    /// The host was asked and said nothing.
+    fn open_beside(&mut self) {
+        self.beside_at = f64::INFINITY;
+        let Some(url) = self.connected_url().map(str::to_owned) else { return };
+        self.generations += 1;
+        self.beside = Some(self.generations);
+        self.beside_around = false;
+        self.connect_to(url, self.generations);
+    }
+
+    /// The connection beside the silent one is up: it takes over, and checks in.
+    fn take_beside(&mut self, generation: u64, socket: Socket) {
+        let around = self.beside_around;
+        self.rest_lost();
+        self.close_socket();
+        self.generation = generation;
+        self.phase = Phase::Opening;
+        self.connect_deadline = self.now() + CONNECT_TIMEOUT.as_secs_f64();
+        self.closed_since = false;
+        self.socket = Some(socket);
+        self.next_ping = self.now() + PING_INTERVAL;
+        if around {
+            self.went_around();
         }
     }
 
@@ -392,11 +456,14 @@ impl HostClient {
             return;
         }
         self.close_socket();
-        let generation = self.generation;
         let url = self.candidates[self.index].1.clone();
         self.phase = Phase::Opening;
         self.connect_deadline = self.now() + CONNECT_TIMEOUT.as_secs_f64();
         self.closed_since = false;
+        self.connect_to(url, self.generation);
+    }
+
+    fn connect_to(&mut self, url: String, generation: u64) {
         let (sink, roots, may_go_around) = (self.sink.clone(), self.tls_roots.clone(), self.may_go_around());
         std::thread::spawn(move || {
             match Endpoint::parse(&url) {
@@ -427,7 +494,9 @@ impl HostClient {
         if std::mem::take(&mut self.mailbox) {
             self.outcomes.push(HostOutcome::Mailbox(None));
         }
-        self.generation += 1;
+        self.generations += 1;
+        self.generation = self.generations;
+        self.answered_check();
         if let Some(socket) = self.socket.take() {
             socket.close();
         }
@@ -455,17 +524,38 @@ impl HostClient {
                 }
                 None => self.candidate_failed(),
             },
+            HostInput::Connected(generation, socket) if self.beside == Some(generation) => match socket {
+                Some(socket) => self.take_beside(generation, socket),
+                None => {
+                    self.beside = None;
+                    self.beside_at = self.now() + CHECK_WITHIN;
+                }
+            },
+            HostInput::Connected(_, Some(late)) => late.close(),
+            HostInput::Around(generation) if self.beside == Some(generation) => self.beside_around = true,
+            // It takes no more for now; the connection in use may still work.
+            HostInput::Refused(generation) if self.beside == Some(generation) => {
+                self.beside = None;
+                self.beside_refused = true;
+            }
             HostInput::Refused(generation) if generation == self.generation => self.host_refused(),
             HostInput::Socket(generation, event) if generation == self.generation => match event {
                 SocketEvent::Text(text) => {
+                    self.answered_check();
                     self.heard();
                     self.receive(&text);
                 }
                 SocketEvent::Ping => {
+                    self.answered_check();
                     self.heard();
                     self.host_pinged();
+                    // The host tells a device at rest that something waits for it; any other one it pings.
+                    if self.mailbox && !self.resting() {
+                        self.outcomes.push(HostOutcome::Mailbox(Some(json!({"op":"look"}))));
+                    }
                 }
                 SocketEvent::Pong => {
+                    self.answered_check();
                     self.heard();
                     self.rest_answered();
                     self.pong_due = f64::INFINITY;
@@ -499,6 +589,7 @@ impl HostClient {
 
     pub fn next_deadline(&self) -> f64 {
         let mut next = self.retry_at.min(self.connect_deadline).min(self.next_ping).min(self.pong_due).min(self.look.at);
+        next = next.min(self.beside_at);
         next = next.min(self.reserve_at).min(self.online.next_deadline()).min(self.reset.as_ref().map_or(f64::INFINITY, |r| r.0));
         next
     }
@@ -523,6 +614,9 @@ impl HostClient {
         }
         if self.pong_due <= now {
             self.socket_closed();
+        }
+        if self.beside_at <= now {
+            self.open_beside();
         }
         if self.next_ping <= now || self.rest_overdue() {
             self.rest_asks();

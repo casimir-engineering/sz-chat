@@ -131,6 +131,11 @@ impl State {
         Ok(answer)
     }
 
+    /// Whether `client` said that the person has it in front of them.
+    pub(super) fn is_in_front(&self, client: u64) -> bool {
+        self.presence.in_front.get(&client) == Some(&true)
+    }
+
     /// The person read a whole chat: they said so, or answered it.
     pub(super) fn read_all(&self, conversation: &str) {
         let _ = presence::seen_all(self.store.connection(), conversation);

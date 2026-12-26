@@ -456,8 +456,8 @@ impl SnapshotBuilder {
         let index: std::collections::HashMap<&str, usize> =
             items.iter().enumerate().map(|(i, item)| (item.facts.item_id.as_str(), i)).collect();
         let from = |facts: &ItemFacts| index.get(facts.item_id.as_str()).map_or(&friend, |i| &senders[*i]);
-        let facts: Vec<ItemFacts> = items.iter().map(|item| item.facts.clone()).collect();
-        let mut rendered = self.items_from(&from, &facts, highlight, now);
+        let facts: Vec<&ItemFacts> = items.iter().map(|item| &item.facts).collect();
+        let mut rendered = self.items_from(&from, facts, highlight, now);
         for entry in &mut rendered {
             let Some(item) = entry["item_id"].as_str().and_then(|id| index.get(id)).map(|i| &items[*i]) else {
                 continue;

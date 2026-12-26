@@ -79,6 +79,13 @@ const PING_INTERVAL: Duration = Duration::from_secs(15);
 const MAC_PING_INTERVAL: Duration = Duration::from_secs(5);
 const MAC_PING_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// szf: a relay asked because the person does something (`crate::szf`, change 20) has three round trips for a word, but
+/// no less than the first and no more than the second of these, before another connection is opened beside this one.
+const ASKED_LEAST: Duration = Duration::from_secs(1);
+const ASKED_MOST: Duration = Duration::from_secs(2);
+/// szf: the asked connection itself is given up only after this: a slow one goes on.
+const ASKED_GIVEN_UP: Duration = Duration::from_secs(10);
+
 /// Number of datagrams which can be sent to the relay server in one batch.
 ///
 /// This means while this batch is sending to the server no other relay protocol frames can
@@ -166,6 +173,8 @@ struct ActiveRelayActor {
     stop_token: CancellationToken,
     metrics: Arc<SocketMetrics>,
     my_relay: HomeRelayWatch,
+    /// szf: opened beside the connection in use, which said nothing: it takes over (`crate::szf`, change 20).
+    next: Option<Client>,
 }
 
 #[derive(Debug)]
@@ -198,6 +207,8 @@ enum ActiveRelayMessage {
 enum ActiveRelayPrioMessage {
     /// Returns whether or not this relay can reach the EndpointId.
     HasEndpointRoute(EndpointId, oneshot::Sender<bool>),
+    /// szf: the person waits for something: is the relay still there? (`crate::szf`, change 20).
+    Ask,
 }
 
 /// Configuration needed to start an [`ActiveRelayActor`].
@@ -301,6 +312,7 @@ impl ActiveRelayActor {
             stop_token,
             metrics,
             my_relay,
+            next: None,
         }
     }
 
@@ -403,6 +415,7 @@ impl ActiveRelayActor {
                         ActiveRelayPrioMessage::HasEndpointRoute(_peer, sender) => {
                             sender.send(false).ok();
                         }
+                        ActiveRelayPrioMessage::Ask => return true,
                     }
                 }
                 msg = self.inbox.recv() => {
@@ -460,7 +473,7 @@ impl ActiveRelayActor {
     async fn run_once(&mut self) -> Result<(), RelayConnectionError> {
         self.my_relay
             .set_status(&self.url, RelayConnectionState::Connecting);
-        let client = match self.run_dialing().instrument(info_span!("dialing")).await {
+        let mut client = match self.run_dialing().instrument(info_span!("dialing")).await {
             Some(Ok(client)) => client,
             Some(Err(err)) => {
                 self.metrics.relay_conns_failed.inc();
@@ -470,13 +483,18 @@ impl ActiveRelayActor {
         };
         self.my_relay
             .set_status(&self.url, RelayConnectionState::Connected);
-        self.metrics.relay_conns_success.inc();
-        let res = self
-            .run_connected(client)
-            .instrument(info_span!("connected"))
-            .await;
-        self.metrics.relay_conns_closed.inc();
-        res
+        loop {
+            self.metrics.relay_conns_success.inc();
+            let res = self
+                .run_connected(client)
+                .instrument(info_span!("connected"))
+                .await;
+            self.metrics.relay_conns_closed.inc();
+            match self.next.take() {
+                Some(next) => client = next,
+                None => return res,
+            }
+        }
     }
 
     fn reset_inactive_timeout(&mut self) {
@@ -516,6 +534,8 @@ impl ActiveRelayActor {
 
         let dialing_fut = self.dial_relay();
         tokio::pin!(dialing_fut);
+        let began = Instant::now();
+        let mut asked = None;
         loop {
             tokio::select! {
                 biased;
@@ -532,8 +552,12 @@ impl ActiveRelayActor {
                         ActiveRelayPrioMessage::HasEndpointRoute(_peer, sender) => {
                             sender.send(false).ok();
                         }
+                        ActiveRelayPrioMessage::Ask => {
+                            asked.get_or_insert_with(|| Asked::until(began + ASKED_MOST));
+                        }
                     }
                 }
+                client = opened_beside(&mut asked, &self.relay_client_builder) => break Some(Ok(client)),
                 res = &mut dialing_fut => {
                     match res {
                         Ok(client) => {
@@ -551,6 +575,7 @@ impl ActiveRelayActor {
                     };
                     if matches!(msg, ActiveRelayMessage::Reopen) {
                         dialing_fut.set(self.dial_relay());
+                        asked = None;
                     } else {
                         self.handle_msg_while_disconnected(msg);
                     }
@@ -580,16 +605,7 @@ impl ActiveRelayActor {
     /// forever.
     // This is using `impl Future` to return a future without a reference to self.
     fn dial_relay(&self) -> impl Future<Output = Result<Client, DialError>> + use<> {
-        let client_builder = self.relay_client_builder.clone();
-        async move {
-            match time::timeout(CONNECT_TIMEOUT, client_builder.connect()).await {
-                Ok(Ok(client)) => Ok(client),
-                Ok(Err(err)) => Err(e!(DialError::Connect, err)),
-                Err(_) => Err(e!(DialError::Timeout {
-                    timeout: CONNECT_TIMEOUT
-                })),
-            }
-        }
+        dial(self.relay_client_builder.clone())
     }
 
     /// Runs the actor loop when connected to a relay server.
@@ -619,6 +635,8 @@ impl ActiveRelayActor {
             pong_pending: None,
             established: false,
             rate_limited: false,
+            heard: std::time::SystemTime::now(),
+            asked: None,
             #[cfg(test)]
             test_pong: None,
         };
@@ -657,7 +675,18 @@ impl ActiveRelayActor {
                             let has_peer = state.endpoints_present.contains(&peer);
                             sender.send(has_peer).ok();
                         }
+                        ActiveRelayPrioMessage::Ask => {
+                            if state.ask() {
+                                let data = state.ping_tracker.new_ping_with_timeout(ASKED_GIVEN_UP);
+                                let fut = client_sink.send(ClientToRelayMsg::Ping(data));
+                                self.run_sending(fut, &mut state, &mut client_stream).await?;
+                            }
+                        }
                     }
+                }
+                client = opened_beside(&mut state.asked, &self.relay_client_builder) => {
+                    self.next = Some(client);
+                    break Err(e!(RunError::Moved));
                 }
                 _ = state.ping_tracker.timeout() => {
                     break Err(e!(RunError::PingTimeout));
@@ -743,6 +772,7 @@ impl ActiveRelayActor {
                     };
                     match msg {
                         Ok(msg) => {
+                            state.heard();
                             self.handle_relay_msg(msg, &mut state);
                             // reset the ping timer, we have just received a message
                             ping_interval.reset();
@@ -784,6 +814,7 @@ impl ActiveRelayActor {
                         ActiveRelayPrioMessage::HasEndpointRoute(_peer, sender) => {
                             sender.send(false).ok();
                         }
+                        ActiveRelayPrioMessage::Ask => {}
                     }
                 }
             }
@@ -903,7 +934,15 @@ impl ActiveRelayActor {
                             let has_peer = state.endpoints_present.contains(&peer);
                             sender.send(has_peer).ok();
                         }
+                        // What is being sent asks as well as a ping would.
+                        ActiveRelayPrioMessage::Ask => {
+                            state.ask();
+                        }
                     }
+                }
+                client = opened_beside(&mut state.asked, &self.relay_client_builder) => {
+                    self.next = Some(client);
+                    break Err(e!(RunError::Moved));
                 }
                 res = &mut sending_fut => {
                     match res {
@@ -920,7 +959,10 @@ impl ActiveRelayActor {
                         break Err(e!(RunError::StreamClosedServer));
                     };
                     match msg {
-                        Ok(msg) => self.handle_relay_msg(msg, state),
+                        Ok(msg) => {
+                            state.heard();
+                            self.handle_relay_msg(msg, state);
+                        }
                         Err(err) => break Err(e!(RunError::ClientStreamRead, err)),
                     }
                 }
@@ -931,6 +973,58 @@ impl ActiveRelayActor {
             }
         };
         res.map_err(|err| state.map_err(err))
+    }
+}
+
+/// Dials the relay server, for [`CONNECT_TIMEOUT`] at most.
+async fn dial(client_builder: relay::client::ClientBuilder) -> Result<Client, DialError> {
+    match time::timeout(CONNECT_TIMEOUT, client_builder.connect()).await {
+        Ok(Ok(client)) => Ok(client),
+        Ok(Err(err)) => Err(e!(DialError::Connect, err)),
+        Err(_) => Err(e!(DialError::Timeout {
+            timeout: CONNECT_TIMEOUT
+        })),
+    }
+}
+
+/// szf: a connection asked whether it is still there, and the one opened beside it once it has said nothing until `at`
+/// (`crate::szf`, change 20). Dropped with the first word on the old one.
+struct Asked {
+    at: Instant,
+    dial: Option<Pin<Box<dyn Future<Output = Result<Client, DialError>> + Send>>>,
+}
+
+impl std::fmt::Debug for Asked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Asked").field("at", &self.at).field("dialing", &self.dial.is_some()).finish()
+    }
+}
+
+impl Asked {
+    fn until(at: Instant) -> Self {
+        Self { at, dial: None }
+    }
+}
+
+/// szf: ready once a connection beside the asked one is up; never while nothing was asked. Dials one at a time. May be
+/// dropped and called again.
+async fn opened_beside(asked: &mut Option<Asked>, builder: &relay::client::ClientBuilder) -> Client {
+    let Some(asked) = asked else { return std::future::pending().await };
+    loop {
+        let Some(dialing) = &mut asked.dial else {
+            time::sleep_until(asked.at).await;
+            asked.dial = Some(Box::pin(dial(builder.clone())));
+            continue;
+        };
+        let res = dialing.await;
+        asked.dial = None;
+        match res {
+            Ok(client) => return client,
+            Err(err) => {
+                debug!("beside a silent relay connection: {err:#}");
+                asked.at = Instant::now() + ASKED_MOST;
+            }
+        }
     }
 }
 
@@ -959,11 +1053,31 @@ struct ConnectedRelayState {
     ///
     /// Used to count each affected connection only once.
     rate_limited: bool,
+    /// szf: when the relay last said anything, and whether it was asked since (`crate::szf`, change 20). By the
+    /// clock on the wall: the other one stands still while the device sleeps.
+    heard: std::time::SystemTime,
+    asked: Option<Asked>,
     #[cfg(test)]
     test_pong: Option<([u8; 8], oneshot::Sender<()>)>,
 }
 
 impl ConnectedRelayState {
+    /// szf: the relay said something: it is there.
+    fn heard(&mut self) {
+        self.heard = std::time::SystemTime::now();
+        self.asked = None;
+    }
+
+    /// szf: whether the relay is to be asked now: not while it is, nor just after it said something.
+    fn ask(&mut self) -> bool {
+        if self.asked.is_some() || self.heard.elapsed().is_ok_and(|since| since < ASKED_LEAST) {
+            return false;
+        }
+        let within = self.ping_tracker.ping_timeout().clamp(ASKED_LEAST, ASKED_MOST);
+        self.asked = Some(Asked::until(Instant::now() + within));
+        true
+    }
+
     fn map_err(&self, error: RunError) -> RelayConnectionError {
         if self.established {
             e!(RelayConnectionError::Established, error)
@@ -985,6 +1099,8 @@ pub(super) enum RelayActorMessage {
     CheckConnectionAfterNetworkChange,
     /// szf: every relay connection opens anew (`crate::szf`, change 19).
     Reopen,
+    /// szf: every relay is asked whether it is still there (`crate::szf`, change 20).
+    Ask,
 }
 
 #[derive(Debug, Clone)]
@@ -1289,6 +1405,11 @@ impl RelayActor {
             RelayActorMessage::Reopen => {
                 let sends = self.active_relays.values().map(|relay| relay.inbox_addr.send(ActiveRelayMessage::Reopen));
                 n0_future::join_all(sends).await;
+            }
+            RelayActorMessage::Ask => {
+                for relay in self.active_relays.values() {
+                    relay.prio_inbox_addr.try_send(ActiveRelayPrioMessage::Ask).ok();
+                }
             }
         }
     }

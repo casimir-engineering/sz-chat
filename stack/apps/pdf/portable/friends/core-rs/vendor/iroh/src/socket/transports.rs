@@ -517,6 +517,11 @@ impl NetworkChangeSender {
         self.relay.iter().for_each(|relay| relay.reopen());
     }
 
+    /// szf: the relays are asked whether they are still there (`crate::szf`, change 20).
+    pub(crate) fn ask_relays(&self) {
+        self.relay.iter().for_each(|relay| relay.ask());
+    }
+
     /// Triggers an immediate relay connection health check after a network change.
     ///
     /// Uses RTT-based timeout for faster detection of broken connections.

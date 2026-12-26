@@ -100,6 +100,7 @@ impl State {
             || self.pulls.current.is_some()
             || self.boost.active()
             || self.routes.trying_online()
+            || self.message_just_sent()
             || self.sessions.map.values().any(|s| !s.channel.is_established() || s.meta.liveness_probe.is_some());
         if busy {
             BUSY_TICK
@@ -126,6 +127,7 @@ impl State {
         self.call_history();
         self.retry_messages();
         self.unanswered_offers();
+        self.unanswered_messages();
         #[cfg(feature = "online")]
         self.late_messages();
         self.nearby_tick();
