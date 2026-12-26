@@ -274,7 +274,10 @@ impl State {
             item.bytes_done = self.store.block_progress(&transfer.transfer_id).unwrap_or(transfer.verified_bytes);
             item.finishing = !transfer.outgoing && self.shows_finishing(&transfer.transfer_id);
             item.boost = self.boost_facts(&transfer.transfer_id);
-            item.transfer_state = Some(transfer.state);
+            item.transfer_state = Some(match transfer.state {
+                TransferState::WaitingForYou if self.accepting.contains(&transfer.transfer_id) => TransferState::Receiving,
+                state => state,
+            });
             if transfer.outgoing
                 && matches!(transfer.state, TransferState::Queued | TransferState::Offered | TransferState::Sending)
             {

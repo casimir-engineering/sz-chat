@@ -75,7 +75,7 @@ pub use links::{
 pub use media::{ThumbnailRecord, ThumbnailSource};
 pub use outbox::{OutboxEntry, OutboxEvent, OutboxKind, OutboxState, OUTBOX_EXPIRY_SECONDS};
 pub use people::{Direction, Item, ItemKind, Person, Relation};
-pub use receive::DURABLE_BATCH_BYTES;
+pub use receive::{HeldCopy, HeldFile, DURABLE_BATCH_BYTES};
 pub use saved::{ReceivedFallback, SavedPlace, RECEIVED_FALLBACK_FILE};
 pub use schema::{Migration, SCHEMA_VERSION, SHIPPED};
 pub use search::{fold, HistoryScope, SaidAgain, SearchHit};

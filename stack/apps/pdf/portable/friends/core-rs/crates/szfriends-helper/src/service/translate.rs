@@ -56,6 +56,8 @@ const QUIET: f64 = 60.0;
 
 /// There was nothing to translate after all: the message is shown as it is.
 const NOTHING: &str = "same";
+/// An app's own translation follows its message by up to half a minute: one younger than this was not left out yet.
+const REST_AFTER: f64 = 45.0;
 
 type Result<T> = std::result::Result<T, IntentError>;
 type Source = [u8; 32];
@@ -161,6 +163,8 @@ pub(crate) struct Translate {
     /// Languages this device can't translate from yet.
     missing: HashSet<String>,
     arrivals: arrive::Arrivals,
+    /// When the next message a chat's app has not translated counts as left out (`translate_rest`).
+    rest_at: std::cell::Cell<Option<f64>>,
 }
 
 const SCHEMA: &str = "
@@ -438,6 +442,14 @@ impl Settings {
         let (language, count) = found.into_iter().max_by_key(|(language, count)| (*count, *language))?;
         (count * 3 >= read).then_some(language)
     }
+
+    /// Whether turning the chat on would translate `row`: somebody else's words, in a language the reader doesn't read.
+    fn left_out(&self, row: &Value) -> bool {
+        let Some((_, said)) = words(row, false).filter(|(_, said)| said.chars().count() <= LONG) else { return false };
+        let start: String = own_words(said).chars().take(GLANCE.1).collect();
+        text::language(&text::take_out(&start).0, &self.to)
+            .is_some_and(|from| !text::same(from, &self.to) && !self.never.iter().any(|l| text::same(l, from)))
+    }
 }
 
 /// A channel is written for many, in the languages its owner chose: it is translated only where somebody asks.
@@ -622,12 +634,20 @@ impl State {
                 }
             }
         }
+        // Where `||` is ordinary text nothing is hidden.
+        let has = |f: &str| data["features"].as_array().is_some_and(|all| all.iter().any(|x| x == f));
+        let typed = chats::is_linked(chat) && has("format") && !has("hide");
+        let hides = |said: &str, text: String| if typed { text } else { text::covered(said, text) };
+        let hidden_again = |said: &str, mut shown: Value| {
+            shown["text"] = json!(hides(said, shown["text"].as_str().unwrap_or_default().to_owned()));
+            shown
+        };
         let mut given = false;
         for row in data[name].as_array_mut().into_iter().flatten() {
             let Some((item, text)) = words(row, second) else { continue };
             if !asked.contains(item) && !(words(row, false).is_some() && covered.has(&self.store, chat, item)) {
                 if let Some(shown) = self.translate_given_shown(&covered, chat, row, false).filter(|_| second) {
-                    row["translation"] = shown;
+                    row["translation"] = hidden_again(text, shown);
                     given = true;
                 }
                 continue;
@@ -635,7 +655,7 @@ impl State {
             let (key, source) = ((chat.to_owned(), item.to_owned()), digest(text));
             let ready = done
                 .query_row(params![chat, item, source, settings.to], |r| {
-                    let mut ready = json!({"state":"ready","text":quoted_again(text, r.get(0)?),"from":r.get::<_, String>(1)?,
+                    let mut ready = json!({"state":"ready","text":hides(text, quoted_again(text, r.get(0)?)),"from":r.get::<_, String>(1)?,
                         "to":settings.to});
                     if r.get(2)? {
                         ready["uncertain"] = json!(true);
@@ -654,7 +674,7 @@ impl State {
                     false => json!({"state":"waiting"}),
                 })
             };
-            let of_app = || self.translate_given_shown(&covered, chat, row, asked.contains(item));
+            let of_app = || self.translate_given_shown(&covered, chat, row, asked.contains(item)).map(|s| hidden_again(text, s));
             if let Some(shown) = ready.or_else(of_app).or_else(waiting).or_else(failed) {
                 row["translation"] = shown;
             }
@@ -662,7 +682,30 @@ impl State {
         if given {
             // Though the chat isn't on: "Show original messages" turns it off.
             data["translate"]["given"] = json!(true);
+            // The app left some out: the reader may want those translated too.
+            if self.translate_rest(settings, chat, data) {
+                data["translate"]["rest"] = json!(true);
+            }
         }
+    }
+
+    /// Whether the chat's app left out a message that the reader may want translated. One that has just come isn't
+    /// counted yet; when it is time, the open views are looked at again (`translate_pass`).
+    fn translate_rest(&self, settings: &Settings, chat: &str, data: &Value) -> bool {
+        let sql = "SELECT received_at FROM messages WHERE conversation_id=(SELECT peer FROM szp_apps WHERE app=?1) AND item_id=?2";
+        let Some(app) = chats::app_of(chat) else { return false };
+        let Ok(mut came) = self.store.connection().prepare(sql) else { return false };
+        let now = unix_now();
+        let mut next = self.translate.rest_at.get();
+        for row in rows(data).iter().rev().filter(|row| row["translation"].is_null() && settings.left_out(row)) {
+            let came: f64 = came.query_row(params![app, row["item_id"].as_str()], |r| r.get(0)).unwrap_or(0.0);
+            if !(0.0..REST_AFTER).contains(&(now - came)) {
+                return true;
+            }
+            next = Some(next.map_or(came + REST_AFTER, |at| at.min(came + REST_AFTER)));
+        }
+        self.translate.rest_at.set(next);
+        false
     }
 
     /// `None` when `kind` is not one of these calls.

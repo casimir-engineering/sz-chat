@@ -239,7 +239,7 @@ impl State {
         }
         if count != 0 {
             for (s, tx) in gallery.sources.iter().zip(gallery.tx.iter_mut()).take(count) {
-                let limit = if call.udp.as_ref().is_some_and(udp::Path::ready) { 15 / count } else { 7 / count };
+                let limit = if call.udp.as_ref().is_some_and(udp::Path::pictures) { 15 / count } else { 7 / count };
                 tx.pump_bounded(limit, |direct, bytes| {
                     let mut data = gallery.serial.to_be_bytes().to_vec();
                     data.extend(s.id);

@@ -39,7 +39,7 @@ pub use around::{
     failures as around_failures, forget_failures as forget_around_failures, going_around,
     DIRECT_FAILURES_MAX as AROUND_FAILURES_MAX,
 };
-pub use around::{can_connect_around, connect_around, note_try as note_around_try, relay_around, relay_news, CAN_GO_AROUND};
+pub use around::{can_connect_around, connect_around, keep_relay_addresses, note_try as note_around_try, relay_around, relay_news, CAN_GO_AROUND};
 pub use config::{IDLE_TIMEOUT, KEEP_ALIVE};
 pub use stream::{QuicReader, QuicStream, QuicWriter, Via};
 pub use subnets::on_local_network;

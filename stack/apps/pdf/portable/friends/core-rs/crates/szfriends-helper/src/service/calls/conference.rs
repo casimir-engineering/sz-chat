@@ -359,6 +359,8 @@ impl Room {
                                 media.feedback(18);
                                 c.video.audio_pressure(18);
                             }
+                        } else if c.udp.as_ref().is_some_and(udp::Path::sound_alone) && state.call_queued(link) >= 4 {
+                            c.video.audio_pressure(18);
                         }
                     }
                 }

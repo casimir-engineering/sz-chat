@@ -240,6 +240,45 @@ pub(super) fn uncovers(said: &str, translated: &str) -> bool {
     hidden(translated).len() < hidden(said).len()
 }
 
+/// `translated` as it may stand under `said`: where it lost signs around words that are hidden until they are tapped, nobody
+/// knows any more which words those were, so all of it is hidden, line by line.
+pub(super) fn covered(said: &str, translated: String) -> String {
+    if !uncovers(said, &translated) {
+        return translated;
+    }
+    // Between signs for code the others would be ordinary text.
+    let plain = translated.replace('`', "").replace("||", "");
+    let lines = plain.lines().map(|line| {
+        let words = line.trim_end().trim_end_matches('|').trim_end();
+        let start = words.len() - after_marks(words).trim_start_matches('|').trim_start().len();
+        match &words[start..] {
+            "" => words.to_owned(),
+            rest => format!("{}||{rest}||", words[..start].trim_end_matches('|')),
+        }
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// A line without what makes it a quote, a heading or a point of a list.
+fn after_marks(line: &str) -> &str {
+    let rest = line.trim_start();
+    if let Some(rest) = rest.strip_prefix('>') {
+        return after_marks(rest);
+    }
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let signs = rest.bytes().take_while(|b| *b == b'#').count();
+    let mark = match rest.as_bytes().first() {
+        Some(b'-' | b'*' | b'+') => 1,
+        Some(b'#') if signs <= 6 => signs,
+        Some(b'0'..=b'9') if rest[digits..].starts_with(['.', ')']) => digits + 1,
+        _ => return rest,
+    };
+    match rest[mark..].strip_prefix(' ') {
+        Some(more) => after_marks(more),
+        None => rest,
+    }
+}
+
 /// The translation with everything back in its place, and whether the reader should see the original with it: a number
 /// or something taken out is missing. `None` when it is no translation at all.
 pub(super) fn put_back(source: &str, parts: &[String], translated: &str) -> Option<(String, bool)> {

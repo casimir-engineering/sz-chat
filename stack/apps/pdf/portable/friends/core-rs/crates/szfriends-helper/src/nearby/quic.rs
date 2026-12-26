@@ -59,6 +59,9 @@ const BOOK_FILE: &str = "iroh-peers";
 /// right (ADR 0032), a code's too ([`keep_port`]).
 #[cfg(feature = "quic")]
 const PORT_FILE: &str = "iroh.port";
+/// The relays' last good addresses, for when a name cannot be looked up.
+#[cfg(feature = "quic")]
+const RELAY_FILE: &str = "iroh-relays";
 
 /// Whether this helper speaks protocol 3: built with it, not switched off in a test home, and, on Windows, where a
 /// firewall rule admits UDP for it (the installer's, ADR 0015 § 15): without one, a UDP listener could meet a
@@ -294,6 +297,7 @@ static STARTED_WITH: Mutex<Option<(PathBuf, bool, Arc<Sink>)>> = Mutex::new(None
 #[cfg(feature = "quic")]
 pub fn start(state_dir: &Path, loopback: bool, sink: Arc<Sink>) -> Option<u16> {
     book::load(state_dir);
+    szfriends_iroh::keep_relay_addresses(state_dir.join(RELAY_FILE));
     *lock(&STARTED_WITH) = Some((state_dir.to_path_buf(), loopback, sink.clone()));
     let secret = secret_key(state_dir).inspect_err(|e| crate::log!("iroh: no key ({e}): protocol 3 is off")).ok()?;
     let ports = if loopback && !follows_firewall(true) { vec![0] } else { super::firewall::udp().ports };

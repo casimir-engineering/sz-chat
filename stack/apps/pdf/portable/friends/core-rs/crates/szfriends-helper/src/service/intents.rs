@@ -536,7 +536,7 @@ impl State {
                 })
             }
             Intent::AcceptOffer { transfer_id } => {
-                if self.accept_offer(&transfer_id, false) {
+                if self.accept_offer_aside(&transfer_id) {
                     self.taken_with_a_tap(client, &transfer_id);
                     Ok(json!({}))
                 } else {
@@ -548,6 +548,7 @@ impl State {
                 if matches!(self.store.transfer(&transfer_id), Ok(None)) {
                     let _ = self.store.adopt_synced_offer(&transfer_id);
                 }
+                self.accepting.remove(&transfer_id);
                 let record = self.store.decline_transfer(&transfer_id).map_err(|_| IntentError::new("stale"))?;
                 self.queue_answer(
                     &record.conversation_id,
@@ -559,6 +560,10 @@ impl State {
             Intent::CancelTransfer { transfer_id } => {
                 // Get again or Get on a file whose bytes are not here: the copy stops (again.rs, device_files.rs).
                 if self.cancel_again(&transfer_id) || self.cancel_fetch_from_device(&transfer_id) {
+                    return Ok(json!({}));
+                }
+                if self.accepting.remove(&transfer_id) {
+                    self.changed(); // not taken yet: it waits for an answer again
                     return Ok(json!({}));
                 }
                 let record = self.store.cancel_transfer(&transfer_id).map_err(|_| IntentError::new("stale"))?;

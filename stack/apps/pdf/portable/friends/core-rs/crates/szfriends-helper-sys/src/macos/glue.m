@@ -8,8 +8,11 @@
 #import <Security/Security.h>
 
 #include <bsm/libbsm.h>
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <libproc.h>
+#include <net/if.h>
 #include <pthread.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -249,7 +252,7 @@ int32_t szf_mac_keychain_delete(const char *service, const char *account) {
     szf_mac_event_fn callback;
     void *context;
     BOOL stopped;
-    BOOL sawFirstPath;
+    NSString *network;
     io_connect_t rootPort;
     IONotificationPortRef port;
     io_object_t notifier;
@@ -304,6 +307,39 @@ void szf_mac_power_unwatch(void *handle) {
     });
 }
 
+// What this Mac's network is, as far as a change of it matters to a connection: its interfaces, gateways and addresses.
+static NSString *SZFNetworkNow(nw_path_t path) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    [parts addObject:[NSString stringWithFormat:@"%d %d %d %d", (int)nw_path_get_status(path), nw_path_has_ipv4(path),
+                                                nw_path_has_ipv6(path), nw_path_has_dns(path)]];
+    nw_path_enumerate_interfaces(path, ^bool(nw_interface_t interface) {
+        [parts addObject:[NSString stringWithFormat:@"%s %u", nw_interface_get_name(interface),
+                                                    nw_interface_get_index(interface)]];
+        return true;
+    });
+    nw_path_enumerate_gateways(path, ^bool(nw_endpoint_t gateway) {
+        [parts addObject:[NSString stringWithFormat:@"%@", gateway]];
+        return true;
+    });
+    NSMutableArray<NSString *> *addresses = [NSMutableArray array];
+    struct ifaddrs *all = NULL;
+    if (getifaddrs(&all) == 0) {
+        for (struct ifaddrs *one = all; one != NULL; one = one->ifa_next) {
+            if (one->ifa_addr == NULL || !(one->ifa_flags & IFF_UP) || (one->ifa_flags & IFF_LOOPBACK)) continue;
+            int family = one->ifa_addr->sa_family;
+            const void *in = family == AF_INET    ? (const void *)&((struct sockaddr_in *)one->ifa_addr)->sin_addr
+                             : family == AF_INET6 ? (const void *)&((struct sockaddr_in6 *)one->ifa_addr)->sin6_addr
+                                                  : NULL;
+            char text[INET6_ADDRSTRLEN];
+            if (in == NULL || inet_ntop(family, in, text, sizeof text) == NULL) continue;
+            [addresses addObject:[NSString stringWithFormat:@"%s %s", one->ifa_name, text]];
+        }
+        freeifaddrs(all);
+    }
+    [parts addObjectsFromArray:[addresses sortedArrayUsingSelector:@selector(compare:)]];
+    return [parts componentsJoinedByString:@"\n"];
+}
+
 void *szf_mac_network_watch(szf_mac_event_fn callback, void *context) {
     SZFMacWatch *watch = [[SZFMacWatch alloc] init];
     watch->queue = dispatch_queue_create("szfriends.network", DISPATCH_QUEUE_SERIAL);
@@ -315,12 +351,12 @@ void *szf_mac_network_watch(szf_mac_event_fn callback, void *context) {
     // Held by its handler until unwatch lets the monitor go, so a late update never reads a freed watch.
     SZFMacWatch *held = watch;
     nw_path_monitor_set_update_handler(watch->monitor, ^(nw_path_t path) {
-        (void)path;
-        // The first update only says how things are at start, which is no change.
-        if (!held->sawFirstPath) {
-            held->sawFirstPath = YES;
-            return;
-        }
+        // Some VPNs make the system send updates all the time with nothing different in them (seen: two a second). Each
+        // one taken for a change would start every connection anew before it is up. The first one only says how things
+        // are at start.
+        NSString *before = held->network;
+        held->network = SZFNetworkNow(path);
+        if (before == nil || [before isEqualToString:held->network]) return;
         if (!held->stopped) held->callback(held->context, 2);
     });
     nw_path_monitor_start(watch->monitor);

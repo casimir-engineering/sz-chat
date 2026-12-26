@@ -532,6 +532,8 @@ pub(crate) struct State {
     pub session_capabilities: u32,
     /// Files received by blocks whose check before saving is running, since when (`blocks.rs`).
     pub finishing: HashMap<String, std::time::Instant>,
+    /// Offers a person took whose file is here already: it is checked and copied first (`transfers.rs`).
+    pub accepting: std::collections::HashSet<String>,
     /// What each route carried for each transfer moving, for its bar, routes, speed and time left (`meter.rs`).
     pub meter: std::cell::RefCell<szfriends_core::transfer::RouteMeter>,
     /// ADR 0027: the route planner's pairs, STATUS in and out, this device's status (`routes/`).
@@ -603,6 +605,8 @@ pub(crate) struct State {
 
 /// How often the views are brought up to date at most (`State::views_at`).
 const VIEWS_EVERY: Duration = Duration::from_millis(100);
+/// Calls of the apps that wait are answered one after the other for this long before anything else has its turn.
+const ASKED_TOGETHER: Duration = Duration::from_millis(100);
 /// The loop's shortest wait after a pass that received nothing: a time left in the past by mistake costs at most 200
 /// passes a second, never a core (`run`).
 const FLOOR: Duration = Duration::from_millis(5);
@@ -610,6 +614,34 @@ const FLOOR: Duration = Duration::from_millis(5);
 /// met exactly as the pass ran, cleared by the next).
 const FLOOR_LOG_EVERY: Duration = Duration::from_secs(60);
 const FLOOR_LOG_AFTER: u32 = 10;
+
+/// Takes everything that waits out of `inbox` and answers the apps' calls in it, in their order (with an app's coming
+/// and going among them) and past what came over the links: the pieces of an arriving file are many, and a call behind them waited for a whole pass after each batch.
+/// Before those, because they open a batch in the store. Whether there was a call.
+fn answer_apps(state: &mut State, inbox: &Receiver<Input>, later: &mut std::collections::VecDeque<Input>) -> bool {
+    let since = std::time::Instant::now();
+    let (mut at, mut answered) = (0, false);
+    loop {
+        later.extend(inbox.try_iter());
+        while let Some(input) = later.get(at) {
+            match input {
+                Input::Intent(..) | Input::Connected(_) | Input::Disconnected(_) if since.elapsed() < ASKED_TOGETHER => {
+                    if let Some(input) = later.remove(at) {
+                        state.handle(input);
+                        answered = true;
+                    }
+                }
+                // The time is over, or everything is.
+                Input::Intent(..) | Input::Connected(_) | Input::Disconnected(_) | Input::Shutdown(_) => return answered,
+                _ => at += 1,
+            }
+        }
+        match inbox.try_recv() {
+            Ok(input) => later.push_back(input),
+            Err(_) => return answered,
+        }
+    }
+}
 
 fn run(mut state: State, inbox: Receiver<Input>) {
     #[cfg(feature = "online")]
@@ -625,6 +657,9 @@ fn run(mut state: State, inbox: Receiver<Input>) {
     let (mut floored, mut floor_logged): (u32, Option<std::time::Instant>) = (0, None);
     let mut in_a_row = 0u32;
     loop {
+        // What the apps ask for is answered before the views are made again, which with many chats takes longer than all
+        // the answers together.
+        let answered = answer_apps(&mut state, &inbox, &mut later);
         // The next deadline any timer has, or the periodic work's next turn (four times a second while anything moves,
         // once a second while idle: `State::tick_every`).
         let tick_every = state.tick_every();
@@ -639,7 +674,7 @@ fn run(mut state: State, inbox: Receiver<Input>) {
         if let Some(due) = state.views_due {
             wait = wait.min(due.saturating_duration_since(std::time::Instant::now()));
         }
-        if woke_by_time && later.is_empty() && wait.is_zero() {
+        if woke_by_time && !answered && later.is_empty() && wait.is_zero() {
             wait = FLOOR;
             floored += 1;
             in_a_row += 1;
@@ -658,14 +693,19 @@ fn run(mut state: State, inbox: Receiver<Input>) {
         }
         let next = match later.pop_front() {
             Some(input) => Ok(input),
+            None if answered => inbox.recv_timeout(Duration::ZERO),
             None => inbox.recv_timeout(wait),
         };
-        woke_by_time = matches!(next, Err(RecvTimeoutError::Timeout));
+        woke_by_time = !answered && matches!(next, Err(RecvTimeoutError::Timeout));
         match next {
             Ok(input) => {
                 let link = matches!(input, Input::Link(_));
+                let asked = matches!(input, Input::Intent(..));
                 if !state.handle(input) {
                     break;
+                }
+                if asked {
+                    answer_apps(&mut state, &inbox, &mut later);
                 }
                 // Bytes already read from the links are handled before the sessions run, so what they carry (a
                 // burst of small files) shares one store batch and one flush per session (ADR 0018 § 9.3).
@@ -673,10 +713,10 @@ fn run(mut state: State, inbox: Receiver<Input>) {
                     if !link {
                         break;
                     }
-                    match inbox.try_recv() {
+                    match later.pop_front().map_or_else(|| inbox.try_recv(), Ok) {
                         Ok(Input::Link(event)) => state.link_event(event),
                         Ok(other) => {
-                            later.push_back(other);
+                            later.push_front(other);
                             break;
                         }
                         Err(_) => break,

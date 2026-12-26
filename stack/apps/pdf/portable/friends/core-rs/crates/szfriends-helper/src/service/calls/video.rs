@@ -537,13 +537,15 @@ impl State {
     }
 
     pub(super) fn leg_video(&mut self, call: &mut Call, v: &Value, out: &mut Value) {
-        let udp = call.udp.as_ref().is_some_and(udp::Path::ready);
+        let udp = call.udp.as_ref().is_some_and(udp::Path::pictures);
         let mut video = std::mem::take(&mut call.video);
         video.radio = call.route == "bluetooth";
         if video.radio && !video.rx.short_ok && v["video_ready"] == true {
             video.rx.short_ok = self.video_control(call, RADIO_CAP, vec![1]);
         }
-        video.constrained = call.media.as_ref().is_some_and(|m| m.constrained());
+        // What sound loses beside the stream says nothing about pictures inside it.
+        let alone = call.udp.as_ref().is_some_and(udp::Path::sound_alone);
+        video.constrained = call.media.as_ref().is_some_and(|m| if alone { m.stream_waits() } else { m.constrained() });
         let video_radio = video.radio;
         let writer_busy = video_radio && self.audio_backlog(call.link) >= 192;
         video.tx.sample_writer(writer_busy);

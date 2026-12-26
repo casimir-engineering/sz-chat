@@ -456,22 +456,36 @@ impl Store {
         })
     }
 
-    /// This person accepts an offer: Receiving, with a fresh private staging file.
+    /// This person accepts an offer: Receiving, with a fresh private staging file. The same file from the same friend,
+    /// still here, is taken locally (ADR 0018 § 9.5); the sender is answered with the whole file durable and sends
+    /// only DONE.
     pub fn accept_transfer(&mut self, transfer_id: &str) -> Result<()> {
+        let held = self.held_file(transfer_id).and_then(|held| held.run());
+        self.accept_transfer_with(transfer_id, held)
+    }
+
+    /// The same, with the copy that was made of a file already here, if there was one.
+    pub fn accept_transfer_with(&mut self, transfer_id: &str, held: Option<super::HeldCopy>) -> Result<()> {
         let partial_directory = self.state_dir().join("received").join(".partial");
-        self.write(|conn| {
+        let accepted = self.write(|conn| {
             let record = load(conn, transfer_id)?.ok_or(StoreError::NotFound)?;
             if record.outgoing || record.state != TransferState::WaitingForYou {
                 return Err(StoreError::Stale);
             }
-            let staging = create_staging_file(&partial_directory)?;
+            let staging = match held.as_ref().and_then(|held| held.path()) {
+                Some(copy) => copy.to_owned(),
+                None => create_staging_file(&partial_directory)?,
+            };
             set_column(conn, transfer_id, "partial_path", &staging.to_string_lossy().into_owned())?;
+            if held.is_some() {
+                set_column(conn, transfer_id, "verified_bytes", &(record.size as i64))?;
+            }
             apply_event(conn, transfer_id, TransferEvent::Accepted, None).map(|_| ())
-        })?;
-        // The same file from the same friend, still here: filled locally (ADR 0018 § 9.5); the sender is answered
-        // with the whole file durable and sends only DONE.
-        let _ = self.fill_from_held_copy(transfer_id);
-        Ok(())
+        });
+        if let Some(held) = held.filter(|_| accepted.is_ok()) {
+            self.receiving.take_held(transfer_id, held);
+        }
+        accepted
     }
 
     /// Their device acknowledged our OFFER.

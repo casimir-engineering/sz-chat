@@ -61,6 +61,9 @@
 //!    whole datagram, and where a transmit is one datagram (no segmentation offload: a Mac, an iPhone) the Handshake's
 //!    never found room, so the Initial's went out again and again until the close timer: 1 to 3 MB for each dial that
 //!    another device answered. Both share one datagram now, the last one padded.
+//! 13. **A silent relay is noticed sooner on a Mac** (`socket/transports/relay/actor.rs`, `MAC_PING_INTERVAL`): the app
+//!    of a VPN that leads nowhere holds the relay's connection open. It is given up at most 8 s after the relay last
+//!    spoke (20 s in iroh), and every other platform keeps iroh's times: each question costs a phone power.
 
 use std::{
     net::{IpAddr, SocketAddr},

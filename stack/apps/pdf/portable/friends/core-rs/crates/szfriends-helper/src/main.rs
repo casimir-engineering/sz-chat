@@ -17,8 +17,6 @@ fn main() -> ExitCode {
     // Before anything reads the environment or starts a thread: a team-signed Mac helper obeys no SZFRIENDS_*.
     #[cfg(target_os = "macos")]
     szfriends_helper::macos::signing::drop_overrides_if_signed();
-    // A panic ends the helper (release builds abort): its log says where, since a Windows helper has no console.
-    std::panic::set_hook(Box::new(|info| szfriends_helper::log!("panic: {info}")));
     let own = stamp::own();
     let argument = std::env::args().nth(1);
     if argument.as_deref() == Some("--version") {

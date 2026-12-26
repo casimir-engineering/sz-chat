@@ -1,6 +1,7 @@
 //! A finished download checked before it is saved (ADR 0018 § 5), and the blocks a transfer can take from files
 //! already here: a held copy, a previous version, blocks indexed from earlier exchanges (blocks.rs).
 
+use super::super::receive::HeldFile;
 use super::*;
 
 impl Store {
@@ -31,10 +32,15 @@ impl Store {
         })
     }
 
-    /// A file this computer holds that has the offered bytes: received from the same friend (or copied here from
-    /// another of the person's computers), still where it was saved at its size, and still hashing to the digest.
-    /// Never another friend's file: a friend learns at most that the person kept what that friend sent (§ 8).
-    pub(super) fn held_copy(&self, record: &TransferRecord) -> Option<PathBuf> {
+    /// The offered file, when this computer may hold it already: received from the same friend (or copied here from
+    /// another of the person's computers) and still where it was saved, at its size. Its bytes are checked by
+    /// [`HeldFile::run`], which reads the whole file and so may run off the helper's thread. Never another friend's
+    /// file: a friend learns at most that the person kept what that friend sent (§ 8).
+    pub fn held_file(&self, transfer_id: &str) -> Option<HeldFile> {
+        let record = load(&self.conn, transfer_id).ok()??;
+        if record.outgoing || record.state != TransferState::WaitingForYou || record.size == 0 {
+            return None;
+        }
         let candidates = transfers::rows(
             &self.conn,
             "WHERE conversation_id = ?1 AND outgoing = 0 AND state = ?2 AND size = ?3 AND digest = ?4 \
@@ -48,36 +54,10 @@ impl Store {
             ],
         )
         .ok()?;
-        candidates.into_iter().filter_map(|r| r.received_path).find(|path| {
-            fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == record.size)
-                && crate::store::file_digest(path, u64::MAX).ok() == Some(record.digest)
-        })
-    }
-
-    /// After acceptance: when this computer holds the offered file, its bytes go into the staging file and become
-    /// the durable count, so the transfer completes without them crossing the route. `true` when it did.
-    pub fn fill_from_held_copy(&mut self, transfer_id: &str) -> Result<bool> {
-        let record = load(&self.conn, transfer_id)?.ok_or(StoreError::NotFound)?;
-        if record.outgoing || record.state != TransferState::Receiving || record.size == 0 {
-            return Ok(false);
-        }
-        let Some(source) = self.held_copy(&record) else { return Ok(false) };
-        let partial = partial_path(&self.conn, transfer_id)?.ok_or(StoreError::Invalid("no staging file"))?;
-        let mut out = open_rw(&partial, false)?;
-        out.set_len(0)?;
-        std::io::copy(&mut File::open(&source)?, &mut out)?;
-        if self.batch.is_some() {
-            crate::store::disk::order_writes(&out)?;
-        } else {
-            crate::store::disk::make_durable(&out)?;
-        }
-        if out.metadata()?.len() != record.size {
-            out.set_len(0)?;
-            return Ok(false);
-        }
-        self.receiving.forget(transfer_id);
-        self.write(|conn| set_column(conn, transfer_id, "verified_bytes", &(record.size as i64)))?;
-        Ok(true)
+        let there = |path: &PathBuf| fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == record.size);
+        let sources: Vec<PathBuf> = candidates.into_iter().filter_map(|r| r.received_path).filter(there).collect();
+        let folder = self.state_dir().join("received").join(".partial");
+        (!sources.is_empty()).then_some(HeldFile { size: record.size, digest: record.digest, sources, folder })
     }
 
     /// Whether a download's bytes are all here already (filled locally): it finishes by CHUNK's DONE, not by blocks.

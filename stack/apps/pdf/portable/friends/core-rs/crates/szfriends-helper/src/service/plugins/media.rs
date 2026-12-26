@@ -136,6 +136,68 @@ pub(super) fn want(state: &State, app: &str, media: &str, part: &'static str, th
     }
 }
 
+/// `extra` of a message sent from one of the person's devices, as the app's own copy of it says it, with the file that
+/// was sent: its name is the way to the original on the device it was sent from. The copy's file stays beside it, for
+/// the other devices (`way`). `same`: the words didn't change.
+pub(super) fn keep_sent(extra: &str, before: &str, same: bool) -> Option<String> {
+    let before: Value = serde_json::from_str(before).ok()?;
+    let mut extra: Value = if extra.is_empty() { json!({}) } else { serde_json::from_str(extra).ok()? };
+    let (mut sent, copy) = (before["media"].clone(), extra["media"].take());
+    if !sent.is_object() || extra["recalled"] == true || copy["id"] == sent["id"] {
+        return None;
+    }
+    if copy.is_object() || !same {
+        if let Some(sent) = sent.as_object_mut() {
+            sent.remove("caption");
+        }
+    }
+    if copy["caption"] == false {
+        sent["caption"] = json!(false);
+    }
+    extra["media"] = sent;
+    let copy = if copy.is_object() { copy } else { before["copy"].clone() };
+    if copy.is_object() {
+        extra["copy"] = copy;
+    }
+    Some(extra.to_string())
+}
+
+/// `extra` of a message sent from one of the person's devices, with the file that the app's copy in `copied` names.
+pub(super) fn with_copy(extra: &str, copied: &str) -> Option<String> {
+    let mut extra: Value = serde_json::from_str(extra).ok()?;
+    let mut copied: Value = serde_json::from_str(copied).ok()?;
+    let copy = copied["media"].take();
+    if !extra["media"].is_object() || !copy.is_object() || copy["id"] == extra["media"]["id"] {
+        return None;
+    }
+    extra["copy"] = copy;
+    Some(extra.to_string())
+}
+
+/// The file of a message, and whether it is shown as one sent from here. A sent one whose file isn't on this device is
+/// got from the app's copy, like a received one.
+pub(super) fn way<'a>(state: &State, reply: bool, twin: &str, rev: i64, extra: &'a Value) -> (&'a Value, bool) {
+    let sent = &extra["media"];
+    let copy = match &extra["copy"] {
+        copy if copy.is_object() => copy,
+        // Library 78 and before put the copy's file in place of the sent one.
+        _ if !twin.is_empty() && rev > 0 => sent,
+        _ => return (sent, reply),
+    };
+    if !reply {
+        return (sent, false);
+    }
+    let here = state.store.transfer(sent["id"].as_str().unwrap_or("")).ok().flatten().is_some_and(|t| {
+        let done = matches!(t.state, TransferState::Delivered | TransferState::Received);
+        !done || state.store.sent_from(&t).is_some() || t.received_path.as_ref().is_some_and(|p| p.is_file())
+    });
+    if here || copy["too_big"] == true {
+        (sent, true)
+    } else {
+        (copy, false)
+    }
+}
+
 /// Where an item is shown: in the list, or in its chat, before or since the app was linked.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Look {

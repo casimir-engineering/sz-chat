@@ -68,12 +68,51 @@ fn shift_phone_logs(path: &Path) {
     let _ = std::fs::rename(path, path.with_extension("log.1"));
 }
 
+/// An error that ends the app leaves the place in the program where it was: the file and the line. Never what the error
+/// says, which may hold words, names or addresses.
+fn note_where_it_ends() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            if disabled() {
+                return;
+            }
+            let place = info.location().map_or_else(|| "unknown".to_owned(), |at| format!("{}:{}", place(at.file()), at.line()));
+            let line = line(format_args!("ended by an error at {place}"));
+            // Whoever holds the log may be what failed: it is not waited for.
+            match LOG.try_lock() {
+                Ok(mut log) if log.is_some() => {
+                    let sink = log.as_mut().expect("just seen");
+                    let _ = sink.file.write_all(line.as_bytes());
+                    if sink.phone.is_none() {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            let _ = std::io::stderr().write_all(line.as_bytes());
+        }));
+    });
+}
+
+/// A file of the program without the folders of the computer that built it.
+fn place(file: &str) -> String {
+    let parts: Vec<&str> = file.split(['/', '\\']).collect();
+    parts[parts.len().saturating_sub(4)..].join("/")
+}
+
+fn line(args: std::fmt::Arguments<'_>) -> String {
+    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    format!("{seconds} [{}] {args}\n", std::process::id())
+}
+
 /// On a phone: lines keep going to stderr (the system log) and also to `<dir>/friends.log`, rotated.
 pub fn keep_on_phone(dir: &Path) {
     if disabled() {
         discard_old_logs(dir, &["friends.log", "friends.log.1", "friends.log.2"]);
         return;
     }
+    note_where_it_ends();
     let path = dir.join("friends.log");
     let written = std::fs::metadata(&path).map_or(0, |m| m.len());
     if let Some(file) = open_append(&path) {
@@ -87,6 +126,7 @@ pub fn open(state_dir: &Path) {
         discard_old_logs(state_dir, &["helper.log", "helper.log.1"]);
         return;
     }
+    note_where_it_ends();
     let path = state_dir.join("helper.log");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > ROTATE_AT) {
         let _ = std::fs::rename(&path, state_dir.join("helper.log.1"));
@@ -105,8 +145,7 @@ pub fn write(args: std::fmt::Arguments<'_>) {
     if disabled() {
         return;
     }
-    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let line = format!("{seconds} [{}] {args}\n", std::process::id());
+    let line = line(args);
     let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
     match log.as_mut() {
         Some(sink) => {

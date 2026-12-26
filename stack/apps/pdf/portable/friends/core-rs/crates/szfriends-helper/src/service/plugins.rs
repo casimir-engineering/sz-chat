@@ -568,10 +568,24 @@ impl<'a> Item<'a> {
                     params![app, self.thread, self.event],
                 )
                 .map_err(internal)?;
+                let (before, body): (String, String) = c
+                    .query_row(&format!("SELECT extra,body {reply}"), params![app, self.thread, self.event], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .map_err(internal)?;
+                if self.rev == 0 {
+                    if let Some(extra) = media::with_copy(&before, &self.extra) {
+                        let set = "UPDATE szp_items SET extra=?4 WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1 AND twin=?3";
+                        c.execute(set, params![app, self.thread, self.event, extra]).map_err(internal)?;
+                    }
+                    return Ok(true);
+                }
+                let extra = media::keep_sent(&self.extra, &before, body == self.body);
+                let extra = extra.as_ref().unwrap_or(&self.extra);
                 c.execute(
                     "UPDATE szp_items SET body=?4,search=?5,rev=?6,extra=?7 WHERE app=?1 AND thread=?2 AND kind=1
-                    AND outgoing=1 AND twin=?3 AND (rev<?6 OR (rev=?6 AND ?6>0))",
-                    params![app, self.thread, self.event, self.body, search, self.rev, self.extra],
+                    AND outgoing=1 AND twin=?3 AND rev<=?6",
+                    params![app, self.thread, self.event, self.body, search, self.rev, extra],
                 )
                 .map_err(internal)?;
                 return Ok(true);
@@ -630,19 +644,20 @@ impl<'a> Item<'a> {
     fn absorb(&self, c: &Connection, app: &str) -> Result<()> {
         let args = params![app, self.thread, self.event];
         let own = "FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0 AND mine=1 AND twin=?3";
-        let found: Option<(String, String, String, i64)> = c
-            .query_row(&format!("SELECT event,body,search,rev {own}"), args, |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        let found: Option<(String, String, String, i64, String)> = c
+            .query_row(&format!("SELECT event,body,search,rev,extra {own}"), args, |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
             .optional()
             .map_err(internal)?;
-        let Some((event, body, search, rev)) = found else { return Ok(()) };
+        let Some((event, body, search, rev, copied)) = found else { return Ok(()) };
         c.execute(&format!("DELETE {own}"), args).map_err(internal)?;
+        let extra = media::with_copy(&self.extra, &copied);
         c.execute(
             "UPDATE szp_items SET twin=?4,body=CASE WHEN ?7>0 THEN ?5 ELSE body END,
-            search=CASE WHEN ?7>0 THEN ?6 ELSE search END,rev=?7
+            search=CASE WHEN ?7>0 THEN ?6 ELSE search END,rev=?7,extra=coalesce(?8,extra)
             WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1 AND event=?3",
-            params![app, self.thread, self.event, event, body, search, rev],
+            params![app, self.thread, self.event, event, body, search, rev, extra],
         )
         .map_err(internal)?;
         Ok(())

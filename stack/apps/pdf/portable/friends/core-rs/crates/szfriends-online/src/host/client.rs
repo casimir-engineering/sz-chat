@@ -34,12 +34,16 @@ const ANSWERED_MOST: f64 = 30.0;
 const ANSWERED_MOST_BACKGROUND: f64 = 300.0;
 /// Something suggests that the connection is gone: a ping unanswered for so long settles it.
 const CHECK_TIMEOUT: f64 = 5.0;
+/// The longest pause after a host that takes no more connections for now.
+const REFUSED_MOST: f64 = 60.0;
 pub(super) const RESERVES_PER_CONNECTION: u32 = 20;
 
 /// What the socket's threads report, back on the owner's thread.
 #[derive(Debug)]
 pub enum HostInput {
     Connected(u64, Option<Socket>),
+    /// None came up, and the host said that it takes no more for now.
+    Refused(u64),
     Socket(u64, SocketEvent),
     /// The connection that comes next goes around this side's VPN.
     Around(u64),
@@ -88,6 +92,12 @@ pub struct HostClient {
     /// When the last try failed or the connection ended, and how many tries in a row the host's answer to a probe began.
     failed_at: f64,
     answered: u32,
+    /// Tries in a row the host refused for now, and until when nothing makes this device call again.
+    refusals: u32,
+    pub(super) not_before: f64,
+    /// Each pause may be broken once (`once_early`): whether it was, and when it is over all the same.
+    early: bool,
+    resumes: f64,
     /// Since this try began, a probe found the way closed: when the next one is answered, the way has opened since.
     closed_since: bool,
     connect_deadline: f64,
@@ -170,6 +180,10 @@ impl HostClient {
             retry_at: f64::INFINITY,
             failed_at: 0.0,
             answered: 0,
+            refusals: 0,
+            not_before: 0.0,
+            early: false,
+            resumes: 0.0,
             closed_since: false,
             connect_deadline: f64::INFINITY,
             challenge: None,
@@ -238,6 +252,7 @@ impl HostClient {
         if !self.running {
             return;
         }
+        self.once_early();
         if self.retry_at.is_finite() {
             self.attempt = 0;
             self.retry_at = f64::INFINITY;
@@ -294,6 +309,7 @@ impl HostClient {
 
     /// The app is in front again: no long wait from the background goes on.
     pub(super) fn retry_soon(&mut self) {
+        self.once_early();
         if self.retry_at.is_finite() {
             self.attempt = 0;
             self.retry_at = self.retry_at.min(self.now() + jitter());
@@ -315,7 +331,45 @@ impl HostClient {
         }
     }
 
+    /// Whether the host asked for a pause that isn't over: whatever suggests another try, it waits until then.
+    pub fn refused(&self) -> bool {
+        self.now() < self.not_before
+    }
+
+    /// Somebody opened the app, or the network is another one: the next try doesn't wait for the end of the pause, once in
+    /// each. Refused again, the pause goes on where it was.
+    fn once_early(&mut self) {
+        if self.refused() && !std::mem::replace(&mut self.early, true) {
+            self.resumes = std::mem::take(&mut self.not_before);
+        }
+    }
+
+    /// The host takes no more connections from here for now: each refusal in a row makes the pause longer, and chance
+    /// in it keeps many devices behind one address from calling together again.
+    fn host_refused(&mut self) {
+        let resumes = std::mem::take(&mut self.resumes);
+        if resumes > self.now() {
+            self.not_before = resumes;
+        } else {
+            let most = (4.0 * f64::from(1u32 << self.refusals.min(4))).min(REFUSED_MOST);
+            self.refusals += 1;
+            self.not_before = self.now() + most * (0.5 + jitter() / 2.0);
+            self.early = false;
+        }
+        // Its other addresses lead to the same host.
+        let host = self.candidates.get(self.index).map(|(entry, _)| entry.id.clone());
+        while self.candidates.get(self.index + 1).is_some_and(|(entry, _)| Some(&entry.id) == host.as_ref()) {
+            self.index += 1;
+        }
+        self.candidate_failed();
+    }
+
     pub(super) fn begin_round(&mut self) {
+        // Reset Friends is told once, by the person, and has little time.
+        if self.refused() && self.reset.is_none() {
+            self.retry_at = self.not_before;
+            return;
+        }
         self.releasing = self.reset.is_some() || self.release_due();
         self.candidates = self
             .list
@@ -364,7 +418,7 @@ impl HostClient {
     fn schedule_retry(&mut self) {
         let doublings = if self.rest.in_background() { self.attempt } else { self.attempt.min(DOUBLINGS) };
         self.failed_at = self.now();
-        self.retry_at = self.failed_at + backoff(doublings, jitter()) + SPREAD * jitter();
+        self.retry_at = (self.failed_at + backoff(doublings, jitter()) + SPREAD * jitter()).max(self.not_before);
         self.attempt += 1;
     }
 
@@ -401,6 +455,7 @@ impl HostClient {
                 }
                 None => self.candidate_failed(),
             },
+            HostInput::Refused(generation) if generation == self.generation => self.host_refused(),
             HostInput::Socket(generation, event) if generation == self.generation => match event {
                 SocketEvent::Text(text) => {
                     self.heard();
@@ -617,6 +672,8 @@ impl HostClient {
         self.connect_deadline = f64::INFINITY;
         self.phase = Phase::CheckedIn;
         self.answered = 0;
+        self.refusals = 0;
+        (self.not_before, self.resumes) = (0.0, 0.0);
         let verified = self.verifies(message, &welcome_body(&self.pending_id, message));
         // A list carries its own signature, so it is offered whether or not the welcome verified.
         if self.offer_list(message.get("host_list")) {

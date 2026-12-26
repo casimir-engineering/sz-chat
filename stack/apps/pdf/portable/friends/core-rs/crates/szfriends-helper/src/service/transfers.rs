@@ -22,6 +22,8 @@ const FLUSH_DELAY: Duration = Duration::from_millis(500);
 /// A new session confirms again the files that arrived from that friend this lately, at most this many.
 const CONFIRM_WINDOW: Duration = Duration::from_secs(30 * 24 * 3600);
 const CONFIRM_MAX: i64 = 64;
+/// A file already here is checked and copied at once up to this size, and beside the service above it.
+const QUICK_COPY: u64 = 16 << 20;
 /// With a CANCEL (tag REASON, which older apps skip): nobody cancelled the file, but the sender's device calls it delivered,
 /// or lost its copy.
 pub(super) const LOST: u8 = 1;
@@ -222,8 +224,45 @@ impl State {
         self.changed();
     }
 
+    /// The person takes an offer. A large file that is here already is read and copied beside the service; the offer
+    /// stands until the copy is there, so nothing is lost if the app ends meanwhile, and its row says it is coming.
+    pub fn accept_offer_aside(&mut self, transfer_id: &str) -> bool {
+        if self.accepting.contains(transfer_id) {
+            return true;
+        }
+        let Some(held) = self.store.held_file(transfer_id).filter(|held| held.size() > QUICK_COPY) else {
+            return self.accept_offer(transfer_id, false);
+        };
+        let (input, id) = (self.input.clone(), transfer_id.to_owned());
+        let spawned = std::thread::Builder::new().name("szfriends-held".into()).spawn(move || {
+            let copy = held.run();
+            let _ = input.send(super::Input::Deferred(Box::new(move |state: &mut State| {
+                if state.accepting.remove(&id) {
+                    state.take_offer(&id, false, Some(copy));
+                } // else the person thought better of it
+                state.changed();
+            })));
+        });
+        if spawned.is_err() {
+            return self.accept_offer(transfer_id, false);
+        }
+        self.accepting.insert(transfer_id.to_owned());
+        self.changed();
+        true
+    }
+
     /// This person (or their auto-accept) takes a friend's offer.
     pub fn accept_offer(&mut self, transfer_id: &str, automatically: bool) -> bool {
+        self.take_offer(transfer_id, automatically, None)
+    }
+
+    /// `held`: whether a file already here was looked for before, and its copy.
+    fn take_offer(
+        &mut self,
+        transfer_id: &str,
+        automatically: bool,
+        held: Option<Option<szfriends_core::store::HeldCopy>>,
+    ) -> bool {
         // An offer that reached another of our computers shows here through sync with the same Accept; taken here,
         // it becomes this computer's offer and the friend sends the file to this one.
         let record = match self.store.transfer(transfer_id) {
@@ -232,7 +271,11 @@ impl State {
             Err(_) => None,
         };
         let Some(record) = record else { return false };
-        if self.store.accept_transfer(transfer_id).is_err() {
+        let accepted = match held {
+            Some(held) => self.store.accept_transfer_with(transfer_id, held),
+            None => self.store.accept_transfer(transfer_id),
+        };
+        if accepted.is_err() {
             return false;
         }
         #[cfg(feature = "online")]
