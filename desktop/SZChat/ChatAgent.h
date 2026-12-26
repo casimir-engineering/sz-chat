@@ -7,6 +7,8 @@
 #include <QtCore/QPair>
 #include <QtCore/QVariantMap>
 
+#include <optional>
+
 // The Assistant at work: it asks the model, does what the model calls for with the app’s own means, and asks the person
 // where that is due. The library knows nothing of this and refuses agents the chats of linked apps; what the Assistant
 // here may read of those is kept on this computer.
@@ -23,6 +25,19 @@ struct Access {
 
 	bool all = false, titles = false, excerpts = false, shares = false;
 	QSet<QString> chats, folders;
+};
+
+// What an agent may read until that is changed, as it was when it answered.
+struct Lasting {
+	static Lasting read(const QJsonObject &data);
+
+	[[nodiscard]] QJsonObject encode() const;
+	[[nodiscard]] bool nothing() const { return !all && chats.isEmpty(); }
+	[[nodiscard]] bool covers(const QString &chat) const;
+
+	bool all = false, tabs = false; // Every chat, but those with a tab only with `tabs`.
+	QSet<QString> folders; // Those that were chosen,
+	QSet<QString> chats; // and each chat that is open. Next to `all` only those with a tab.
 };
 
 // Whether “All chats”, or a folder, also means the chats of linked apps. An access from before there was this question
@@ -88,6 +103,8 @@ public:
 	bool personal = false;
 	// It holds something others wrote. What the model says from then on may be their idea.
 	bool foreign = false;
+	// What the agent could read until that is changed when it last answered. Nothing: it hasn’t yet, or before this was kept.
+	std::optional<Lasting> lasting;
 
 private:
 	QStringList _chats; // c1 is the first.
@@ -248,6 +265,7 @@ private:
 	Task<> askLinked(Run run);
 	void addLine(const QString &tool, const QString &text, ChatAgent::Back back = nullptr, const QImage &picture = {});
 	[[nodiscard]] QString situation();
+	[[nodiscard]] QString lastingWords(); // Its lasting access, and what changed in it since the last answer.
 	// The tool as this agent has it, if it has it.
 	[[nodiscard]] std::optional<ChatAgent::Tool> fit(const ChatAgent::Tool &tool) const;
 
@@ -276,6 +294,7 @@ private:
 	[[nodiscard]] bool own() const;
 	[[nodiscard]] bool reads(const QString &chat) const; // Empty: all.
 	[[nodiscard]] bool always(const QString &chat) const;
+	[[nodiscard]] ChatAgent::Lasting lasting() const; // The same for all chats.
 	[[nodiscard]] bool named(const QString &chat) const;
 	[[nodiscard]] bool apart() const; // All chats may be read but those of linked apps.
 	[[nodiscard]] bool unasked(const QString &tool, const QVariantMap &given) const;
@@ -404,6 +423,7 @@ private:
 	ChatAgent::Access now; // For this message only. A folder is the chats that were in it then.
 	ChatAgent::Access given; // The same as the person chose it,
 	ChatAgent::Access first; // and without what they added during the work.
+	ChatAgent::Lasting aware; // The lasting access that the model knows of.
 	QString words; // The person’s own.
 	QSet<QString> groups; // Of tools, that were opened.
 	QSet<QString> known; // Addresses that were found, or that the person agreed to.

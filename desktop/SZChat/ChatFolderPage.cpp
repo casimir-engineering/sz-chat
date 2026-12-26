@@ -333,9 +333,9 @@ void ChatWindow::State::linkedApps() {
 	const auto box = new QVBoxLayout(popup);
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::inset);
-	// These ask something in a window of their own.
+	// These ask something in a window of their own, once this one is really gone. Until then it counts as open.
 	const auto leave = [=, this](std::function<void()> run) {
-		connect(popup, &QObject::destroyed, this, std::move(run));
+		connect(popup, &QObject::destroyed, this, std::move(run), Qt::QueuedConnection);
 		popup->reject();
 	};
 	for (const auto value : plugin.apps) {

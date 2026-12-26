@@ -3,6 +3,7 @@
 #import "SZChatMedia-Swift.h"
 
 #include "MacUpdate.h"
+#include "UpdateDifference.h"
 
 #include <QtCore/QPointer>
 #include <QtGui/QAction>
@@ -22,6 +23,11 @@ void StartMacUpdates(
 	}
 	const auto weak = QPointer<QPushButton>(button);
 	const auto updater = [SZMacUpdate shared];
+	updater.rebuild = ^BOOL(NSString *app, NSString *file, NSString *from, NSInteger size, NSString *sha256, NSString *result, NSString *work) {
+		const auto difference = UpdateDifference{
+			QString::fromNSString(file), QString::fromNSString(from).toLatin1(), size, QString::fromNSString(sha256).toLatin1() };
+		return ApplyUpdateDifference(QString::fromNSString(app), difference, QString::fromNSString(result), QString::fromNSString(work));
+	};
 	const auto check = QObject::tr("Check for updates");
 	button->setText(check);
 	action->setText(check);
@@ -58,6 +64,7 @@ void StartMacUpdates(
 		weak->setProperty("updateBuild", ready ? int(value) : 0);
 		weak->setProperty("updateNotes", QString::fromNSString(notes));
 		weak->setText(title);
+		weak->setAccessibleName(title);
 		weak->setToolTip(message.isEmpty() ? check : message);
 		weak->setEnabled(!busy);
 		action->setEnabled(!busy);

@@ -5,6 +5,9 @@ import Foundation
 public final class MacUpdate: NSObject {
     @objc public static let shared = MacUpdate()
     @objc public var changed: ((String, Int, String) -> Void)?
+    /// Makes the new app out of the installed one: app, file with the difference, SHA-256 of the installed app, size and
+    /// SHA-256 of the new one, where it goes, folder for the work.
+    @objc public var rebuild: ((String, String, String, Int, String, String, String) -> Bool)?
     private let feed: MacUpdateFeed
     private let app: URL
     private let cache: URL
@@ -91,14 +94,17 @@ public final class MacUpdate: NSObject {
                 if update.build > current && stage == nil {
                     let app = app, build = current, cache = cache
                     changed?("downloading", 0, "")
-                    let archive = try await feed.download(update, from: source, to: cache) { [weak self] percent in
-                        await self?.progress(percent)
+                    stage = await fromDifference(update, source)
+                    if stage == nil {
+                        let archive = try await feed.download(update, from: source, to: cache) { [weak self] percent in
+                            await self?.progress(percent)
+                        }
+                        downloaded = true
+                        changed?("verifying", update.build, "")
+                        stage = try await Task.detached(priority: .utility) {
+                            try MacUpdateStage(app: app, current: build, release: update, archive: archive)
+                        }.value
                     }
-                    downloaded = true
-                    changed?("verifying", update.build, "")
-                    stage = try await Task.detached(priority: .utility) {
-                        try MacUpdateStage(app: app, current: build, release: update, archive: archive)
-                    }.value
                     release = update
                 }
                 retryDelay = 60
@@ -119,11 +125,34 @@ public final class MacUpdate: NSObject {
                     changed?("invalid", current, "")
                 } else if case UpdateFailure.incompatible = error {
                     changed?("incompatible", current, "")
+                } else if case UpdateFailure.installation = error {
+                    changed?("unprepared", current, "")
                 } else {
-                    changed?(downloaded ? "unprepared" : "failed", current, "")
+                    changed?(downloaded || error is CocoaError ? "unprepared" : "failed", current, "")
                 }
             }
         }
+    }
+
+    /// The new app from the installed one and what changed. Nil whenever that doesn't work: the whole package does.
+    private func fromDifference(_ update: MacRelease, _ source: URL) async -> MacUpdateStage? {
+        // Stays behind when this fails, or when the app doesn't live to the end of it: then not again for this version.
+        let tried = cache.appendingPathComponent(update.sha256 + ".tried")
+        guard let rebuild, let target = update.target, let difference = update.difference(from: current),
+              !feed.hasBegun(update, in: cache), !FileManager.default.fileExists(atPath: tried.path) else { return nil }
+        guard let file = try? await feed.fetch(difference, of: update, from: source, to: cache, progress: { [weak self] percent in
+            await self?.progress(percent)
+        }), (try? Data().write(to: tried)) != nil else { return nil }
+        changed?("verifying", update.build, "")
+        let app = app, build = current, cache = cache
+        let stage = try? await Task.detached(priority: .utility) {
+            try MacUpdateStage(app: app, current: build, next: update.build) { candidate in
+                guard rebuild(app.path, file.path, difference.from_sha256, target.size, target.sha256, candidate.path, cache.path)
+                else { throw UpdateFailure.invalid }
+            }
+        }.value
+        if stage != nil { try? FileManager.default.removeItem(at: tried) }
+        return stage
     }
 
     private func progress(_ percent: Int) {

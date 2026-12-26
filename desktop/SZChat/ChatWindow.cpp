@@ -531,6 +531,7 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	seenAlerts.clear();
 	deferredAlertThread.clear();
 	endCall();
+	if (translation.question) translation.question->reject();
 	// Joining gives this Mac another account. Its page stays to say so.
 	if (dialog && (keepDrafts || dialog != linking.sheet)) dialog->done(QDialog::Rejected);
 	if (folderDialog) folderDialog->done(QDialog::Rejected);

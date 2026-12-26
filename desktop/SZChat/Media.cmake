@@ -37,8 +37,14 @@ if(NOT SZCHAT_LOCAL_ONLY)
         "${CMAKE_CURRENT_SOURCE_DIR}/MacMesh.swift"
         "${CMAKE_CURRENT_SOURCE_DIR}/MacUpdate.swift"
         "${CMAKE_CURRENT_SOURCE_DIR}/MacUpdateFeed.swift"
+        "${CMAKE_CURRENT_SOURCE_DIR}/MacUpdatePieces.swift"
         "${CMAKE_CURRENT_SOURCE_DIR}/MacUpdateInstall.swift")
-    target_sources(SZChatWidgets PRIVATE MacUpdate.mm MacMesh.mm)
+    target_sources(SZChatWidgets PRIVATE MacUpdate.mm MacMesh.mm UpdateDifference.cpp UpdateDifference.h)
+    # The same one that Qt brings into the app.
+    find_path(SZCHAT_ZSTD_HEADERS zstd.h REQUIRED HINTS /opt/homebrew/opt/zstd/include)
+    find_library(SZCHAT_ZSTD zstd REQUIRED HINTS /opt/homebrew/opt/zstd/lib)
+    set_source_files_properties(UpdateDifference.cpp PROPERTIES INCLUDE_DIRECTORIES "${SZCHAT_ZSTD_HEADERS}")
+    target_link_libraries(SZChatWidgets PUBLIC "${SZCHAT_ZSTD}")
     set_source_files_properties(MacUpdate.mm MacMesh.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_compile_definitions(SZChatWidgets PUBLIC SZCHAT_MAC_UPDATES=1 SZCHAT_MAC_MESH=1)
     target_link_libraries(SZChatWidgets PUBLIC "-framework Security" "-framework CoreBluetooth")

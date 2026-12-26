@@ -13,6 +13,8 @@ using namespace ChatAgent;
 
 namespace {
 
+constexpr auto kNamed = 200; // Chats at most that are named to the model.
+
 QSet<QString> among(const QJsonValue &value) {
 	auto result = QSet<QString>();
 	for (const auto one : value.toArray()) result.insert(one.toString());
@@ -64,6 +66,18 @@ Access Access::beyond(const Access &lasting) const {
 	result.chats -= lasting.chats;
 	result.folders -= lasting.folders;
 	return result.some() ? result : Access();
+}
+
+Lasting Lasting::read(const QJsonObject &data) {
+	return { flag(data, "all"), flag(data, "tabs"), among(data[u"folders"]), among(data[u"chats"]) };
+}
+
+QJsonObject Lasting::encode() const {
+	return { { u"all"_q, all }, { u"tabs"_q, tabs }, { u"folders"_q, array(folders) }, { u"chats"_q, array(chats) } };
+}
+
+bool Lasting::covers(const QString &chat) const {
+	return chats.contains(chat) || (all && (tabs || !ofLinkedApp(chat)));
 }
 
 Rights::Rights(const QString &account, const QString &agent)
@@ -342,6 +356,90 @@ bool ChatWindow::State::Agent::always(const QString &chat) const {
 	return rights().reads() && !blocked(chat) && meant(chat) && covers(whole(), chat);
 }
 
+Lasting ChatWindow::State::Agent::lasting() const {
+	const auto mine = rights();
+	const auto access = whole();
+	auto result = Lasting();
+	if (!mine.can(u"read"_q) || !mine.reads() || !access.titles || !access.excerpts) return result;
+	result.all = access.all;
+	result.tabs = mine.linked() == Linked::Yes;
+	const auto single = mine.linkedChats();
+	for (const auto &chat : order) {
+		const auto apart = ofLinkedApp(chat);
+		if (blocked(chat) || !inside(access, chat) || (apart && !result.tabs && !single.contains(chat))) continue;
+		if (!result.all || (apart && !result.tabs)) result.chats.insert(chat);
+	}
+	if (result.all) return result;
+	for (const auto &folder : folders().items) {
+		if (!access.folders.contains(folder.id)) continue;
+		if (std::ranges::any_of(folder.chats, [&](const QString &chat) { return result.chats.contains(chat); })) result.folders.insert(folder.id);
+	}
+	return result;
+}
+
+QString ChatWindow::State::Agent::lastingWords() {
+	aware = lasting();
+	if (!rights().can(u"read"_q)) return {};
+	const auto &all = folders().items;
+	auto left = kNamed;
+	const auto named = [&](const QStringList &some) {
+		auto result = QStringList();
+		for (const auto &chat : some) if (left > 0 && left--) result.append(refs.chat(chat));
+		return result.join(u", "_q);
+	};
+	const auto among = [this](const auto &fits) {
+		auto result = QStringList();
+		for (const auto &chat : order) if (fits(chat)) result.append(chat);
+		return result;
+	};
+	auto parts = QStringList();
+	auto inside = QSet<QString>();
+	for (const auto &folder : all) {
+		if (!aware.folders.contains(folder.id)) continue;
+		auto open = QStringList();
+		for (const auto &chat : folder.chats) if (aware.chats.contains(chat) && !inside.contains(chat)) open.append(chat);
+		inside.unite({ open.cbegin(), open.cend() });
+		if (const auto list = named(open); !list.isEmpty()) parts.append(u"the folder “"_q + folder.name + u"” ("_q + list + u')');
+	}
+	if (const auto list = named(among([&](const QString &chat) { return aware.chats.contains(chat) && !inside.contains(chat); })); !list.isEmpty()) {
+		parts.append(list);
+	}
+	auto result = QString();
+	// While all chats are open for this request anyway, only those with a tab are worth naming.
+	if (!parts.isEmpty() && (!own() || apart())) {
+		result = u" Until the person takes it back, you may "_q + (aware.all ? u"also read: "_q : u"read: "_q) + parts.join(u"; "_q)
+			+ (aware.chats.size() > kNamed ? u"; and more, which find_chats lists."_q : u"."_q);
+	}
+	if (std::ranges::all_of(s->talk.turns, &AssistantTurn::user)) return result;
+	const auto before = refs.lasting;
+	if (!before) return aware.nothing() ? result : result + u" This is what counts now, whatever earlier answers said about it."_q;
+
+	const auto tabbed = hasLinked();
+	left = kNamed;
+	auto more = QStringList(), less = QStringList();
+	if (aware.all && !before->all) more.append(tabbed && !aware.tabs ? u"all chats except those with a tab"_q : u"all chats"_q);
+	if (tabbed && aware.all && before->all && aware.tabs && !before->tabs) more.append(u"the chats with a tab"_q);
+	auto fresh = QSet<QString>();
+	for (const auto &folder : all) {
+		if (!aware.folders.contains(folder.id) || before->folders.contains(folder.id)) continue;
+		if (!before->all) more.append(u"the folder “"_q + folder.name + u"”"_q);
+		fresh.unite({ folder.chats.cbegin(), folder.chats.cend() });
+	}
+	if (const auto list = named(among([&](const QString &chat) {
+		return aware.chats.contains(chat) && !before->covers(chat) && !fresh.contains(chat);
+	})); !list.isEmpty()) more.append(list);
+	// What is open for this request alone may still be read.
+	if (before->all && !aware.all && !everything()) less.append(u"all chats"_q);
+	if (tabbed && aware.all && before->all && before->tabs && !aware.tabs && (!everything() || apart())) less.append(u"all chats with a tab"_q);
+	if (const auto list = named(among([&](const QString &chat) {
+		return before->chats.contains(chat) && !blocked(chat) && !aware.covers(chat) && !reads(chat);
+	})); !list.isEmpty()) less.append(list);
+	const auto end = u". Earlier answers that said otherwise no longer hold."_q;
+	if (!more.isEmpty()) result += u" The person has since allowed you to read "_q + more.join(u"; "_q) + end;
+	if (!less.isEmpty()) result += u" You may no longer read "_q + less.join(u"; "_q) + end;
+	return result;
+}
+
 // An access from before covered names, perhaps with the newest message.
 bool ChatWindow::State::Agent::named(const QString &chat) const {
 	if (!rights().can(u"read"_q)) return false;
@@ -430,6 +528,7 @@ ChatAgent::Task<> ChatWindow::State::Agent::allow(Run run, QString chat, bool la
 	auto wait = Wait<bool>(run, [=, this](std::function<void(bool)> done) { save(name, model, next, wider, std::move(done)); }, 30000, false);
 	const auto saved = co_await wait;
 	if (saved && chat.isEmpty() && !linked) rights().setLinked(Linked::No);
+	aware = this->lasting(); // The model learns of this right away.
 	s->showAccess();
 }
 

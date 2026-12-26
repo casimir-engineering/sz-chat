@@ -47,6 +47,6 @@ for (ours, asked), name in ((first, "earlier"), (second, "later")):
 for program in sorted(set(first[1]) | set(second[1])):
     if first[1].get(program) != second[1].get(program):
         a, b = first[1].get(program, (set(), set())), second[1].get(program, (set(), set()))
-        print("RESULT different:", program, "new:", sorted((b[0] | b[1]) - (a[0] | a[1])), "gone:", sorted((a[0] | a[1]) - (b[0] | b[1])))
-print("RESULT files new:", sorted(second[0] - first[0]), "gone:", sorted(first[0] - second[0]))
+        print("RESULT different:", program, "new:", sorted((b[0] | b[1]) - (a[0] | a[1])), "gone:", sorted((a[0] | a[1]) - (b[0] | b[1])), flush=True)
+print("RESULT files new:", sorted(second[0] - first[0]), "gone:", sorted(first[0] - second[0]), flush=True)
 os._exit(0)
