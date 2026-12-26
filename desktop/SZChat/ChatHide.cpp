@@ -25,7 +25,6 @@
 #include <QtWidgets/QSpinBox>
 #include <QtWidgets/QSplitter>
 #include <QtWidgets/QStackedWidget>
-#include <QtWidgets/QWidgetAction>
 
 #include <typeinfo>
 
@@ -102,9 +101,8 @@ void collect(const QWidget *view, const QWidget *root, QRegion clip, QRegion &co
 	} else if (const auto menu = qobject_cast<const QMenu*>(view)) {
 		for (const auto action : menu->actions()) {
 			if (!action->isSeparator() && action->isVisible() && (!own(action->text()) || !action->icon().isNull())) {
-				// Words of our own in a menu reach its upper edge.
-				const auto air = qobject_cast<const QWidgetAction*>(action) ? 0 : st::unit;
-				cover(menu->actionGeometry(action).adjusted(st::gap, air, -st::gap, -air));
+				// Over its whole height: a note in a menu reaches its upper edge.
+				cover(menu->actionGeometry(action).adjusted(st::gap, 0, -st::gap, 0));
 			}
 		}
 		return;
