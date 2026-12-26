@@ -172,6 +172,7 @@ private:
 	bool sharedMute = false; // A muted group is muted on all of the person’s devices.
 	bool timedMute = false; // Chats with friends are too, and a mute can end by itself.
 	bool folderMute = false; // Folders can be muted, with chats in them that still notify.
+	bool alwaysAhead = false; // Those can be chosen before the folder is muted.
 	QSet<QString> sharing; // Chats whose mute is on its way from this app alone to the person’s devices.
 	[[nodiscard]] bool sharesMute(const QString &ref) const;
 	void loadContacts();
@@ -262,14 +263,21 @@ private:
 	void saveKept();
 	bool muted(const QString &ref) const;
 	void setMuted(const QString &ref, bool on, qint64 until = 0);
-	void muteWithFolder(const QString &ref); // It does what its folder does, no longer what was chosen for it.
+	// A chat that goes on notifying while its folder is muted. Off, it does what the folder does.
+	void setAlways(const QString &ref, bool on, std::function<void(bool)> done = {});
+	[[nodiscard]] bool canAlways(const QString &ref) const;
+	[[nodiscard]] QString alwaysFolder(const QString &ref) const;
+	[[nodiscard]] QStringList alwaysRefs(const QString &folder) const;
+	void alwaysMenu(QMenu *menu, const QString &ref);
+	void addAlways(QVBoxLayout *box, const QString &ref);
+	void alwaysChats(const QString &folder, QPoint position);
+	void folderTimes(QMenu *menu, const QString &folder, QPoint position);
 	void setFolderMuted(const QString &folder, bool on, qint64 until = 0);
 	void folderMuteMenu(QMenu *menu, const QString &folder, QPoint position);
 	[[nodiscard]] int loudChats(const QString &folder) const; // How many would still notify if it were muted.
 	[[nodiscard]] QString folderMuteWords(const QJsonObject &folder) const;
 	// For how long. The answer is the end, or 0 for always.
 	void muteTimes(QMenu *menu, std::function<void(qint64)> done);
-	void muteLike(QMenu *menu, const QString &ref); // The way back to what its folder does, where there is one.
 	void muteAt(QWidget *button, const QStringList &refs, std::function<void()> then = {});
 	[[nodiscard]] QString muteWords(const QString &ref) const;
 	QJsonObject row(const QString &ref) const;
@@ -627,6 +635,7 @@ private:
 		QString ref, token, preview;
 		QJsonObject data;
 		std::function<void(const QJsonObject &)> update, translate;
+		std::function<void()> always;
 	} info;
 	void renderGroup(QVBoxLayout *inside);
 	void profile();

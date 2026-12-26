@@ -111,6 +111,7 @@ void ChatWindow::State::refreshList() {
 		info.quiet->setText(muteWords(info.ref));
 		info.quiet->setVisible(!info.quiet->text().isEmpty());
 	}
+	if (info.always) info.always();
 }
 
 void ChatWindow::State::renderChats() {
