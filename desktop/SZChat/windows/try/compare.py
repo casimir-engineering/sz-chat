@@ -62,6 +62,38 @@ def contact():
     time.sleep(2)
 
 
+@step("two without the app")
+def _():
+    one, two = Peer(helper, work, "one"), Peer(helper, work, "two")
+    one.ask("set_name", name="One")
+    two.ask("set_name", name="Two")
+    box, mine = one.sub("list"), two.sub("list")
+    two.ask("add_by_id", friends_id=one.friends_id())
+    at_one = asking(one.wait(box, asking, 120))[-1]["conversation_id"]
+    one.ask("accept_request", conversation_id=at_one)
+    at_two = two.wait(mine, lambda d: d.get("rows"), 60)["rows"][0]["conversation_id"]
+    time.sleep(8)
+    for turn in range(3):
+        pages = {one: one.sub("compare", conversation_id=at_one)}
+        time.sleep(4)
+        pages[two] = two.sub("compare", conversation_id=at_two)
+        began, seen = time.monotonic(), {}
+        while len(seen) < 2 and time.monotonic() - began < 20:
+            for who, key in pages.items():
+                try:
+                    who.next(time.monotonic() + 0.02)
+                except TimeoutError:
+                    pass
+                if who not in seen and (who.views.get(key) or {}).get("state") == "words":
+                    seen[who] = round(time.monotonic() - began, 2)
+        say("words after:", {who.name: at for who, at in seen.items()})
+        for who, key in pages.items():
+            who.ask("unsubscribe", subscription=key)
+        time.sleep(2)
+    one.stop()
+    two.stop()
+
+
 @step("the contact page")
 def _():
     began = time.monotonic()
@@ -178,7 +210,7 @@ def bo_hears(seconds):
 @step("locked meanwhile")
 def _():
     global seen_by_bo
-    seen_by_bo = bo.sub("conversation", conversation_id=chat)
+    seen_by_bo = bo.sub("details", conversation_id=chat)
     bo_hears(3)
     say("page closed, Bo sees:", bo_sees())
     contact()

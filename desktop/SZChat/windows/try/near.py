@@ -43,6 +43,7 @@ def _():
     for turn in range(3):
         leave()
         start()
+        screen.press(text="Example Chat", kind="TabItem")
         screen.chat("Weekend")
         say("after start", turn + 1, "seconds:", soon(f"The ferry leaves at {turn + 7} from the old pier."), field())
 
