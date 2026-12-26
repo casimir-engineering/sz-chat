@@ -78,8 +78,6 @@ def _():
     view = there("photoView")[0].element_info.rectangle
     by = min(view.width() / 1400, view.height() / 900, float(scale or 1))
     at = lambda x, y: (int(view.mid_point().x + x * by), int(view.mid_point().y + y * by))
-    screen.mouse.click("left", at(200, 100))
-    time.sleep(0.5)
     for what, begin, end in (("part of a line", (-612, -336), (-290, -336)), ("both lines", (-612, -336), (-90, -248))):
         screen.mouse.press("left", at(*begin))
         for n in range(1, 11):
@@ -88,11 +86,23 @@ def _():
         screen.mouse.release("left", at(*end))
         time.sleep(0.5)
         shot("dragged-" + what.replace(" ", "-"))
+        subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value none"])
         keyboard.send_keys("^c")
         time.sleep(1)
         say(what, "copied:", repr(clipboard()))
-        screen.mouse.click("left", at(200, 100))
-        time.sleep(0.5)
+    screen.mouse.double_click("left", at(-300, -336))
+    time.sleep(0.5)
+    subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value none"])
+    keyboard.send_keys("^c")
+    time.sleep(1)
+    say("a double click copied:", repr(clipboard()))
+    keyboard.send_keys("{ESC}")
+
+
+@step("after a pause")
+def _():
+    time.sleep(150)
+    look(picture("later.jpg", ["The last bus goes at eleven"]))
 
 
 bo.stop()
