@@ -159,7 +159,19 @@ void ChatWindow::State::refreshConnections() {
 		auto shown=QJsonArray();
 		auto waiting=false;
 		auto peers=QSet<QString>();
-		for (const auto value : result["connections"].toArray()) {
+		const auto all=result["connections"].toArray();
+		// Two servers of the same app have the same source. Only the newest code can still be under way: until it is through,
+		// whoever is connected was connected before.
+		auto open=QSet<QString>();
+		auto newest=QHash<QString,QString>();
+		for (const auto value : all) {
+			const auto row=value.toObject();
+			const auto source=str(row,"source");
+			const auto app=str(row,"app_id");
+			if (str(row,"status")!=u"connected") open.insert(source);
+			else if (!newest.contains(source) || !p.awaited.known.contains(app) || p.awaited.known.contains(newest[source])) newest[source]=app;
+		}
+		for (const auto value : all) {
 			const auto row=value.toObject();
 			const auto source=str(row,"source");
 			const auto status=str(row,"status");
@@ -170,11 +182,11 @@ void ChatWindow::State::refreshConnections() {
 				shown.append(row);
 			} else if ((status==u"expired" || status==u"refused") && p.connecting.contains(source)) {
 				shown.append(row);
-			} else if (status==u"connected") {
+			} else if (status==u"connected" && !open.contains(source)) {
 				p.connecting.remove(source);
 				if (source==p.awaited.source && !p.awaited.ready) {
 					p.awaited.ready=true;
-					p.awaited.app=str(row,"app_id");
+					p.awaited.app=newest[source];
 					p.refresh.start(0);
 				}
 			}
@@ -194,11 +206,11 @@ void ChatWindow::State::openConnectedApp() {
 		const auto app=value.toObject();
 		const auto key=str(app,"app_id");
 		if (!flag(app,"linked") || str(app,"source")!=plugin.awaited.source) continue;
-		if (key==plugin.awaited.app) {
+		// Not in the list yet: another server of the same app isn’t what was connected now.
+		if (key==plugin.awaited.app || (plugin.awaited.app.isEmpty() && !plugin.awaited.known.contains(key))) {
 			found=key;
 			break;
 		}
-		if (found.isEmpty() || !plugin.awaited.known.contains(key)) found=key;
 	}
 	if (found.isEmpty()) return;
 	plugin.awaited={};
