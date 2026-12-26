@@ -127,6 +127,14 @@ private:
 		QString editing; // The message whose text this replaces.
 		QJsonArray mentions; // Chosen after an @.
 		bool sending = false;
+		// While the text is a translation: what the person wrote, the language it is in now, and whether a number or link got lost.
+		QString own, ownTo;
+		bool doubtful = false;
+		void forgetOwn() {
+			own.clear();
+			ownTo.clear();
+			doubtful = false;
+		}
 	};
 	using Handler = std::function<void(bool, QJsonObject)>;
 	void buildSidebar(QWidget *side);
@@ -521,6 +529,27 @@ private:
 	void writeVoiceText(const VoicePlace &place, const QString &language);
 	void keepVoiceText(const VoicePlace &place, const QString &text, const QString &language);
 	void showVoiceStage(const QString &key, const QString &stage);
+	// Translating what is being written: for which draft, and the text that was asked for.
+	struct {
+		QPushButton *button = nullptr, *language = nullptr;
+		QWidget *bar = nullptr;
+		ChatUi::Elided *own = nullptr;
+		QLabel *doubt = nullptr;
+		QPointer<QObject> turning;
+		QString key, asked;
+		quint64 turn = 0;
+	} writing;
+	[[nodiscard]] bool canWriteTranslated() const;
+	[[nodiscard]] bool writingButton() const;
+	QPushButton *buildWritingButton();
+	QWidget *buildWritingBar();
+	void refreshWriting();
+	void turnWriting(bool on);
+	void chooseWriting(QWidget *from);
+	void writeTranslated(const QString &to = {}, bool agreed = false);
+	void stopWriting();
+	void putInField(const QString &key, const QString &text);
+	void writingRefused(const QString &chat, const QString &code, const QString &to, const QString &from);
 	QPushButton *translateButton = nullptr;
 	QPushButton *translationSettingsButton = nullptr;
 	QPushButton *languagesButton = nullptr;

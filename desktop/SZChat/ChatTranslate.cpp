@@ -463,6 +463,21 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 		: tr("Now turn on “Translate this chat” in the chats you want."), u"meta"_q, true);
 	rest->addWidget(chats);
 
+	// Whoever reads Chinese gets the others translated.
+	const auto writes = canWriteTranslated();
+	const auto only = new QWidget();
+	const auto onlyBox = new QVBoxLayout(only);
+	onlyBox->setContentsMargins(0, 0, 0, 0);
+	onlyBox->setSpacing(st::gap);
+	const auto chinese = settingCheck(onlyBox, u"translateChinese"_q, tr("Only translate messages with Chinese characters"), flag(now, "chinese"));
+	onlyBox->addWidget(label(tr("Messages in other languages stay as they are. You can still translate one from its menu."), u"meta"_q, true));
+	rest->addWidget(only);
+	const auto whenWriting = settingCheck(rest, u"translateWritingOn"_q, tr("Translate button when writing"), writingButton());
+	const auto buttonNote = label(tr("Left of the paperclip. It puts your message into the other person’s language. You see it before you send it."), u"meta"_q, true);
+	rest->addWidget(buttonNote);
+	whenWriting->setVisible(writes);
+	buttonNote->setVisible(writes);
+
 	rest->addWidget(label(tr("Never translate"), u"section"_q));
 	rest->addWidget(label(tr("Languages you read yourself."), u"meta"_q, true));
 	const auto never = new QListWidget();
@@ -500,6 +515,7 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 	const auto update = [=, this] {
 		const auto engine = engines->currentData().toString();
 		more->setVisible(on->isChecked());
+		only->setVisible(writes && !to->currentData().toString().startsWith(u"zh"));
 		about->setText(engineNote(engine));
 		service->setVisible(engine == u"openrouter");
 		chats->setVisible(translation.single ? !all->isChecked()
@@ -541,6 +557,7 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 			if (!mine(item) && item->checkState() == Qt::Checked) languages.append(item->data(Qt::UserRole).toString());
 		}
 		fields.insert(u"never"_q, languages);
+		if (writes && !fields[u"to"].toString().startsWith(u"zh")) fields.insert(u"chinese"_q, chinese->isChecked());
 		auto title = QString();
 		auto body = QString();
 		auto yes = QString();
@@ -576,6 +593,7 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 			fields.insert(u"agreed"_q, true);
 		}
 		if (const auto entered = key->text().trimmed(); engine == u"openrouter" && !entered.isEmpty()) keepKey(entered);
+		if (writes) QSettings().setValue(keptKey("translateWriting"), whenWriting->isChecked());
 		saveTranslation(fields);
 	});
 	update();

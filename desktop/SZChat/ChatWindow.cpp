@@ -525,6 +525,7 @@ void ChatWindow::State::dropDrafts() {
 	saveDrafts();
 	draftAccount.clear();
 	drafts.clear();
+	stopWriting();
 	replyThreads.clear();
 	sendingReplies.clear();
 	if (assistantComposer) assistantComposer->clear();
@@ -594,6 +595,7 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	if (keepDrafts) {
 		// No answer will come for these. Their tokens stay, so sending again cannot post twice.
 		for (auto &draft : drafts) draft.sending = false;
+		stopWriting();
 	} else {
 		dropDrafts();
 	}

@@ -369,6 +369,10 @@ void ChatWindow::State::loadDrafts() {
 		draft.nonce = str(data, "token");
 		draft.quote = obj(data, "quote");
 		draft.mentions = data[u"mentions"].toArray();
+		const auto own = obj(data, "own");
+		draft.own = str(own, "text");
+		draft.ownTo = str(own, "to");
+		draft.doubtful = flag(own, "uncertain");
 		for (const auto path : data[u"files"].toArray()) draft.paths.append(keptPath(path.toString(), false));
 		// Up to version 44 a channel had a place of its own.
 		const auto old = it.key().startsWith(u"c/"_q);
@@ -386,8 +390,12 @@ void ChatWindow::State::saveDrafts() {
 		if (!draft.editing.isEmpty() || (draft.text.isEmpty() && draft.paths.isEmpty())) continue;
 		auto files = QJsonArray();
 		for (const auto &path : draft.paths) files.append(keptPath(path, true));
-		all.insert(it.key(), QJsonObject{ { u"text"_q, draft.text }, { u"token"_q, draft.nonce },
-			{ u"quote"_q, draft.quote }, { u"files"_q, files }, { u"mentions"_q, draft.mentions } });
+		auto row = QJsonObject{ { u"text"_q, draft.text }, { u"token"_q, draft.nonce },
+			{ u"quote"_q, draft.quote }, { u"files"_q, files }, { u"mentions"_q, draft.mentions } };
+		if (!draft.own.isEmpty()) {
+			row.insert(u"own"_q, QJsonObject{ { u"text"_q, draft.own }, { u"to"_q, draft.ownTo }, { u"uncertain"_q, draft.doubtful } });
+		}
+		all.insert(it.key(), row);
 	}
 	const auto bytes = all.isEmpty() ? QByteArray() : QJsonDocument(all).toJson(QJsonDocument::Compact);
 	if (bytes == savedDrafts) return;

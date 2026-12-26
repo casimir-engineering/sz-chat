@@ -138,9 +138,12 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 	connect(mentions.box, &QListWidget::itemClicked, this, &State::takeSuggestion);
 	written->addWidget(mentions.box);
 
+	written->addWidget(buildWritingBar());
+
 	composerBar = panel(u"composerBar"_q);
 	const auto inputs = new QHBoxLayout(composerBar);
 	inputs->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
+	inputs->addWidget(buildWritingButton());
 	attach = iconButton(u"attach"_q, tr("Attach files"), u"attach"_q);
 	connect(attach, &QPushButton::clicked, this, &State::attachFiles);
 	inputs->addWidget(attach);
@@ -167,6 +170,9 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 		auto &draft = drafts[draftKey];
 		draft.text = composer->toPlainText();
 		draft.nonce.clear();
+		if (writing.key == draftKey && draft.text != writing.asked) stopWriting();
+		// Nothing is left of the translation, or it was undone in the field.
+		if (draft.text.trimmed().isEmpty() || draft.text == draft.own) draft.forgetOwn();
 		refreshComposer();
 		suggestMembers();
 		tellTyping(composer->toPlainText().isEmpty() ? u"none"_q : u"text"_q);
@@ -320,6 +326,7 @@ void ChatWindow::State::refreshComposer() {
 	voice.start->setEnabled(allowed && !draft.sending);
 	sendButton->setVisible(!speak);
 	refreshExtras();
+	refreshWriting();
 }
 
 void ChatWindow::State::attachFiles() {
@@ -536,6 +543,7 @@ void ChatWindow::State::sendDraft() {
 			if (!whole) command = u"send_files"_q;
 		}
 	}
+	if (writing.key == key) stopWriting();
 	draft.sending = true;
 	const auto sent = draft.text;
 	mentions.box->hide();
@@ -551,6 +559,7 @@ void ChatWindow::State::sendDraft() {
 				current.paths.clear();
 				current.quote = {};
 				current.editing.clear();
+				current.forgetOwn();
 			}
 			showDraft(key);
 			refreshList();
