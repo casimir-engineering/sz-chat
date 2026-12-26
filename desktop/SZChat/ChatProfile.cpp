@@ -70,8 +70,10 @@ private:
 
 };
 
+}
+
 // Black on white, in the dark too: many cameras don’t find it otherwise.
-QImage codePicture(const QString &text, int side) {
+QImage ChatUi::codePicture(const QString &text, int side) {
 	const auto code = ChatImageScan::code(text);
 	if (code.isNull()) return {};
 	const auto across = code.width() + 2 * kQuiet;
@@ -80,8 +82,6 @@ QImage codePicture(const QString &text, int side) {
 	result.fill(Qt::white);
 	QPainter(&result).drawImage(QRect(kQuiet * square, kQuiet * square, code.width() * square, code.height() * square), code);
 	return result;
-}
-
 }
 
 QImage ChatUi::animalPicture(const QJsonObject &avatar, int side) {

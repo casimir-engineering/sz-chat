@@ -148,6 +148,8 @@ private:
 	void showMatches();
 	void selectMatch(int step);
 	void jumpToMessage(QJsonObject hit = {});
+	void openQuoted(const QJsonObject &item);
+	int quoteTurn = 0; // The last click on an answered message counts.
 	void replaceHistory(QString key, QJsonObject data);
 	void installCalls(QVBoxLayout *layout, QWidget *content);
 	void updateCalls(const QJsonObject &state);
@@ -465,6 +467,10 @@ private:
 	[[nodiscard]] bool onLinkDot(QPoint point) const;
 	void buildLink();
 	void aboutLink(const QString &app);
+	void tellTabCode(int index);
+	void showTabCode(const QString &app);
+	QPointer<QLabel> tabNote; // Under a tab, for a moment.
+	std::function<void()> tabCode; // While the code of a linked app is open.
 	void refreshLink();
 	void answerNeed(const QString &app);
 	void renderConnections();

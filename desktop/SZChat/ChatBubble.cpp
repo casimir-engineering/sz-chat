@@ -1267,9 +1267,9 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		column->addWidget(who, 0, bare ? Qt::AlignLeft : Qt::Alignment());
 	}
 	if (!tile && (!quote.text.isEmpty() || !quote.sender.isEmpty())) {
-		const auto box = new QuoteBox(quote, !quote.item.isEmpty());
+		const auto box = new QuoteBox(quote, action != nullptr);
 		QObject::connect(box, &QAbstractButton::clicked, card, [=] {
-			action(u"open_quote"_q, {{ u"item_id"_q, quote.item }});
+			action(u"open_quote"_q, {});
 		});
 		column->addWidget(box);
 	}

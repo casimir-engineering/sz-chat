@@ -277,6 +277,7 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	});
 	// The open tab leads back out of its folders.
 	connect(appTabs, &QTabBar::tabBarClicked, this, [this](int index) {
+		tellTabCode(index);
 		if (index < 0 || index != appTabs->currentIndex()) return;
 		const auto key = appTabs->tabData(index).toString();
 		if (key != currentFolder) chooseFolder(key);
@@ -298,6 +299,9 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 			menu->addSeparator();
 		}
 		const auto source = str(app, "app_id");
+		if (!str(app, "contact_code").isEmpty()) {
+			menu->addAction(tr("Show your QR code"), this, [=, this] { showTabCode(source); })->setObjectName(u"tabCodeAction"_q);
+		}
 		if (const auto state = str(linkOf(source), "state"); !state.isEmpty() && state != u"needs_you") {
 			menu->addAction(tr("About the connection"), this, [=, this] { aboutLink(source); })->setObjectName(u"aboutLinkAction"_q);
 		}
