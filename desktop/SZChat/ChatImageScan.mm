@@ -24,15 +24,26 @@ VNDetectBarcodesRequest *codeRequest() {
 	return qr;
 }
 
+QRectF placeOf(CGRect box) {
+	return { box.origin.x, 1. - box.origin.y - box.size.height, box.size.width, box.size.height };
+}
+
 void readCodes(VNDetectBarcodesRequest *qr, Result &result) {
 	for (VNBarcodeObservation *item in qr.results) {
 		auto *payload = item.payloadStringValue;
-		if (payload.length) result.codes.push_back(QString::fromNSString(payload));
+		if (payload.length) {
+			result.codes.push_back(QString::fromNSString(payload));
+			result.places.push_back({ result.codes.back(), placeOf(item.boundingBox) });
+		}
 		else result.unreadable = true;
 	}
 	result.codes.removeDuplicates();
 }
 
+}
+
+bool readsText() {
+	return true;
 }
 
 Result recognize(const QByteArray &data, bool withText) {
@@ -42,7 +53,7 @@ Result recognize(const QByteArray &data, bool withText) {
 		// Respect EXIF orientation, including mirrored captures.
 		const auto source = CGImageSourceCreateWithData(
 			(__bridge CFDataRef)data.toNSData(), nullptr);
-		if (!source) return { {}, {}, true };
+		if (!source) return { .failed = true };
 		const auto image = CGImageSourceCreateThumbnailAtIndex(source, 0,
 			(__bridge CFDictionaryRef)@{
 				(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
@@ -50,7 +61,7 @@ Result recognize(const QByteArray &data, bool withText) {
 				(id)kCGImageSourceThumbnailMaxPixelSize: @4096,
 			});
 		CFRelease(source);
-		if (!image) return { {}, {}, true };
+		if (!image) return { .failed = true };
 		auto *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
 		CGImageRelease(image);
 		auto *qr = codeRequest();
@@ -60,7 +71,6 @@ Result recognize(const QByteArray &data, bool withText) {
 		ocr.usesLanguageCorrection = NO;
 		result.failed = ![handler performRequests:(withText ? @[qr, ocr] : @[qr]) error:nil];
 		readCodes(qr, result);
-		QStringList lines;
 		for (VNRecognizedTextObservation *item in ocr.results) {
 			bool insideQR = false;
 			const auto bounds = item.boundingBox;
@@ -72,10 +82,16 @@ Result recognize(const QByteArray &data, bool withText) {
 				}
 			}
 			if (insideQR) continue;
-			auto *value = [item topCandidates:1].firstObject.string;
-			if (value.length) lines.push_back(QString::fromNSString(value));
+			VNRecognizedText *best = [item topCandidates:1].firstObject;
+			if (!best.string.length) continue;
+			auto line = Line{ QString::fromNSString(best.string), placeOf(bounds) };
+			for (auto i = 0; i != line.text.size(); ++i) {
+				auto *letter = [best boundingBoxForRange:NSMakeRange(i, 1) error:nil];
+				line.letters.push_back(letter ? placeOf(letter.boundingBox) : QRectF());
+			}
+			result.text += (result.text.isEmpty() ? QString() : QStringLiteral("\n")) + line.text;
+			result.lines.push_back(line);
 		}
-		result.text = lines.join('\n');
 		return result;
 	}
 }

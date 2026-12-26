@@ -2,6 +2,8 @@
 
 #include <QByteArray>
 #include <QImage>
+#include <QList>
+#include <QRectF>
 #include <QStringList>
 
 #include <functional>
@@ -9,14 +11,30 @@
 
 namespace ChatImageScan {
 
+// Places are parts of the upright picture: 0, 0 is its top left corner and 1, 1 its bottom right one.
+struct Line {
+	QString text;
+	QRectF rect;
+	QList<QRectF> letters; // One for each QChar, or none where they aren’t known.
+};
+
+struct Code {
+	QString text;
+	QRectF rect;
+};
+
 struct Result {
 	QString text;
 	QStringList codes;
+	QList<Line> lines;
+	QList<Code> places; // Where the codes are.
 	bool failed = false;
 	bool unreadable = false;
 };
 
 Result recognize(const QByteArray &data, bool withText = true);
+// Whether text can be read here, or only codes.
+bool readsText();
 bool copy(const QString &value);
 // A QR code for this text, one pixel for each of its squares, with nothing around it.
 QImage code(const QString &text);

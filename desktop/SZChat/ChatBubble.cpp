@@ -66,7 +66,8 @@ QString signOf(const QJsonObject &item) {
 	const auto status = obj(item, "status");
 	const auto state = status.isEmpty() ? str(item, "state") : str(status, "state");
 	const auto sent = status.contains(u"sent"_q) ? status.value(u"sent"_q) : item.value(u"sent"_q);
-	if (state == u"failed" || state == u"declined") return u"failed"_q;
+	// One’s own file that was sent from another device, but can’t be fetched here, did arrive.
+	if ((state == u"failed" && !sent.toBool()) || state == u"declined") return u"failed"_q;
 	if (state == u"cancelled") return {};
 	if (flag(item, "read")) return u"read"_q;
 	if (state == u"delivered" || state == u"sent" || state == u"accepted_by_owner" || sent.toBool()) return u"sent"_q;
@@ -1476,7 +1477,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	const auto status = statusWords(item);
 	const auto state = str(obj(item, "status"), "state");
 	// The sign says it. Only what one can’t see from it stays in words: why not, and when.
-	auto meta = sign == u"sent" || sign == u"read" || (sign == u"waiting" && state != u"queued" && str(item, "kind") != u"transfer") ? QString() : status;
+	auto meta = ((sign == u"sent" || sign == u"read") && str(item, "state") != u"failed") || (sign == u"waiting" && state != u"queued" && str(item, "kind") != u"transfer") ? QString() : status;
 	if (placed || ((image || voice) && (album || !path.isEmpty()) && !mine)) meta.clear();
 	// SZ Chat’s own folder: its name tells a person nothing.
 	if (!mine && QDir::fromNativeSeparators(path).contains(u"/SZChat/Friends/"_q)) meta.clear();

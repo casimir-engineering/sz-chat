@@ -1,0 +1,89 @@
+"""Text and QR codes on a picture itself: found, selected, copied, and what a code says.
+
+photo_text.py <new installer> <helper> <folder>"""
+
+import pathlib
+import sys
+
+sys.argv.insert(1, sys.argv[1])
+source = pathlib.Path(__file__).with_name("translate.py").read_text(encoding="utf-8")
+exec(compile(source[source.index("import os"):source.index('@step("menu")')], "translate.py", "exec"))
+import qrcode
+from PIL import ImageDraw, ImageFont
+
+subprocess.run(["powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Runtime.WindowsRuntime; "
+                "[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]::AvailableRecognizerLanguages | % { 'RESULT Windows reads ' + $_.LanguageTag }"])
+
+
+def clipboard():
+    return subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
+
+
+def picture(name, words, code=None, turned=False):
+    image = Image.new("RGB", (1400, 900), "white")
+    draw = ImageDraw.Draw(image)
+    for n, line in enumerate(words):
+        draw.text((80, 80 + n * 90), line, fill="black", font=ImageFont.truetype("arial.ttf", 56))
+    if code:
+        image.paste(qrcode.make(code).convert("RGB").resize((400, 400)), (900, 450))
+    path = work / name
+    exif = Image.Exif()
+    if turned:  # as a phone held upright saves it
+        image = image.rotate(90, expand=True)
+        exif[274] = 6
+    image.save(path, exif=exif, quality=92)
+    return path
+
+
+def look(path):
+    bo.ask("send_files", conversation_id=chat, client_token=secrets.token_hex(16), files=[{"path": str(path), "display_name": path.name}])
+    time.sleep(8)
+    edge = screen.window().element_info.rectangle.left
+    found = [w for w in parts(control_type="Button") if w.is_visible() and w.element_info.rectangle.left > edge + 330 and w.element_info.rectangle.width() > 100 and w.element_info.rectangle.height() > 100]
+    found[-1].click_input()
+    time.sleep(2)
+    say("button:", [w.element_info.name for w in there("scanImage")])
+    click("scanImage")
+    time.sleep(6)
+    say("says:", [w.element_info.name for w in there("scanStatus")])
+    shot(path.stem)
+    keyboard.send_keys("^a")
+    time.sleep(0.5)
+    shot(path.stem + "-selected")
+    subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value none"])
+    keyboard.send_keys("^c")
+    time.sleep(1)
+    say("copied:", repr(clipboard()))
+
+
+@step("text and a code")
+def _():
+    look(picture("sign.jpg", ["Meet at the harbour at ten", "Bring water and a hat"], "https://example.com/walk"))
+    view = there("photoView")[0].element_info.rectangle
+    scale = min(view.width() / 1400, view.height() / 900, 1)
+    screen.mouse.click("left", (int(view.mid_point().x + 400 * scale), int(view.mid_point().y + 200 * scale)))
+    time.sleep(1.5)
+    shot("code")
+    say("the code:", [w.element_info.name for n in ("copyQR", "openQR") for w in there(n)])
+    keyboard.send_keys("{ESC}")
+    time.sleep(0.5)
+    keyboard.send_keys("{ESC}")
+    time.sleep(1)
+
+
+@step("a photo that lies on its side")
+def _():
+    look(picture("turned.jpg", ["Pier four opens at noon"], "table 12", turned=True))
+    keyboard.send_keys("{ESC}")
+    time.sleep(1)
+
+
+@step("nothing to read")
+def _():
+    look(picture("empty.jpg", []))
+    keyboard.send_keys("{ESC}")
+
+
+bo.stop()
+say("FAILED: " + ", ".join(failed) if failed else "all steps done")
+os._exit(0)
