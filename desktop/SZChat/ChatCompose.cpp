@@ -79,7 +79,6 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 	const auto written = new QVBoxLayout(writer);
 	written->setContentsMargins(0, 0, 0, 0);
 	written->setSpacing(0);
-	chat->addWidget(buildCompareLine());
 	chat->addWidget(writer);
 	extraBar = panel();
 	extraBar->setObjectName(u"extraBar"_q);
@@ -265,7 +264,6 @@ void ChatWindow::State::refreshExtras() {
 
 void ChatWindow::State::refreshComposer() {
 	if (!draftAccount.isEmpty()) draftTimer.start();
-	refreshCompareLine();
 	// A linked app sends the signs as they are, unless it says otherwise.
 	composer->useStyles(!linkedChat() || channelChat() || can("format"));
 	const auto entry = obj(conversation, "composer");
