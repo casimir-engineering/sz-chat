@@ -21,6 +21,15 @@ def handle(action):
 threading.Thread(target=app.serve, args=(handle,), daemon=True).start()
 
 
+def wait(check, seconds):
+    began = time.monotonic()
+    while time.monotonic() - began < seconds:
+        if check():
+            return round(time.monotonic() - began, 1)
+        time.sleep(0.2)
+    return None
+
+
 def write(text):
     click("composer")
     screen.typed(text)
