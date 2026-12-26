@@ -25,8 +25,13 @@ def rows():
     return [w for w in parts(control_type="Button") if w.is_visible() and 0 <= w.element_info.rectangle.left - edge < 60 and w.element_info.rectangle.width() > 200]
 
 
+def row(name):
+    """The folder's row names the chat in it too."""
+    return [w for w in rows() if name in w.element_info.name and (name == "Boats" or "Boats" not in w.element_info.name)]
+
+
 def menu_of(name):
-    next(w for w in rows() if w.element_info.name.startswith(name)).click_input(button="right", coords=(90, 20))
+    row(name)[0].click_input(button="right", coords=(90, 20))
     time.sleep(1)
 
 
@@ -48,8 +53,8 @@ def heard(text):
 
 
 def inside():
-    if not [r for r in rows() if r.element_info.name.startswith("Bo Lindgren")]:
-        next(w for w in rows() if w.element_info.name.startswith("Boats")).click_input()
+    if not row("Bo Lindgren"):
+        row("Boats")[0].click_input()
         time.sleep(1.5)
 
 
@@ -99,7 +104,7 @@ def _():
 @step("on its page")
 def _():
     inside()
-    next(w for w in rows() if w.element_info.name.startswith("Bo Lindgren")).click_input(coords=(90, 20))
+    row("Bo Lindgren")[0].click_input(coords=(90, 20))
     time.sleep(1)
     click("title")
     time.sleep(2)
