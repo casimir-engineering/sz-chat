@@ -274,6 +274,11 @@ impl RelayNetworkChangeSender {
         self.send_relay_actor(RelayActorMessage::CheckConnectionAfterNetworkChange);
     }
 
+    /// szf: see `crate::szf`, change 19.
+    pub(super) fn reopen(&self) {
+        self.send_relay_actor(RelayActorMessage::Reopen);
+    }
+
     pub(super) fn rebind(&self) -> io::Result<()> {
         self.send_relay_actor(RelayActorMessage::MaybeCloseRelaysOnRebind);
 

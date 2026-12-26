@@ -724,6 +724,8 @@ enum UpdateReason {
     LinkChangeMajor,
     LinkChangeMinor,
     RelayMapChange,
+    // szf: a fresh look for the outside IPv4 address (`crate::szf`, change 15).
+    Fresh,
 }
 
 impl UpdateReason {
@@ -759,6 +761,8 @@ impl DirectAddrUpdateState {
             Ok(net_reporter) => {
                 self.run(why, if_state, net_reporter);
             }
+            // szf: a full look that waits stays one (`crate::szf`, change 15).
+            Err(_) if why == UpdateReason::Fresh && self.want_update.is_some_and(UpdateReason::is_major) => {}
             Err(_) => {
                 let _ = self.want_update.insert(why);
             }
@@ -804,6 +808,10 @@ impl DirectAddrUpdateState {
         self.sock.metrics.net_report.portmap_attempts.inc();
         self.port_mapper.procure_mapping();
 
+        #[cfg(not(wasm_browser))]
+        if why == UpdateReason::Fresh {
+            net_reporter.forget_v4();
+        }
         trace!("requesting net_report report");
         let sock = self.sock.clone();
 
@@ -1309,6 +1317,23 @@ impl EndpointInner {
             .ok();
     }
 
+    /// szf: tries go out from another port (`crate::szf`, change 15).
+    pub(crate) async fn try_elsewhere(&self) -> Option<u16> {
+        let (tx, rx) = oneshot::channel();
+        self.actor_sender.send(ActorMessage::TryElsewhere(tx)).await.ok()?;
+        rx.await.ok()
+    }
+
+    /// szf: relay connections go out another way (`crate::szf`, change 19).
+    pub(crate) async fn relays_moved(&self) {
+        self.actor_sender.send(ActorMessage::RelaysMoved).await.ok();
+    }
+
+    /// szf: the sockets go out another way (`crate::szf`, change 14).
+    pub(crate) async fn sockets_moved(&self) {
+        self.actor_sender.send(ActorMessage::SocketsMoved).await.ok();
+    }
+
     /// Resolves an [`EndpointAddr`] to an [`EndpointIdMappedAddr`] to connect to via [`EndpointInner::endpoint`].
     ///
     /// This starts a `RemoteStateActor` for the remote if not running already, and then checks
@@ -1402,6 +1427,12 @@ enum ActorMessage {
     DirectAddrRefresh,
     // szf: also outside iroh's tests (`crate::szf`, change 3).
     ForceNetworkChange(bool),
+    // szf: the sockets go out another way (`crate::szf`, change 14).
+    SocketsMoved,
+    // szf: relay connections go out another way (`crate::szf`, change 19).
+    RelaysMoved,
+    // szf: tries go out from another port, whose number is told (`crate::szf`, change 15).
+    TryElsewhere(oneshot::Sender<u16>),
 }
 
 /// State for polling until a default route is available after a network change.
@@ -1512,6 +1543,17 @@ impl Actor {
         // ensure we are doing an initial publish of our addresses
         self.sock.publish_my_addr();
 
+        // szf: `crate::szf`, change 18.
+        if let Some(url) = self.only_relay() {
+            self.transports_network_change.relay_is_home(url);
+        }
+
+        // szf: `crate::szf`, change 16.
+        #[cfg(not(wasm_browser))]
+        let outside = self.transports_network_change.outside();
+        #[cfg(wasm_browser)]
+        let outside: Option<Arc<crate::szf::Outside>> = None;
+
         while !shutdown_token.is_cancelled() {
             self.sock.metrics.socket.actor_tick_main.inc();
             let portmap_watcher_changed = portmap_watcher.changed();
@@ -1571,6 +1613,14 @@ impl Actor {
                         Err(_) => {
                             warn!("net report watcher stopped");
                         }
+                    }
+                }
+                // szf: an outside address came (`crate::szf`, change 16).
+                () = crate::szf::outside_news(outside.as_deref()) => {
+                    #[cfg(not(wasm_browser))]
+                    {
+                        let report = self.sock.net_report.get().0;
+                        self.update_direct_addresses(report.as_ref());
                     }
                 }
                 reason = self.direct_addr_done_rx.recv() => {
@@ -1777,6 +1827,10 @@ impl Actor {
     }
 
     fn handle_relay_map_change(&mut self) {
+        // szf: `crate::szf`, change 18.
+        if let Some(url) = self.only_relay() {
+            self.transports_network_change.relay_is_home(url);
+        }
         self.re_stun(UpdateReason::RelayMapChange);
     }
 
@@ -1802,6 +1856,14 @@ impl Actor {
             }
         }
 
+        // szf: where the relay did not say it last time, or the socket is another one (`crate::szf`, change 16).
+        #[cfg(not(wasm_browser))]
+        {
+            let told = self.sock.net_report.get().0.is_some_and(|report| report.global_v4.is_some());
+            if !told || why == UpdateReason::Fresh || why.is_major() {
+                self.transports_network_change.ask_outside(told || why != UpdateReason::Periodic);
+            }
+        }
         self.direct_addr_update_state
             .schedule_run(why, state.into());
     }
@@ -1833,6 +1895,20 @@ impl Actor {
             // szf: also outside iroh's tests (`crate::szf`, change 3).
             ActorMessage::ForceNetworkChange(is_major) => {
                 self.handle_network_change(is_major);
+            }
+            // szf: a full look for the outside addresses, the sockets kept as they are (`crate::szf`, change 14).
+            ActorMessage::TryElsewhere(port) => match self.transports_network_change.try_elsewhere() {
+                Some(Ok(opened)) => {
+                    port.send(opened).ok();
+                    self.re_stun(UpdateReason::Fresh);
+                }
+                Some(Err(err)) => warn!("no second IPv4 socket: {err:?}"),
+                None => {}
+            },
+            ActorMessage::RelaysMoved => self.transports_network_change.reopen_relays(),
+            ActorMessage::SocketsMoved => {
+                self.re_stun(UpdateReason::LinkChangeMajor);
+                self.notify_quic_network_change(false);
             }
         }
     }
@@ -1902,6 +1978,11 @@ impl Actor {
                     .entry(global_v6.into())
                     .or_insert((DirectAddrType::Qad, None));
             }
+        }
+
+        // szf: the outside address the application's servers saw (`crate::szf`, change 16).
+        if let Some(outside) = self.transports_network_change.outside().and_then(|o| o.address()) {
+            addrs.entry(outside).or_insert((DirectAddrType::Qad, None));
         }
 
         self.collect_local_addresses(&mut addrs);
@@ -1997,6 +2078,12 @@ impl Actor {
         }
     }
 
+    /// szf: the relay, where there is one alone: home without being measured first (`crate::szf`, change 18).
+    fn only_relay(&self) -> Option<RelayUrl> {
+        let mut urls = self.sock.relay_map.urls::<Vec<_>>();
+        if urls.len() == 1 { urls.pop() } else { None }
+    }
+
     fn handle_net_report_report(&mut self, mut report: Option<net_report::Report>) {
         if let Some(ref mut r) = report {
             self.sock.ipv6_reported.store(r.udp_v6, Ordering::Relaxed);
@@ -2008,6 +2095,10 @@ impl Actor {
                 && relay_map.contains(&my_relay)
             {
                 r.preferred_relay.replace(my_relay);
+            }
+            if r.preferred_relay.is_none() {
+                // szf: `crate::szf`, change 18.
+                r.preferred_relay = self.only_relay();
             }
 
             // Notify all transports

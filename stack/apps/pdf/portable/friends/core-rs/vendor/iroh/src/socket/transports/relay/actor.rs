@@ -181,6 +181,8 @@ enum ActiveRelayMessage {
     CheckConnection { local_ips: Vec<IpAddr> },
     /// Sets this relay as the home relay, or not.
     SetHomeRelay(bool),
+    /// szf: connections go out another way: this one opens anew (`crate::szf`, change 19).
+    Reopen,
     #[cfg(test)]
     GetLocalAddr(oneshot::Sender<Option<SocketAddr>>),
     #[cfg(test)]
@@ -246,6 +248,8 @@ enum RunError {
     PingTimeout,
     #[error("Local IP no longer valid")]
     LocalIpInvalid,
+    #[error("Connections go out another way")]
+    Moved,
     #[error("No local address")]
     LocalAddrMissing,
     #[error("Stream closed by server.")]
@@ -406,6 +410,9 @@ impl ActiveRelayActor {
                         debug!("Inbox closed, shutdown.");
                         return false;
                     };
+                    if matches!(msg, ActiveRelayMessage::Reopen) {
+                        return true;
+                    }
                     self.handle_msg_while_disconnected(msg);
                 }
                 _ = &mut self.inactive_timeout, if !self.is_home_relay => {
@@ -423,7 +430,7 @@ impl ActiveRelayActor {
             ActiveRelayMessage::SetHomeRelay(is_home) => {
                 self.set_home_relay(is_home);
             }
-            ActiveRelayMessage::CheckConnection { .. } => {}
+            ActiveRelayMessage::CheckConnection { .. } | ActiveRelayMessage::Reopen => {}
             #[cfg(test)]
             ActiveRelayMessage::GetLocalAddr(sender) => {
                 sender.send(None).ok();
@@ -542,7 +549,11 @@ impl ActiveRelayActor {
                         debug!("Inbox closed, shutdown.");
                         break None;
                     };
-                    self.handle_msg_while_disconnected(msg);
+                    if matches!(msg, ActiveRelayMessage::Reopen) {
+                        dialing_fut.set(self.dial_relay());
+                    } else {
+                        self.handle_msg_while_disconnected(msg);
+                    }
                 }
                 _ = send_datagram_flush.tick() => {
                     self.reset_inactive_timeout();
@@ -678,6 +689,7 @@ impl ActiveRelayActor {
                                     .set_status(&self.url, RelayConnectionState::Connected);
                             }
                         }
+                        ActiveRelayMessage::Reopen => break Err(e!(RunError::Moved)),
                         ActiveRelayMessage::CheckConnection { local_ips } => {
                             match client_stream.local_addr() {
                                 Some(addr) if local_ips.contains(&addr.ip()) => {
@@ -971,6 +983,8 @@ pub(super) enum RelayActorMessage {
     /// Sent after a major network change to detect broken connections faster
     /// using RTT-based timeouts instead of the default 5s ping timeout.
     CheckConnectionAfterNetworkChange,
+    /// szf: every relay connection opens anew (`crate::szf`, change 19).
+    Reopen,
 }
 
 #[derive(Debug, Clone)]
@@ -1271,6 +1285,10 @@ impl RelayActor {
             }
             RelayActorMessage::CheckConnectionAfterNetworkChange => {
                 self.check_connection_after_network_change().await;
+            }
+            RelayActorMessage::Reopen => {
+                let sends = self.active_relays.values().map(|relay| relay.inbox_addr.send(ActiveRelayMessage::Reopen));
+                n0_future::join_all(sends).await;
             }
         }
     }

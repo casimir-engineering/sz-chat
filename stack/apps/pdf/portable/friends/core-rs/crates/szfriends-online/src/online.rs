@@ -509,6 +509,12 @@ impl World {
             Input::CheckHost => self.host.check(),
             Input::MembershipChanged => self.host.membership_changed(),
             Input::StunResolved(servers) => {
+                // A lookup that fails (a VPN that carries nothing) leaves those known before.
+                if servers.is_empty() && self.driver.context.stun_primary.is_some() {
+                    return;
+                }
+                #[cfg(feature = "quic")]
+                szfriends_iroh::set_outside_servers(servers.clone());
                 self.driver.context.stun_primary = servers.first().copied();
                 self.driver.context.stun_secondary = servers.get(1).copied();
                 self.driver.context.measure_nat_class();

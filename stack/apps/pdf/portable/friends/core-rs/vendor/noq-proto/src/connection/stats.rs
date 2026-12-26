@@ -282,6 +282,8 @@ pub struct PathStats {
     pub current_mtu: u16,
     /// szf: the path answers nothing while another one answers, so it carries nothing now.
     pub szf_quiet: bool,
+    /// szf: there was more to send than the path takes when it was last asked.
+    pub szf_full: bool,
 }
 
 /// Connection statistics.
@@ -346,6 +348,7 @@ impl core::ops::Add<PathStats> for ConnectionStats {
             black_holes_detected: _,
             current_mtu: _,
             szf_quiet: _,
+            szf_full: _,
         } = rhs;
         Self {
             udp_tx: self.udp_tx + udp_tx,
@@ -385,6 +388,7 @@ impl core::ops::AddAssign<PathStats> for ConnectionStats {
             black_holes_detected: _,
             current_mtu: _,
             szf_quiet: _,
+            szf_full: _,
         } = rhs;
         let Self {
             udp_tx,

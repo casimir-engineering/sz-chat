@@ -181,7 +181,9 @@ impl State {
     }
 
     pub(super) fn dial_frame(&mut self, link: u64, id: [u8; 16], step: u8, data: &[u8], unanswered: bool) {
-        if !matches!(step, PULSE | ACCEPT | END) {
+        // Sound, a report on pictures or the offer for media: they answered, whatever became of the word itself.
+        let runs = super::connected(step);
+        if !runs && !matches!(step, PULSE | ACCEPT | END) {
             return;
         }
         let Some(d) = self.calls.dial.as_ref() else { return };
@@ -211,6 +213,10 @@ impl State {
             d.ringing.retain(|other, (device, _)| *other == link || *device != peer);
         }
         self.calls.current = self.calls.dial.as_mut().unwrap().ringing.remove(&link).map(|(_, call)| call);
+        if runs {
+            crate::log!("call: they answered, though the word itself did not come");
+            self.leg_frame(link, id, ACCEPT, &[]);
+        }
         self.leg_frame(link, id, step, data);
         if let Some(device) = self.calls.current.as_ref().filter(|c| c.phase == Phase::Active).map(|c| c.device) {
             self.cancel_dial(Some(device));

@@ -22,6 +22,7 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use szfriends_core::intents::IntentError;
 use szfriends_core::store::quotes::words_with_file;
@@ -172,6 +173,8 @@ pub(crate) struct Translate {
     rest_at: std::cell::Cell<Option<f64>>,
     /// What the person wrote and wants in another language.
     draft: Option<draft::Draft>,
+    /// A connection to our server opened for such a text while they write.
+    near: Option<draft::Near>,
 }
 
 const SCHEMA: &str = "
@@ -1273,6 +1276,7 @@ impl State {
     /// again, or once there is a network (`there`).
     pub(super) fn translate_network_changed(&mut self, there: bool) {
         self.translate.http = None;
+        self.translate.near = None;
         self.translate_draft_ends("offline", |draft| draft.is_with_us());
         // Dropped, it is cancelled, and its connection is not kept.
         if let Some(mut out) = self.translate.out.take_if(|out| out.cancel.is_some()) {
@@ -1289,21 +1293,31 @@ impl State {
         }
         let config = self.translate.relay.as_ref()?;
         let sealed = relay::seal(config, pieces)?;
-        self.translate_ask_us(sealed, move |state, answer| state.translate_relayed(id, answer))
+        self.translate_ask_us(sealed, false, move |state, answer| state.translate_relayed(id, answer))
     }
 
-    /// Asks our server, off the service's thread, and hands its answer to `then`.
+    /// Asks our server, off the service's thread, and hands its answer to `then`. For a `draft` there may be a connection.
     fn translate_ask_us(
         &mut self,
         sealed: relay::Sealed,
+        draft: bool,
         then: impl FnOnce(&mut State, std::result::Result<Vec<String>, relay::Refusal>) + Send + 'static,
     ) -> Option<Cancel> {
         let config = self.translate.relay.as_ref()?;
         let kept = self.translate.http.take().filter(|(.., since)| (unix_now() - since).abs() < QUIET);
-        let (mut http, cancel) = kept.map_or_else(|| config.client(), |(http, cancel, _)| (http, cancel));
+        let near = self.translate.near.take_if(|near| draft && kept.is_none() || !near.is_fresh());
+        let near = near.filter(draft::Near::is_fresh);
+        let (mut http, cancel) = match (kept, &near) {
+            (Some((http, cancel, _)), _) => (http, cancel),
+            (None, Some(near)) => near.client(config),
+            (None, None) => config.client(),
+        };
         let (input, back) = (self.input.clone(), cancel.clone());
         let work = move || {
             let began = Instant::now();
+            if let Some(opened) = near.and_then(draft::Near::opened) {
+                http = opened;
+            }
             let mut answer = relay::ask(&mut http, &sealed);
             if matches!(answer, Err(("offline", _))) && began.elapsed() < REFUSED {
                 std::thread::sleep(Duration::from_secs(1));

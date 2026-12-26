@@ -7,7 +7,7 @@
 //! Wi-Fi), as `Network.bindSocket` does, through the NDK's `android_setsocknetwork` (API 23).
 
 /// Binds this process's UDP sockets on `ports` to interface `index` (`None` or 0: unbinds them, the system's routes
-/// again). How many it set.
+/// again). How many went out another way until now.
 #[cfg(target_os = "macos")]
 pub fn bind_udp(ports: &[u16], index: Option<u32>) -> usize {
     if ports.is_empty() {
@@ -20,6 +20,14 @@ pub fn bind_udp(ports: &[u16], index: Option<u32>) -> usize {
             let (level, name) =
                 if ipv6 { (libc::IPPROTO_IPV6, libc::IPV6_BOUND_IF) } else { (libc::IPPROTO_IP, libc::IP_BOUND_IF) };
             let size = std::mem::size_of_val(&value) as libc::socklen_t;
+            let (mut before, mut length): (libc::c_uint, _) = (0, size);
+            // SAFETY: `before` and `length` are valid for writes of their sizes.
+            let read = unsafe {
+                libc::getsockopt(fd, level, name, (&mut before as *mut libc::c_uint).cast(), &mut length) == 0
+            };
+            if read && before == value {
+                return false;
+            }
             // SAFETY: `value` lives across the call and `size` is its size; a descriptor closed meanwhile fails.
             unsafe { libc::setsockopt(fd, level, name, (&value as *const libc::c_uint).cast(), size) == 0 }
         })

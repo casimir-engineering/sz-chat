@@ -35,6 +35,9 @@ const AUDIO: u8 = 4;
 const PULSE: u8 = 5;
 const PATH: u8 = 6;
 
+/// An app starts its sound and its part in pictures within this time of the answer.
+const NO_MEDIA: Duration = Duration::from_secs(4);
+
 /// As long as a caller looks for this person's devices.
 const DECLINED: Duration = Duration::from_secs(30);
 
@@ -88,6 +91,12 @@ struct Call {
     pulse: Instant,
     /// When it last went over to another connection.
     moved: Instant,
+    /// Answered here, and nothing came yet that only a caller who knows of it sends: it is said again until then.
+    unconfirmed: bool,
+    /// When it was answered, and whether the other side's app, and the one here, gave it sound or took part in pictures.
+    answered: Option<Instant>,
+    theirs: bool,
+    ours: bool,
     guest: Option<conference::Guest>,
     permit: Option<conference::continuity::Permit>,
     adaptive: bool,
@@ -100,6 +109,10 @@ struct Call {
 }
 fn control(id: [u8; 16], kind: u8) -> Frame {
     Frame::new(FrameType::Call).with(tag::ID, id).with(tag::STEP, [kind])
+}
+/// What only a side sends for which the call runs.
+fn connected(step: u8) -> bool {
+    matches!(step, PATH | AUDIO | video::REPORT | video::REPORT2 | video::FRAME | video::FRAME2)
 }
 fn denied() -> IntentError {
     IntentError::new("not_allowed")
@@ -143,7 +156,23 @@ impl Call {
         self.open_path();
         self.phase = Phase::Active;
         self.heard = Instant::now();
+        self.answered = Some(self.heard);
         Ok(())
+    }
+    /// It runs, but one of the two apps gives it nothing and takes nothing: no sound will come, however long one waits.
+    fn no_media(&self) -> bool {
+        self.guest.is_none()
+            && !(self.theirs && self.ours)
+            && self.answered.is_some_and(|at| at.elapsed() > NO_MEDIA)
+    }
+    /// What is said once and lost when its connection gives way: the answer, then the offer for media beside the stream.
+    fn to_say_again(&self) -> Vec<Frame> {
+        if self.phase != Phase::Active || self.guest.is_some() {
+            return Vec::new();
+        }
+        let answer = self.unconfirmed.then(|| control(self.id, ACCEPT));
+        let unanswered = self.udp.as_ref().is_some_and(udp::Path::unanswered);
+        answer.into_iter().chain(self.offer().filter(|_| unanswered)).collect()
     }
     fn open_path(&mut self) {
         self.udp = match (self.peer, self.datagrams.clone()) {
@@ -224,6 +253,10 @@ impl State {
             heard: now,
             pulse: now,
             moved: now,
+            unconfirmed: false,
+            answered: None,
+            theirs: false,
+            ours: false,
             guest: None,
             permit: None,
             conference: false,
@@ -319,8 +352,13 @@ impl State {
                 packet = packet.with(tag::DATA, [loss]);
             }
             let link = c.link;
+            let again = c.to_say_again();
             if !self.call_send(link, &packet) && !self.lose_mixer() {
                 self.calls.current = None;
+            } else {
+                for frame in again {
+                    self.call_send(link, &frame);
+                }
             }
         }
     }
@@ -448,6 +486,10 @@ impl State {
             return;
         }
         let c = self.calls.current.as_mut().unwrap();
+        if connected(step) {
+            c.unconfirmed = false;
+            c.theirs |= step != PATH;
+        }
         match step {
             conference::COUNT if data.len() == 4 && c.phase == Phase::Active => {
                 if let Some(guest) = c.guest.as_mut() {
@@ -594,6 +636,7 @@ impl State {
                 }
                 c.activate()?;
                 self.calls.answered = Some(Instant::now());
+                c.unconfirmed = c.guest.is_none();
                 if let Some(guest) = &mut c.guest {
                     guest.count = 2;
                 }
@@ -630,6 +673,7 @@ impl State {
         let queued = self.call_queued(current.link);
         let c = self.calls.current.as_mut().ok_or_else(denied)?;
         c.polled = Instant::now();
+        c.ours |= c.phase == Phase::Active && (v["audio"].is_string() || v["video_ready"] == true);
         let mut response = json!({"state":match c.phase{Phase::Incoming=>"incoming",Phase::Outgoing=>"outgoing",Phase::Active=>"active"},
             "conversation_id":c.conversation,"name":c.name,"call_id":hex(&c.local_id()),"route":route});
         if let Some(g) = &c.guest {
@@ -643,11 +687,16 @@ impl State {
             response["group_id"] = json!(g.group);
             response["conversation_id"] = json!(g.group);
         }
+        if c.no_media() {
+            response["no_media"] = json!(true);
+        }
         let link = c.link;
         let mut stream = None;
         if let Some(media) = &mut c.media {
             if let Some(p) = &mut c.udp {
-                p.pump(media, &mut c.video);
+                if p.pump(media, &mut c.video) {
+                    (c.unconfirmed, c.theirs) = (false, true);
+                }
             }
             media.link_feedback(backlog);
             response["audio_frame_ms"] = json!(media.frame_ms());

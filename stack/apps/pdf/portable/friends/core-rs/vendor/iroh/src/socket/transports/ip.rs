@@ -24,6 +24,10 @@ pub(crate) struct IpTransport {
     metrics: Arc<SocketMetrics>,
     /// szf: datagrams the shaper holds on the way in (`crate::szf`, change 2).
     arrivals: crate::szf::Arrivals,
+    /// szf: the second socket, only beside the IPv4 one for any address (`crate::szf`, change 15).
+    away: Option<Arc<crate::szf::Away>>,
+    /// Its state as last seen, and what the shaper holds of it.
+    away_now: (u64, Option<Arc<UdpSocket>>, crate::szf::Arrivals),
 }
 
 impl std::fmt::Display for IpTransport {
@@ -189,9 +193,12 @@ impl IpTransport {
         debug!(%addr, %local_addr, "successfully bound");
         // Currently gets updated on manual rebind
         // TODO: update when UdpSocket under the hood rebinds automatically
+        let any_v4 = local_addr.is_ipv4() && local_addr.ip().is_unspecified();
         let local_addr = Watchable::new(local_addr);
 
         Ok(Self {
+            away: any_v4.then(Default::default),
+            away_now: Default::default(),
             config,
             socket: Arc::new(socket),
             local_addr,
@@ -221,6 +228,16 @@ impl IpTransport {
             }
             None => self.socket.poll_recv_noq(cx, bufs, metas),
         };
+        let (polled, second) = match polled {
+            Poll::Pending => (self.poll_recv_away(cx, bufs, metas), true),
+            ready => (ready, false),
+        };
+        if let (Some(away), Poll::Ready(Ok(n))) = (&self.away, &polled) {
+            for (buf, meta) in bufs.iter().zip(metas.iter()).take(*n) {
+                away.outside.hear(&buf[..meta.len]);
+                away.note_heard(meta.addr, second);
+            }
+        }
         match polled {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Ok(n)) => {
@@ -249,6 +266,42 @@ impl IpTransport {
         }
     }
 
+    /// szf: what the second socket received (`crate::szf`, change 15).
+    fn poll_recv_away(
+        &mut self,
+        cx: &mut Context,
+        bufs: &mut [io::IoSliceMut<'_>],
+        metas: &mut [noq_udp::RecvMeta],
+    ) -> Poll<io::Result<usize>> {
+        let Some(away) = &self.away else {
+            return Poll::Pending;
+        };
+        let changes = away.changes();
+        if changes != self.away_now.0 {
+            self.away_now = (changes, away.socket(), Default::default());
+        }
+        let (_, socket, arrivals) = &mut self.away_now;
+        let polled = match (socket, crate::szf::shaper()) {
+            (Some(socket), Some(shaper)) => crate::szf::poll_recv(shaper, arrivals, socket, cx, bufs, metas),
+            (Some(socket), None) => socket.poll_recv_noq(cx, bufs, metas),
+            (None, _) => Poll::Pending,
+        };
+        match polled {
+            Poll::Ready(Ok(n)) => Poll::Ready(Ok(n)),
+            // Its troubles are not the endpoint's: the next try replaces it.
+            Poll::Ready(Err(err)) => {
+                debug!("the second IPv4 socket failed: {err:#}");
+                away.close();
+                away.wake_on_change(cx, changes);
+                Poll::Pending
+            }
+            Poll::Pending => {
+                away.wake_on_change(cx, changes);
+                Poll::Pending
+            }
+        }
+    }
+
     pub(super) fn local_addr_watch(&self) -> n0_watcher::Direct<SocketAddr> {
         self.local_addr.watch()
     }
@@ -269,6 +322,7 @@ impl IpTransport {
         IpNetworkChangeSender {
             socket: self.socket.clone(),
             local_addr: self.local_addr.clone(),
+            away: self.away.clone(),
         }
     }
 
@@ -279,6 +333,8 @@ impl IpTransport {
             sender,
             metrics: self.metrics.clone(),
             socket: self.socket.clone(),
+            away: self.away.clone(),
+            away_now: (0, None),
         }
     }
 }
@@ -287,17 +343,44 @@ impl IpTransport {
 pub(super) struct IpNetworkChangeSender {
     socket: Arc<UdpSocket>,
     local_addr: Watchable<SocketAddr>,
+    away: Option<Arc<crate::szf::Away>>,
 }
 
 impl IpNetworkChangeSender {
     pub(super) fn rebind(&self) -> io::Result<()> {
         let old_addr = self.local_addr.get();
+        // szf: another network starts on the endpoint's own port again (`crate::szf`, change 15).
+        if let Some(away) = &self.away {
+            away.close();
+        }
         self.socket.rebind()?;
         let addr = self.socket.local_addr()?;
         self.local_addr.set(addr).ok();
         trace!("rebound from {} to {}", old_addr, addr);
 
         Ok(())
+    }
+
+    /// szf: opens the second socket on another port, where this transport has one (`crate::szf`, change 15).
+    pub(super) fn try_elsewhere(&self) -> Option<io::Result<u16>> {
+        self.away.as_ref().map(|away| away.open())
+    }
+
+    /// szf: asks for the outside address of the socket that Internet tries go out on (`crate::szf`, change 16).
+    /// `afresh`: what was heard before no longer counts.
+    pub(super) fn ask_outside(&self, afresh: bool) {
+        if let Some(away) = &self.away {
+            if afresh {
+                away.outside.forget();
+            }
+            let socket = away.socket().unwrap_or_else(|| self.socket.clone());
+            away.outside.ask(&socket);
+        }
+    }
+
+    /// szf: the outside address heard last, if any (`crate::szf`, change 16).
+    pub(super) fn outside(&self) -> Option<Arc<crate::szf::Outside>> {
+        self.away.as_ref().map(|away| away.outside.clone())
     }
 
     pub(super) fn on_network_change(&self, _info: &crate::socket::Report) {
@@ -314,6 +397,9 @@ pub(super) struct IpSender {
     metrics: Arc<SocketMetrics>,
     /// szf: what the shaper's held datagrams go out on (`crate::szf`, change 2).
     socket: Arc<UdpSocket>,
+    /// szf: the second socket (`crate::szf`, change 15), and as last seen.
+    away: Option<Arc<crate::szf::Away>>,
+    away_now: (u64, Option<(UdpSender, Arc<UdpSocket>)>),
 }
 
 impl IpSender {
@@ -339,7 +425,47 @@ impl IpSender {
         SocketAddr::new(addr.ip().to_canonical(), addr.port())
     }
 
+    /// szf: whether what goes to `dst` leaves by the second socket (`crate::szf`, change 15).
+    pub(super) fn goes_away(&mut self, dst: SocketAddr) -> bool {
+        let Some(away) = &self.away else {
+            return false;
+        };
+        let changes = away.changes();
+        if changes != self.away_now.0 {
+            self.away_now = (changes, away.socket().map(|socket| (socket.clone().create_sender(), socket)));
+        }
+        self.away_now.1.is_some() && crate::szf::public_v4(dst) && !away.own_port_only(dst)
+    }
+
     pub(super) fn poll_send(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context,
+        dst: SocketAddr,
+        src: Option<IpAddr>,
+        transmit: &Transmit<'_>,
+    ) -> Poll<io::Result<()>> {
+        if !self.goes_away(dst) {
+            return self.poll_send_on(cx, dst, src, transmit);
+        }
+        if self.away.as_ref().is_some_and(|away| away.unheard(dst)) {
+            // Best effort: the second socket's result stands.
+            let _ = self.as_mut().poll_send_on(cx, dst, src, transmit);
+        }
+        self.swap_sockets();
+        let polled = self.as_mut().poll_send_on(cx, dst, src, transmit);
+        self.swap_sockets();
+        polled
+    }
+
+    fn swap_sockets(&mut self) {
+        let Self { sender, socket, away_now: (_, Some((away_sender, away_socket))), .. } = self else {
+            return;
+        };
+        std::mem::swap(sender, away_sender);
+        std::mem::swap(socket, away_socket);
+    }
+
+    fn poll_send_on(
         mut self: Pin<&mut Self>,
         cx: &mut std::task::Context,
         dst: SocketAddr,

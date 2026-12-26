@@ -42,7 +42,11 @@ impl Config {
 
     pub fn client(&self) -> (Http, Cancel) {
         let cancel = Cancel::default();
-        (Http::new(self.origin.clone(), Roots::System, cancel.clone()), cancel)
+        (self.client_of(&cancel), cancel)
+    }
+
+    pub fn client_of(&self, cancel: &Cancel) -> Http {
+        Http::new(self.origin.clone(), Roots::System, cancel.clone())
     }
 }
 

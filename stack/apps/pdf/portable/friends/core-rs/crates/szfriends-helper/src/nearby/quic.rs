@@ -415,6 +415,20 @@ pub fn network_changed() {
     szfriends_iroh::network_changed();
 }
 
+/// Whether something that takes the whole line moves between us and `peer`.
+pub fn set_moving(peer: &EndpointId, moving: bool) {
+    #[cfg(feature = "quic")]
+    szfriends_iroh::set_moving(peer, moving);
+    #[cfg(not(feature = "quic"))]
+    let _ = (peer, moving);
+}
+
+/// The direct tries over the Internet go out from another port from now on.
+pub fn try_elsewhere() {
+    #[cfg(feature = "quic")]
+    szfriends_iroh::try_elsewhere();
+}
+
 /// How often iroh hole punches toward `peer` while its relay alone carries their connection (`None`: iroh's own
 /// pace, a minute).
 pub fn set_holepunch_pace(peer: &EndpointId, every: Option<Duration>) {

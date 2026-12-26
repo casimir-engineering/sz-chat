@@ -117,6 +117,10 @@ impl State {
                 };
                 let chat = req["conversation_id"].as_str().unwrap_or_default();
                 self.writes_in(chat, what);
+                #[cfg(feature = "translate")]
+                if what == bit::WRITING {
+                    self.translate_draft_near(client, chat);
+                }
                 self.notes_tick();
             }
             _ => {

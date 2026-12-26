@@ -159,6 +159,8 @@ struct State {
     /// szf: every path the selector selected, [`Self::selected_path`] first: all of them `Available`
     /// (`crate::szf`, change 1).
     selected_paths: Vec<transports::FourTuple>,
+    /// szf: whether the relay carries beside the direct paths (`crate::szf`, change 17).
+    mix: crate::szf::Mix,
     /// Time at which we should schedule the next holepunch attempt.
     scheduled_holepunch: Option<Instant>,
     /// When to next attempt opening paths in [`Self::pending_open_paths`].
@@ -202,6 +204,7 @@ impl RemoteStateActor {
                 last_holepunch: None,
                 selected_path: Default::default(),
                 selected_paths: Vec::new(),
+            mix: Default::default(),
                 scheduled_holepunch: None,
                 scheduled_open_path: None,
                 pending_open_paths: VecDeque::new(),
@@ -275,6 +278,12 @@ impl RemoteStateActor {
                 None => MaybeFuture::None,
             };
             n0_future::pin!(paced_hp);
+            // szf: whether the relay helps is looked at again and again (`crate::szf`, change 17).
+            let mix_look = match self.state.mix.look_at(crate::szf::moving(&self.state.endpoint_id)) {
+                Some(when) => MaybeFuture::Some(time::sleep_until(when)),
+                None => MaybeFuture::None,
+            };
+            n0_future::pin!(mix_look);
             if !self.is_idle(&inbox) {
                 idle_timeout
                     .as_mut()
@@ -338,6 +347,9 @@ impl RemoteStateActor {
                     self.trigger_holepunching();
                 }
                 Ok(()) = pace_news.changed() => {}
+                _ = &mut mix_look => {
+                    self.select_path();
+                }
                 _ = &mut idle_timeout => {
                     if self.is_idle(&inbox) {
                         trace!("idle timeout expired and still idle: terminate actor");
@@ -675,12 +687,17 @@ impl RemoteStateActor {
     /// direct paths are closed for all connections.
     #[instrument(skip_all)]
     fn select_path(&mut self) {
-        let current_path = self.state.selected_path.as_ref();
+        let current_path = self.state.selected_path.clone();
         let (selected_addr, selected_all) = {
-            let ctx = PathSelectionContext::new(current_path, &self.connections);
+            let ctx = PathSelectionContext::new(current_path.as_ref(), &self.connections);
             let selection = self.state.path_selector.select(&ctx);
             (selection.selected().cloned(), selection.all())
         };
+        // szf: the relay beside a direct path that is new or slower (`crate::szf`, change 17).
+        let mut selected_all = selected_all;
+        if !selected_all.is_empty() {
+            selected_all.extend(self.relay_beside(&selected_all));
+        }
         // szf: every selected path is Available (`crate::szf`, change 1); an empty selection keeps the current one.
         if !selected_all.is_empty() {
             self.state.selected_paths = selected_all;
@@ -786,6 +803,30 @@ impl RemoteStateActor {
             self.state
                 .open_path_on_conn(*conn_id, conn_state, &conn, open_addr);
         }
+    }
+
+    /// szf: the relay's path where it carries beside the direct ones in `selected` now (`crate::szf`, change 17).
+    fn relay_beside(&mut self, selected: &[transports::FourTuple]) -> Option<transports::FourTuple> {
+        let moving = crate::szf::moving(&self.state.endpoint_id);
+        let mut relay = None;
+        let (mut direct, mut relayed) = (crate::szf::Brought::default(), crate::szf::Brought::default());
+        for conn_state in self.connections.values() {
+            let Some(conn) = conn_state.handle.upgrade() else { continue };
+            for (id, addr) in &conn_state.paths {
+                let Some(stats) = conn.path_stats(*id) else { continue };
+                if addr.is_relay() {
+                    relay = Some(addr.clone());
+                    relayed.add(&stats);
+                } else if selected.contains(addr) {
+                    direct.add(&stats);
+                    if let transports::Addr::Ip(ip) = addr.remote() {
+                        direct.near |= !crate::szf::over_the_internet(ip);
+                    }
+                }
+            }
+        }
+        let selected = selected.iter().any(|addr| addr.is_ip());
+        self.state.mix.beside(Instant::now(), selected && relay.is_some(), moving, direct, relayed).then_some(relay).flatten()
     }
 
     /// szf: when to holepunch next at the application's pace: only while the relay carries alone and a pace is set

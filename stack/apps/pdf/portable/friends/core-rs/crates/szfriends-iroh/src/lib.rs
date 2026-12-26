@@ -28,7 +28,7 @@ mod subnets;
 use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,10 +36,9 @@ use iroh::endpoint::{presets, BindOpts, ConnectOptions, Connection};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
 
 pub use around::{
-    failures as around_failures, forget_failures as forget_around_failures, going_around,
-    DIRECT_FAILURES_MAX as AROUND_FAILURES_MAX,
+    failures as around_failures, forget_failures as forget_around_failures, going_around, settle as settle_around,
 };
-pub use around::{can_connect_around, connect_around, keep_relay_addresses, note_try as note_around_try, relay_around, relay_news, CAN_GO_AROUND};
+pub use around::{can_connect_around, connect_around, keep_relay_addresses, relay_around, relay_news, CAN_GO_AROUND};
 pub use config::{IDLE_TIMEOUT, KEEP_ALIVE};
 pub use stream::{QuicReader, QuicStream, QuicWriter, Via};
 pub use subnets::on_local_network;
@@ -165,6 +164,7 @@ fn relay_mode() -> RelayMode {
 }
 
 async fn bind(config: &Config, port: u16) -> io::Result<Endpoint> {
+    iroh::szf::set_kept_relay_address(around::kept);
     let mut builder = Endpoint::builder(presets::Minimal)
         .secret_key(SecretKey::from_bytes(&config.secret))
         .alpns(vec![ALPN.to_vec()])
@@ -344,23 +344,19 @@ pub fn set_around_interface(index: Option<u32>) -> bool {
     around::set_interface(index);
     let around = around::going_around();
     let Ok(shared) = shared() else { return around };
-    // A relay connection open on the other path reopens on this one (once: a reconnect resets what it says).
+    // A relay connection open on the other path reopens on this one (once: a reconnect resets what it says). One that
+    // opened on this path by itself counts as that once, so the next change is not taken for one already made.
     let wanted = around::relay_going_around();
-    if around::relay_around().is_some_and(|went| went != wanted) && around::relay_reopen(wanted) {
+    if around::relay_around().is_some_and(|went| around::relay_reopen(wanted) && went != wanted) {
         // The relay connection reopens on the new path.
         let endpoint = shared.endpoint.clone();
-        shared.handle.spawn(async move {
-            for url in endpoint.addr().relay_urls().cloned().collect::<Vec<_>>() {
-                if let Some(config) = endpoint.remove_relay(&url).await {
-                    endpoint.insert_relay(url, config).await;
-                }
-            }
-        });
+        shared.handle.spawn(async move { endpoint.relays_moved().await });
     }
     around
 }
 
-/// The interface the endpoint's sockets go around this side's VPN on now (none once that failed twice).
+/// The interface the endpoint's sockets go around this side's VPN on now (none for the short
+/// time they go through it, `around.rs`).
 pub fn around_index() -> Option<u32> {
     around::index().map(std::num::NonZeroU32::get)
 }
@@ -370,6 +366,7 @@ pub fn around_index() -> Option<u32> {
 pub fn udp_ports() -> Vec<u16> {
     let Ok(shared) = shared() else { return Vec::new() };
     let mut ports: Vec<u16> = shared.endpoint.bound_sockets().iter().map(SocketAddr::port).collect();
+    ports.extend(Some(TRIES_FROM.load(Ordering::SeqCst)).filter(|port| *port != 0));
     ports.sort_unstable();
     ports.dedup();
     ports
@@ -388,6 +385,50 @@ pub fn network_changed() {
         return;
     }
     shared.handle.spawn(async move { endpoint.network_change().await });
+}
+
+/// The endpoint's sockets were bound to another interface, or to none: its outside addresses are looked up anew at
+/// once, which [`network_changed`] does not do, as no interface changed.
+pub fn sockets_moved() {
+    let Ok(shared) = shared() else { return };
+    let endpoint = shared.endpoint.clone();
+    shared.handle.spawn(async move { endpoint.sockets_moved().await });
+}
+
+/// The port direct tries go out from while that is not the endpoint's own ([`try_elsewhere`]); 0 for none.
+static TRIES_FROM: AtomicU16 = AtomicU16::new(0);
+
+/// The direct tries so far failed and no direct Internet path is in use: the next ones go out from another port (iroh
+/// `szf.rs`, change 15). Not on Windows, whose firewall may ask the person about each port an app opens.
+pub fn try_elsewhere() {
+    let Ok(shared) = shared() else { return };
+    if cfg!(windows) {
+        return;
+    }
+    let endpoint = shared.endpoint.clone();
+    shared.handle.spawn(async move { TRIES_FROM.store(endpoint.try_elsewhere().await.unwrap_or(0), Ordering::SeqCst) });
+}
+
+/// A search for a friend ended without any connection, the relay's included: the next one goes out from another port
+/// where nothing would break ([`try_elsewhere`]).
+pub fn search_failed() {
+    if around::note_search_failed() {
+        try_elsewhere();
+    }
+}
+
+/// Servers that answer what address a datagram came from (the Friends host's STUN ports): the endpoint asks them for its
+/// outside address while the relay does not say it (iroh `szf.rs`, change 16).
+pub fn set_outside_servers(servers: Vec<SocketAddr>) {
+    iroh::szf::set_outside_servers(servers);
+}
+
+/// Whether something that takes the whole line moves between us and `peer`: the relay may then help a slow direct path
+/// (iroh `szf.rs`, change 17).
+pub fn set_moving(peer: &EndpointId, moving: bool) {
+    if let Ok(id) = PublicKey::from_bytes(peer) {
+        iroh::szf::set_moving(id, moving);
+    }
 }
 
 /// Where a peer may be reached.

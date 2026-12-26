@@ -199,6 +199,15 @@ impl Http {
         Err(last)
     }
 
+    /// Connects before there is something to ask, so that the next call saves that time. Nothing is asked by it.
+    pub fn open(&mut self) -> std::io::Result<()> {
+        if self.stream.is_none() {
+            self.stream = Some(self.connect()?);
+            self.met = true;
+        }
+        Ok(())
+    }
+
     /// A kept connection the host has closed meanwhile is opened again once, so a call must be safe to repeat.
     pub fn call(&mut self, call: &Call) -> std::io::Result<Answer> {
         if let Some(stream) = self.stream.take() {

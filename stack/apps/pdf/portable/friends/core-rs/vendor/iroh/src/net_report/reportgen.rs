@@ -712,10 +712,18 @@ async fn relay_lookup_ipv4_staggered(
     match relay.url.host() {
         Some(url::Host::Domain(hostname)) => {
             trace!(%hostname, "Performing DNS A lookup for relay addr");
-            match dns_resolver
-                .lookup_ipv4_staggered(hostname, DNS_TIMEOUT, DNS_STAGGERING_MS)
-                .await
-            {
+            let lookup = dns_resolver.lookup_ipv4_staggered(hostname, DNS_TIMEOUT, DNS_STAGGERING_MS);
+            // szf: the address the relay was last reached at, where the name is not found soon (`crate::szf`, change 16).
+            let lookup = match crate::szf::kept_relay_address(hostname) {
+                Some(IpAddr::V4(kept)) => {
+                    match n0_future::time::timeout(crate::szf::NAME_WITHIN, lookup).await {
+                        Ok(found @ Ok(_)) => found,
+                        _ => return Ok(SocketAddrV4::new(kept, port)),
+                    }
+                }
+                _ => lookup.await,
+            };
+            match lookup {
                 Ok(mut addrs) => addrs
                     .next()
                     .map(|ip| ip.to_canonical())
