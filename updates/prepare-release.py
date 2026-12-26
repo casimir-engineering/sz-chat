@@ -2,6 +2,7 @@
 """Check built SZ Chat clients and stage signed GitHub release assets."""
 
 import argparse
+import contextlib
 import base64
 import hashlib
 import json
@@ -165,28 +166,39 @@ def windows_release(installer):
     return build, f"{high >> 16}.{high & 0xFFFF}.{low >> 16}"
 
 
+def ask_tool(*args, limit):
+    try:
+        result = subprocess.run(["xcrun", "notarytool", *args, "--output-format", "json"], capture_output=True, text=True, timeout=limit)
+        return json.loads(result.stdout)
+    except subprocess.TimeoutExpired:
+        raise ValueError("Apple's notary tool did not finish in time") from None
+    except ValueError:
+        raise ValueError(f"no answer from Apple's notary service: {(result.stderr or result.stdout).strip()}") from None
+
+
 def ask_apple(app, temporary):
     """Send the app to Apple and wait for the answer. Returns the submission's number."""
     upload = temporary / "notarize.zip"
     run("ditto", "-c", "-k", "--keepParent", app, upload)
     print(f"Sending {upload.stat().st_size / 1e6:.0f} MB to Apple for notarization. This usually takes a few minutes.", flush=True)
-    answer = None
-    if (ROOT / "apple_upload.py").is_file():
+    answer = apple_upload = None
+    if all((ROOT / name).is_file() for name in ("apple_upload.py", "upload_line.py")):
         # Only on the Mac that publishes: another way for a line on which Apple's own tool breaks off.
         sys.path.insert(0, str(ROOT))
         import apple_upload
+        import upload_line
+        upload_line.end_together()
         try:
             answer = apple_upload.notarize(upload, f"SZChat-{hashlib.sha256(upload.read_bytes()).hexdigest()[:12]}.zip")
         except (apple_upload.NotSent, OSError, KeyError, subprocess.SubprocessError) as problem:
             print(f"The quick way to Apple did not work ({type(problem).__name__}: {problem}); now with Apple's tool.", flush=True)
     profile = ("--keychain-profile", NOTARY_PROFILE)
     if not answer:
-        result = subprocess.run(["xcrun", "notarytool", "submit", upload, *profile, "--wait", "--output-format", "json"],
-                                capture_output=True, text=True)
-        try:
-            answer = json.loads(result.stdout)
-        except ValueError:
-            raise ValueError(f"no answer from Apple's notary service: {(result.stderr or result.stdout).strip()}") from None
+        with upload_line.alone("the upload with Apple's tool") if apple_upload else contextlib.nullcontext():
+            answer = ask_tool("submit", upload, *profile, limit=3600)
+        if not answer.get("id"):
+            raise ValueError(f"Apple's notary service took no file: {answer.get('message', answer)}")
+        answer |= ask_tool("wait", answer["id"], *profile, "--timeout", "1h", limit=4000)
     if answer.get("status") != "Accepted":
         details = answer.get("details") or answer.get("message", "")
         if answer.get("id") and "details" not in answer:
