@@ -12,10 +12,16 @@ from pywinauto import keyboard
 got = {}
 
 
+def own(text, name):
+    app.publish("room", name, thread="Weekend 周末", sender="Me", group=True, can_reply=True, from_me=True, text=text,
+                message_timestamp_ms=int(time.time() * 1000))
+
+
 def handle(action):
     if action.kind == "message":
+        status = "failed" if "fails" in action.text else "submitted" if "later" in action.text else "sent"
+        app.finish(action, status, message_id=None if status == "failed" else "own-" + action.reply_id)
         got[action.text] = action
-        app.finish(action, "submitted" if "later" in action.text else "sent", message_id="own-" + action.reply_id if "later" not in action.text else None)
 
 
 threading.Thread(target=app.serve, args=(handle,), daemon=True).start()
@@ -43,26 +49,37 @@ def stands(text):
     return [w.element_info.name for w in parts() if w.is_visible() and w.element_info.rectangle.left > edge and (text in (w.element_info.name or "") or (w.element_info.name or "") in ("Not sent", "Try again", "Sending…"))]
 
 
+def expect(what, text, right):
+    seen = stands(text)
+    say(what, seen)
+    if not right(seen):
+        failed.append(what)
+
+
+def went(seen):
+    return any(", sent" in name for name in seen) and "Not sent" not in seen
+
+
 @step("the outcomes")
 def _():
     tell("Hello again")
+    own("Written in the app itself", "own-first")  # this app passes on what the person writes there
+    time.sleep(4)
     screen.chat("Weekend")
     write("This one is known at once")
-    shot("sent")
-    say("sent:", stands("known at once"))
+    shot("known-at-once")
+    expect("known at once:", "known at once", went)
     write("This one is known later")
     shot("not-known-yet")
-    say("not known yet:", stands("known later"))
-    app.finish(got["This one is known later"], "sent", message_id="own-later")
+    expect("not known yet:", "known later", lambda seen: seen and not went(seen) and "Not sent" not in seen)
+    own("This one is known later", "own-" + got["This one is known later"].reply_id)
     time.sleep(4)
     shot("then-sent")
-    say("then sent:", stands("known later"))
-    write("This one fails later")
-    app.finish(got["This one fails later"], "failed")
-    time.sleep(4)
-    shot("then-failed")
-    say("then failed:", stands("fails later"))
+    expect("then sent:", "known later", went)
+    write("This one fails")
+    shot("failed-one")
+    expect("failed:", "This one fails", lambda seen: "Not sent" in seen or any("ot sent" in name for name in seen))
 
 
 say("FAILED: " + ", ".join(failed) if failed else "all steps done")
-os._exit(0)
+os._exit(1 if failed else 0)
