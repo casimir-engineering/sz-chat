@@ -181,6 +181,7 @@ const PING: &[FieldRule] = &[
     rule(tag::PRESENCE, 1, 64, 0),
     rule(tag::NOTE, 1, 1024, 0),
     rule(tag::READ_SPAN, 16, 16, 0),
+    rule(tag::COMPARE, 2, 160, 0),
 ];
 
 /// Fields of which a type needs at least one, beyond each field's own rule: WANT names blocks, pieces or both.

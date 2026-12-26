@@ -57,6 +57,24 @@ impl State {
     /// number). While a new key waits for an answer they are the new key's. None when a key is missing, or when the
     /// friend would work out others, or while the chat takes what the key in use did not sign (`store/let_in.rs`).
     pub(crate) fn comparison_number(&self, person: &Person) -> Option<String> {
+        let keys = self.comparison_keys(person)?;
+        // Working it out takes a few milliseconds, and an open page is written again with every change.
+        type Keys = [[u8; 32]; 4];
+        thread_local!(static LAST: RefCell<Vec<(Keys, Option<String>)>> = const { RefCell::new(Vec::new()) });
+        LAST.with_borrow_mut(|last| {
+            if let Some((_, number)) = last.iter().find(|(k, _)| *k == keys) {
+                return number.clone();
+            }
+            let [mine, own, theirs, connection] = &keys;
+            let number = szfriends_crypto::code::comparison_number((mine, own), (theirs, connection));
+            last.truncate(7);
+            last.insert(0, (keys, number.clone()));
+            number
+        })
+    }
+
+    /// What every way of comparing stands for: this person's identity and connection key, then `person`'s.
+    pub(super) fn comparison_keys(&self, person: &Person) -> Option<[[u8; 32]; 4]> {
         if person.relation != Relation::Friend {
             return None;
         }
@@ -73,28 +91,20 @@ impl State {
         if super::mailbox::address::other_key(&self.store, &person.conversation_id) {
             return None;
         }
+        let (mine, own) = self.own_comparison_keys()?;
+        Some([mine, own, theirs, connection])
+    }
+
+    pub(super) fn own_comparison_keys(&self) -> Option<([u8; 32], [u8; 32])> {
         // Friends know a profile by its first device's keys.
         let me = self.identity.public_key();
-        let (mine, own) = match self.own_root().filter(|root| *root != me) {
-            None => (me, self.identity.static_public_key()),
+        match self.own_root().filter(|root| *root != me) {
+            None => Some((me, self.identity.static_public_key())),
             Some(root) => {
                 let known = devices::devices_of_root(self.store.connection(), &root).ok()?;
-                (root, known.into_iter().find(|d| d.is_root)?.static_key)
+                Some((root, known.into_iter().find(|d| d.is_root)?.static_key))
             }
-        };
-        // Working it out takes a few milliseconds, and an open page is written again with every change.
-        type Keys = [[u8; 32]; 4];
-        thread_local!(static LAST: RefCell<Vec<(Keys, Option<String>)>> = const { RefCell::new(Vec::new()) });
-        let keys = [mine, own, theirs, connection];
-        LAST.with_borrow_mut(|last| {
-            if let Some((_, number)) = last.iter().find(|(k, _)| *k == keys) {
-                return number.clone();
-            }
-            let number = szfriends_crypto::code::comparison_number((&mine, &own), (&theirs, &connection));
-            last.truncate(7);
-            last.insert(0, (keys, number.clone()));
-            number
-        })
+        }
     }
 
     pub(super) fn comparison_number_of(&self, conversation_id: &str) -> Option<String> {
@@ -130,8 +140,14 @@ impl State {
             Err(StoreError::Stale) => return self.code_changed(),
             Err(error) => return Err(IntentError::new(protocol_code(&error))),
         }
+        self.after_comparing(conversation_id, person.key_change_pending);
+        Ok(json!({}))
+    }
+
+    /// The history says it, and a key that waited for the person's answer is in use from now on.
+    pub(super) fn after_comparing(&mut self, conversation_id: &str, waited: bool) {
         let _ = self.store.compared(conversation_id);
-        if person.key_change_pending {
+        if waited {
             // The store made the compared key the one IK dials: dial with it now, and what waited goes.
             self.schedule_reconsider();
             self.deliver_to(conversation_id);
@@ -139,7 +155,6 @@ impl State {
             self.mailbox.look_again();
         }
         self.changed();
-        Ok(json!({}))
     }
 
     /// accept_key_change: the reviewed key becomes the one dialled and nothing the old key earned carries over; with

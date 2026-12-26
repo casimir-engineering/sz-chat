@@ -72,7 +72,7 @@ struct AddFriend: View {
                     Button(words:"Send request", action: sendID)
                         .buttonStyle(.borderless).disabled(trimmed.isEmpty || trimmed.utf8.count > 128 || busy.contains("id"))
                 }
-                FriendsIDScanControls(id: $id).disabled(busy.contains("id"))
+                FriendsIDScanControls(id: $id) { chat = $0 }.disabled(busy.contains("id"))
                 if !requestStatus.isEmpty { Text(requestStatus).font(.footnote).foregroundStyle(.secondary) }
             }
             Section(words:"Nearby") {

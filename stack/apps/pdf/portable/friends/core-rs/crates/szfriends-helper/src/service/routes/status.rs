@@ -24,7 +24,7 @@ const CHECK_EVERY: Duration = Duration::from_millis(100);
 
 // The two public builds shipped together. No URL, credential, contact identifier
 // or device platform is transmitted. Unverified remote numbers are never forwarded.
-const SZCHAT_RELEASE: [u32; 2] = [99, 111];
+const SZCHAT_RELEASE: [u32; 2] = [100, 112];
 
 impl super::RoutesArea {
     /// Whether the app at the other end of session `id` shows `what` (`status::shows`).
@@ -74,6 +74,7 @@ impl State {
         if arrived {
             self.learn_captions();
             self.learn_ends();
+            self.learn_compares();
             self.routes.events += 1;
             self.schedule_group_devices(); // who takes part in groups with several devices (groups.rs)
         }
@@ -103,6 +104,20 @@ impl State {
         let devices: Vec<[u8; 32]> = self.routes.received.iter().filter_map(shows).collect();
         for device in devices {
             if szfriends_core::store::linked::note_captions(self.store.connection(), &device).unwrap_or(false) {
+                self.changed();
+            }
+        }
+    }
+
+    /// Friends' devices whose app compares by scan and by three words (`compare.rs`).
+    fn learn_compares(&mut self) {
+        let does = |(id, status): (&u64, &Status)| {
+            let does = status.shows & szfriends_core::wire::status::shows::COMPARE != 0;
+            does.then(|| self.sessions.map.get(id)?.channel.remote_identity().copied()).flatten()
+        };
+        let devices: Vec<[u8; 32]> = self.routes.received.iter().filter_map(does).collect();
+        for device in devices {
+            if szfriends_core::store::linked::note_compares(self.store.connection(), &device).unwrap_or(false) {
                 self.changed();
             }
         }
@@ -255,6 +270,9 @@ impl State {
         }
         if self.clients.values().any(|c| c.audience.has(crate::service::plugins::link::CAPABILITY)) {
             status.shows |= szfriends_core::wire::status::shows::NOTES;
+        }
+        if self.clients.values().any(|c| c.audience.has(szfriends_core::presentation::COMPARE)) {
+            status.shows |= szfriends_core::wire::status::shows::COMPARE;
         }
         // Our path to them over the Internet leaves around our VPN: their view must not put it through it.
         if self.path_through_our_vpn(id) == Some(false) {

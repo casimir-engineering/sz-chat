@@ -44,6 +44,7 @@ extension View {
     /// Stays as it is while another main page is shown.
     func mainPage(_ page: MainTab, _ shown: MainTab) -> some View {
         opacity(page == shown ? 1 : 0).allowsHitTesting(page == shown).accessibilityHidden(page != shown)
+            .environment(\.mainPageShown,page == shown)
     }
 }
 

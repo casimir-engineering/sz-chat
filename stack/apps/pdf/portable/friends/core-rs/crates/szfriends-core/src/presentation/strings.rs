@@ -287,11 +287,11 @@ impl Strings {
     // Small wording helpers
 
     /// A catalog phrase inside a longer spoken sentence: its first letter lowered ("Nearby, ..." to "nearby, ..."),
-    /// unless the first word is all capitals ("ID", "PDF"). Never applied to what people wrote.
+    /// unless the first word is all capitals ("ID", "PDF"). The catalog is English for everybody. Never applied to what people wrote.
     pub fn spoken_fragment(&self, phrase: &str) -> String {
         let mut chars = phrase.chars();
         let (Some(first), Some(second)) = (chars.next(), chars.next()) else { return phrase.to_owned() };
-        if !self.audience.locale.to_lowercase().starts_with("en") || !first.is_uppercase() || second.is_uppercase() {
+        if !first.is_uppercase() || second.is_uppercase() {
             return phrase.to_owned();
         }
         first.to_lowercase().chain(phrase[first.len_utf8()..].chars()).collect()

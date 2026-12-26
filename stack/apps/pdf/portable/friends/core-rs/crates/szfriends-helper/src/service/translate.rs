@@ -32,6 +32,8 @@ use szfriends_online::host::https::{Cancel, Http};
 pub(super) const CAPABILITY: &str = "translate.v1";
 /// Said by an app that translates single messages, and knows a chat's "from the next message on".
 pub(super) const SECOND: &str = "translate.v2";
+/// Told to apps: there is `translate_draft_near`.
+pub(super) const NEAR: &str = "translate.near";
 /// Said by an app whose device can translate by itself.
 const DEVICE: &str = "translate.device";
 /// Said by an app that tells the person what our own server is before the first text goes there.
@@ -791,6 +793,10 @@ impl State {
             "translate_retry" => self.translate_retry(connection.id(), req, device),
             // Our server answers later: the reply waits for it.
             "translate_draft" if second => return self.translate_draft(connection.id(), req, device, reply),
+            "translate_draft_near" if second => {
+                self.translate_draft_near(connection.id(), req["conversation_id"].as_str().unwrap_or_default());
+                Ok(json!({}))
+            }
             "translate_result" => self.translate_result(req, device),
             _ => Err(IntentError::new("unknown_type")),
         };

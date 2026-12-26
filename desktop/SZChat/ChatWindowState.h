@@ -28,6 +28,7 @@
 
 class QTabBar;
 class ChatCallEngine;
+namespace ChatImageScan { struct Code; }
 class ChatCallPanel;
 class QCheckBox;
 class QHBoxLayout;
@@ -38,6 +39,7 @@ public:
 	State(ChatWindow *window, FriendsClient *client);
 	~State() override { saveDrafts(); }
 	void suspendCallVideo();
+	void leaveCompare();
 	void endCall();
 	void focusAlerts();
 	void showListAnew();
@@ -462,8 +464,24 @@ private:
 	} channel;
 	QWidget *writer = nullptr; // The message field with all that belongs to it.
 	QPushButton *scanButton();
-	void scanCode(QByteArray picture = {});
-	void useCodes(const QStringList &codes);
+	// `person`: a friend whose code it should be.
+	void scanCode(QByteArray picture = {}, const QString &person = {});
+	void useCodes(const QList<ChatImageScan::Code> &codes, bool camera, const QString &person);
+	// Whether a friend is really who they say.
+	void scannedPerson(const ChatImageScan::Code &code, bool camera, const QString &ref);
+	QWidget *scanQuestion(const QJsonObject &question);
+	QPushButton *checkButton(const QJsonObject &action, const QString &ref, const QString &round = {});
+	void comparePage(const QString &ref);
+	QWidget *buildCompareLine();
+	void refreshCompareLine();
+	struct {
+		bool supported = false;
+		QString token, codeToken;
+		std::function<void(const QJsonObject &)> page, code; // While they are open.
+		QWidget *line = nullptr;
+		QLabel *words = nullptr;
+		QPushButton *start = nullptr;
+	} checks;
 	void showLink(const QString &address);
 	void connectApp(const QJsonObject &code);
 	void refreshConnections();

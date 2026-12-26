@@ -34,7 +34,11 @@ void ChatWindow::State::installAlerts() {
 	connect(host, &FriendsClient::closing, this, [this] {
 		clearAlerts({}, true);
 	});
-	ChatScreen::watch(this, [this] { focusAlerts(); });
+	// The only one that is told: ChatScreen knows one listener.
+	ChatScreen::watch(this, [this] {
+		focusAlerts();
+		if (ChatScreen::away()) leaveCompare();
+	});
 	connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
 		if (state == Qt::ApplicationActive) openDeferredAlert();
 		focusAlerts();

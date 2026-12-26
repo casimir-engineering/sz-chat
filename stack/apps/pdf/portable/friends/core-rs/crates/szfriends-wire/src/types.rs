@@ -270,6 +270,9 @@ pub mod tag {
     /// PING next to PRESENCE, and MESSAGE in place of READ_TO: its writer has read what the other sent after the first
     /// SENT_AT and up to the second, and says nothing of what came before ([`crate::presence::span`]).
     pub const READ_SPAN: u8 = 70;
+    /// PING: a step of comparing with a friend, only to a device that knows it (`status::shows::COMPARE`). An older
+    /// helper reads a plain PING.
+    pub const COMPARE: u8 = 71;
 
     /// The tags only a fast-transfers session carries: never sent to a peer that did not negotiate them.
     pub fn is_fast_transfers(tag: u8) -> bool {

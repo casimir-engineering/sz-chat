@@ -53,12 +53,14 @@ private struct Root: View {
     @State private var target: ScanTarget?
     /// The chats are here, or it takes so long that it must show. Until then nothing half built is seen.
     @State private var opened = false
+    @State private var questioning = false
 
     /// Runs once the scanner is gone: whatever was open closes, and a new chat list starts at what was scanned.
     private func openScanned() {
         guard let scanned = scanned ?? core.openedTarget else { return }
         self.scanned = nil
         core.openedTarget = nil
+        if case .chat(let id) = scanned { core.alertDestination.send(id); return }
         path = []
         tabs.showChats()
         target = scanned
@@ -104,7 +106,7 @@ private struct Root: View {
                 NavigationStack { OwnProfile().safeAreaInset(edge:.bottom,spacing:0) { MainBar() } }.mainPage(.profile,tabs.tab)
             }
         }
-        .modifier(AsksPrivacy(here:tabs.tab == .chats && path.isEmpty && seen))
+        .modifier(AsksPrivacy(here:tabs.tab == .chats && path.isEmpty && seen,open:$questioning))
         .modifier(AsksPermissions(here:tabs.tab == .chats && path.isEmpty && seen && opened,active:phase == .active))
         .coveredSheet(isPresented:$core.scanning,onDismiss:openScanned) {
             Scanner { scanned = $0; core.scanning = false }
@@ -140,7 +142,7 @@ private struct Root: View {
             try? await Task.sleep(for:.seconds(2.5))
             opened = true
         }
-        .alert("SZ Chat", isPresented: Binding(get: { core.notice != nil }, set: { if !$0 { core.notice = nil } })) {
+        .alert("SZ Chat", isPresented: Binding(get: { core.notice != nil && !questioning }, set: { if !$0 { core.notice = nil } })) {
             Button("OK") { core.notice = nil }
         } message: { Text(core.notice ?? "") }
         #if SZ_ADHOC
@@ -192,7 +194,7 @@ struct ChatList: View {
         case .friend(let id): _adding = State(initialValue:id)
         case .app(let id): _appID = State(initialValue:id)
         case .channel(let id): _channel = State(initialValue:ChannelChat.ref(id))
-        case nil: break
+        case .chat, nil: break
         }
     }
 

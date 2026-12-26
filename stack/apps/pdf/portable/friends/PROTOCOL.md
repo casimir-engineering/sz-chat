@@ -269,6 +269,7 @@ Lowercase dotted strings. Unknown ones are ignored on both sides.
 | `friends.guest` | An app on a phone whose Friends another app holds for every app there (ADR 0030): Settings carries no `reset` (null), no `join` and no `notifications.background`, and the list no `join`; the app holding Friends offers them |
 | `transfers.progress` | The host draws a moving transfer's progress by route (§ Fast transfers): `progress` carries `routes`, `segments`, `amount_label`, `time_left_label`, `detail_label` and `finishing`, and `route_note` is null unless the Wi-Fi Direct boost has something to say. A transfer that ended carries `route_segments`, a thin bar of how it went through, when the helper kept it |
 | `transfers.boost` | The host shows the Wi-Fi Direct boost's question on a transfer: its `route_note` and the actions Go faster (`boost_transfer`) and Not now (`skip_boost`) (§ Fast transfers). Without it no view of that device asks, and the device never leaves its Wi-Fi network |
+| `compare` | The host scans a friend's code with the camera and shows the pages `my_code` and `compare` (§ Comparing). Only with it does `verification` carry the fields of that section, a conversation `compare_waiting`, and the device tell friends' devices that it can compare. Without it everything stays as before, with the 40 digits |
 
 | Helper capability | Meaning |
 |---|---|
@@ -282,6 +283,7 @@ Lowercase dotted strings. Unknown ones are ignored on both sides.
 | `links` | Friend links and download links (§ Links): `open_link`, `add_from_link`, `receive_link`, `make_download_link`, `reset_friend_link` and `revoke_link`, and the profile's `links`. Without it they fail with `unknown_intent` and hosts offer no link items |
 | `devices` | One profile on several computers (§ Devices, § Joining): the profile's `devices`, the list's `state`, `removed`, `join_requests` and rows' `kind`, the list's and Settings' `join`, the `join` view and the profile devices' `add`, the You conversation, files on another computer, and the intents `revoke_device`, `rename_device`, `fetch_from_device` and the five join intents. Without it those fields are absent, the intents fail with `unknown_intent`, and hosts show none of it |
 | `files.again` | `fetch_from_friend` is implemented, and this helper serves the files it sent to a friend who asks for them again (§ Getting a file again). Without it the intent fails with `unknown_intent` and no item carries Get again |
+| `compare` | § Comparing is implemented: the views `my_code` and `compare`, `scan_contact`, `scan_answer`, `compare_answer` and `compare_again`. Without it those fail with `unknown_intent` or `invalid_field`, and a host draws the QR code itself and offers the 40 digits |
 | `received.folder` | Received files are published to a folder the person can choose (§ Views, `settings` and `received`): `data.received`'s `value`, `path` and `change`, the intent `set_received_folder` and the `received` view. Without it the intent fails with `unknown_intent`, `subscribe` to `received` with `invalid_field`, and hosts offer no Change… |
 | `online` | Online friends (M2): the helper reaches friends over the Internet, and its words say so (§ Shared objects, Route, online). Absent in M1: no snapshot shows an Online or Connecting state or Internet wording |
 | `conversation.preview` | The `conversation_preview` view is implemented (§ Views): a host can show a conversation the moment the person opens it, from a snapshot taken before, without marking anything read |
@@ -310,7 +312,7 @@ composer on the reply already shows the sent message. Field types are in § Sche
 |---|---|---|
 | `ping` | — | Liveness check; empty result |
 | `activate` | — | The person opened Friends, or pressed Allow or Try Again: start Nearby (may prompt for permission the first time), restart a failing method, and read an identity that was unavailable again |
-| `subscribe` | `view`, `params?` | Start receiving a view's snapshots; result `subscription`. Views: `badge`, `list`, `nearby`, `details` (`params.conversation_id`), `conversation_preview` (`params.conversation_id`, with `conversation.preview`), `profile`, `settings`, `message_status` (`params.message_ids`), `join` (§ Joining), `received` (with `received.folder`) |
+| `subscribe` | `view`, `params?` | Start receiving a view's snapshots; result `subscription`. Views: `badge`, `list`, `nearby`, `details` (`params.conversation_id`), `conversation_preview` (`params.conversation_id`, with `conversation.preview`), `profile`, `settings`, `message_status` (`params.message_ids`), `join` (§ Joining), `received` (with `received.folder`), `my_code` and `compare` (`params.conversation_id`; with `compare`, § Comparing) |
 | `unsubscribe` | `subscription` | Stop |
 | `set_filter` | `subscription`, `query` | Filter a `list` or `nearby` subscription by names and IDs; `""` clears. U+2011 in the query matches `-` |
 | `open_conversation` | `conversation_id`, `message_id?` | Subscribe to a conversation; marks it read while subscribed. With `message_id` the window includes that message and `highlight_item_id` names it. Hold only while on screen |
@@ -359,6 +361,10 @@ composer on the reply already shows the sent message. Field types are in § Sche
 | `unblock` | `conversation_id` | Undo a block |
 | `remove_friend` | `conversation_id`, `delete_history?` | Take anyone but You off the list: a friend is removed without being told, an incoming request declined and an outgoing one withdrawn (as `decline_request` and `cancel_request` do), a blocked person stays blocked. The conversation stays unless `delete_history` is true, which then deletes it as `delete_history` does; a new request from either side brings the person back. The removed friend still holds this person as a friend, so when this person asks them again from Nearby, their helper answers at once with an acceptance, as `accept_request` does: both are friends again in the same conversation, no request card appears on their side, and what either had queued for the other goes, including messages the removed friend sent meanwhile. Asked again by Friends ID, their helper answers the same way, on the callback the request asks for; as with any answer to Add by ID that the host did not vouch for, this person then accepts it before they are friends again. If the removed friend removes this person too and then asks, this person gets an ordinary request to accept or decline. `not_allowed` for You; someone already off the list succeeds with no change |
 | `mark_verified` | `conversation_id`, `comparison_code?` | The person confirmed the comparison codes match. `comparison_code` is `verification.comparison_code` exactly as the page showed it; only its digits count. It verifies the friend for exactly the key that code was worked out from, and while a new key waits (`key_change`) it also accepts that key. `stale` with `details.field` `comparison_code` when the code is not (or no longer) the friend's, or there is none: nothing is kept, and a new snapshot follows. Without the field (older apps) it counts only while the friend's key never changed |
+| `scan_contact` | `text`, `raw?`, `camera`, `conversation_id?` | The person scanned a contact code (§ Comparing). Result § Results |
+| `scan_answer` | `conversation_id`, `yes` | The answer to a `question` ("Did Ben just scan your code?"). `yes` marks the friend as checked. `stale` when there is no such question any more |
+| `compare_answer` | `conversation_id`, `round`, `same` | What the person found about the three words; `round` as the view gave it. `stale` when those words are no longer on the page |
+| `compare_again` | `conversation_id` | New words, while the page is open |
 | `accept_key_change` | `conversation_id`, `comparison_code?` | Continue with a friend's new key without comparing; the friend stays unverified. With `comparison_code` (as the page showed it), `stale` with `details.field` `comparison_code` when another key came meanwhile |
 | `set_name` | `name` | The name friends see; `""` clears it (friends then see the Friends ID) |
 | `set_picture` | `picture` | An animal (`kind` `animal`, `set`, `index`) or a photo (`kind` `image`, `data_base64` or `path`, optional `crop`) |
@@ -793,6 +799,53 @@ history says for every chat. Delete chat history and Remove friend carry a `conf
 drawn destructive. Remove friend asks what the list's menu asks for a friend ("Remove Mei?"), with the option to
 delete the history too when there is some, and takes the friend off the list (§ Views, `list`). `id_confirmed` and `id_confirmed_label` mean what they mean on a
 list row; views show the label under the ID line.
+
+### Comparing
+
+With the capability `compare` on both sides: is this really Ada? There are two ways, and both end in the same mark. All
+texts come from the helper.
+
+**Scanning.** `my_code` is the person's own code. The host draws it from `squares` (base64; `size` rows of `size`
+squares, row by row, eight to a byte, the highest bit first, 1 is dark), with a light edge four squares wide, and never
+makes its own from `friends_id`: every reader gets the username from it, and this app also learns whose code it is. The
+code changes each time the page opens and after somebody scanned it, so it is drawn again with every snapshot and never
+kept. A code that is shared or saved as a picture is made from `friends_id` alone, as before. All fields are null until
+the username is certain. `question` appears when somebody's phone says that it saw the code: the host asks at once, over
+the page.
+
+After a scan the host sends `scan_contact` with the `text` the reader gave, `raw` (base64: the reader's raw data bytes,
+before the text was decoded: on iPhone and Mac `CIQRCodeDescriptor.errorCorrectedPayload`, on Android ZXing's
+`getRawBytes()`) and `camera` true. For a picture from the gallery `camera` is false: it finds the person and checks
+nothing. `conversation_id` goes along when the scan began on a friend's page, and only a code of that friend counts then.
+The host shows `title` and `text`; `result` says what else to do:
+
+- `checked`: the friend is marked, on this side. `verification.body` says when their phone has confirmed it.
+- `wrong`: the code belongs to somebody else than the chat does. A warning, and the contact page keeps it.
+- `other`: another person's code. Nothing changes.
+- `friend`, `unavailable`: a friend, but there was nothing to check with. Nothing changes. Without `conversation_id` the
+  host opens the chat after `friend` and `checked`; `friend` then has no `title` and no `text`, for nobody asked for a
+  check.
+- `own`: the person's own code; no `text`, no `conversation_id`.
+- `new`: nobody the person knows. The host goes on with `friends_id` as it does today. If they become friends, the scan
+  counts from its own time.
+
+**Three words.** `compare` is a page both people have open at the same time. Being subscribed to it is being on it: a
+host subscribes when the page opens and unsubscribes when it closes or the app goes to the background. `state` is
+`waiting`, `words`, `same`, `different_once`, `different`, `they_say_different`, `ended`, `rest` or `unavailable`; a host
+shows an unknown one like `ended`: title, text and actions. The page goes on by itself from `rest` and `unavailable`
+once comparing is possible again. `words` has three entries in state `words`, else none: `name`
+large, `emoji` beside it, in the order given. Each side gets them in its own language. `compare_answer` takes `same` from
+the action, and the view's `round`. The host never puts the words into a notification, a log or a chat.
+
+**The contact page.** `verification` gains `scan` (offer "Scan QR code"), `compare` (offer "Compare"; `waiting` true: the
+friend is on the page now), `checked_at` (milliseconds, null: not checked or from before times were kept), `question` and
+`warning`. `label` says when it was ("Checked today at 14:32"). Where `compare` is true the 40 digits and
+`mark_verified` are gone (`comparison_code` and `action` null); where it is false, they stay, for a friend whose app
+doesn't know it. `warning` true, which clients without the capability get too: `body` is a warning and is drawn as one;
+it stays until a comparison succeeds or the friend's key changes. A new key takes the mark away.
+
+A conversation carries `compare_waiting` while the friend is on the page and the person isn't: a line above the
+composer with `text`, whose action `compare` opens the page.
 
 ### `profile`
 
@@ -2144,7 +2197,7 @@ state: enum(carrying,idle)   # carrying: file bytes or their acknowledgements cr
 ```
 
 ```schema type.action
-action: enum(accept_request,decline_request,cancel_request,block,unblock,remove_friend,send_request,add_from_mention,accept_offer,decline_offer,cancel_transfer,cancel_message,retry_item,mark_verified,accept_key_change,dismiss_banner,start_visibility,stop_visibility,activate,reset_friends,delete_history,open_file,show_file,open_settings,add_from_link,receive_link,reset_friend_link,revoke_link,revoke_device,fetch_from_device,copy_from_devices,fetch_from_friend,boost_transfer,skip_boost,join_profile,cancel_join,approve_join,deny_join,choose_received_folder,open_join,allow_notifications,locate_file)
+action: enum(accept_request,decline_request,cancel_request,block,unblock,remove_friend,send_request,add_from_mention,accept_offer,decline_offer,cancel_transfer,cancel_message,retry_item,mark_verified,accept_key_change,dismiss_banner,start_visibility,stop_visibility,activate,reset_friends,delete_history,open_file,show_file,open_settings,add_from_link,receive_link,reset_friend_link,revoke_link,revoke_device,fetch_from_device,copy_from_devices,fetch_from_friend,boost_transfer,skip_boost,join_profile,cancel_join,approve_join,deny_join,choose_received_folder,open_join,allow_notifications,locate_file,scan_answer,compare_answer,compare_again,compare)
 label: string
 style: enum(primary,secondary,link,destructive)
 note?: string|null
@@ -2164,6 +2217,9 @@ device_id: string when action=revoke_device     # § Devices
 device_id?: string           # also with copy_from_devices
 stop?: bool                  # copy_from_devices only
 join_id: string when action=approve_join,deny_join   # § Joining
+yes: bool when action=scan_answer   # § Comparing
+round: string when action=compare_answer
+same: bool when action=compare_answer
 ```
 
 ```schema type.segment
@@ -2374,6 +2430,7 @@ data.items[]: @item
 data.highlight_item_id: string|null
 data.request: @request_card|null
 data.composer: @composer
+data.compare_waiting?: @compare_waiting
 ```
 
 ```schema type.header
@@ -2534,6 +2591,25 @@ body: string|null
 comparison_code: string|null
 comparison_code_accessibility_label: string|null
 action: @action|null
+warning?: bool
+scan?: bool
+compare?: bool
+waiting?: bool
+checked_at?: int|null
+question?: @scan_question|null
+```
+
+```schema type.scan_question
+conversation_id: string
+title: string
+text: string
+actions: array
+actions[]: @action
+```
+
+```schema type.compare_waiting
+text: string
+action: @action
 ```
 
 ```schema type.auto_accept
@@ -2703,6 +2779,26 @@ data.notifications.mobile_data.note: string   # "Friends also sends and receives
 data.notifications.mobile_data.value: bool
 ```
 
+```schema snapshot.my_code
+data.friends_id: string|null
+data.size: int|null
+data.squares: string|null
+data.question: @scan_question|null
+```
+
+```schema snapshot.compare
+data.conversation_id: string
+data.state: string
+data.title: string
+data.text: string
+data.words: array
+data.words[].emoji: string
+data.words[].name: string
+data.round: string
+data.actions: array
+data.actions[]: @action
+```
+
 ```schema snapshot.received
 data.files: array                 # newest first, at most 100
 data.files[].transfer_id: string
@@ -2857,6 +2953,28 @@ delete_history?: bool        # also delete this conversation's history, as delet
 ```schema intent.mark_verified
 conversation_id: string
 comparison_code?: string|null
+```
+
+```schema intent.scan_contact
+text: string
+raw?: string|null
+camera: bool
+conversation_id?: string|null
+```
+
+```schema intent.scan_answer
+conversation_id: string
+yes: bool
+```
+
+```schema intent.compare_answer
+conversation_id: string
+round: string
+same: bool
+```
+
+```schema intent.compare_again
+conversation_id: string
 ```
 
 ```schema intent.accept_key_change
@@ -3102,6 +3220,14 @@ result.message: string
 ```schema result.add_from_mention
 result.conversation_id: string
 result.message: string
+```
+
+```schema result.scan_contact
+result: enum(checked,wrong,other,friend,unavailable,own,new)
+title?: string        # not with new, nor with friend when the intent named no conversation
+text?: string         # as title; not with own
+conversation_id?: string   # not with own, new
+friends_id?: string   # new only
 ```
 
 ```schema result.open_link

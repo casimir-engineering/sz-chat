@@ -34,6 +34,8 @@ pub(super) struct Liveness {
     pub(super) peer_presence: Option<Vec<u8>>,
     /// The newest NOTEs, oldest first.
     pub(super) peer_notes: Vec<Vec<u8>>,
+    /// COMPAREs, in the order they came.
+    pub(super) peer_compares: Vec<Vec<u8>>,
 }
 
 impl SecureChannel {
@@ -79,6 +81,16 @@ impl SecureChannel {
     /// The NOTEs the peer sent since the last call.
     pub fn take_peer_notes(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.liveness.peer_notes)
+    }
+
+    /// Sends a PING carrying a COMPARE, the same way.
+    pub fn send_compare(&mut self, step: Vec<u8>, now: Duration) -> bool {
+        self.send_ping(szfriends_wire::tag::COMPARE, step, now)
+    }
+
+    /// The COMPAREs the peer sent since the last call, in their order.
+    pub fn take_peer_compares(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.liveness.peer_compares)
     }
 
     fn send_ping(&mut self, field: u8, value: Vec<u8>, now: Duration) -> bool {

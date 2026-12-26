@@ -7,6 +7,7 @@ extension Chat {
     func composer(_ features: ChatFeatures) -> some View {
         VStack(spacing: 4) {
             if LinkedChat.isRef(id), let need = core.needs.first(where:{ LinkedChat.inApp(id,$0.app) }) { NeedLine(need:need,here:id) }
+            CompareLine(waiting:core.visibleChat(id).object("compare_waiting"),open:compareWords)
             if features.mention, focused, let term = naming {
                 let all = group == nil ? roster.people : members.people(core.chat,contacts:core.personRows)
                 let people = MentionList.matching(all,term)

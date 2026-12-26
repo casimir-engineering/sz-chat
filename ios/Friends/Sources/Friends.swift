@@ -52,6 +52,8 @@ final class Friends: ObservableObject {
     @Published var supportsFeedback = false
     /// What the library offers.
     @Published private(set) var offered = Set<String>()
+    /// Friends check each other by scanning a code or by three words.
+    var compares: Bool { offered.contains("compare") }
     private var foldersRevision: Int?
     /// A szchat:// link from another app. It is asked about like a scanned code.
     @Published var openedLink: OpenedLink?
@@ -458,8 +460,8 @@ final class Friends: ObservableObject {
                                 "app_version": "0.5.0", "toolkit": "ios", "reveal_in": "Files",
                                 "pid": ProcessInfo.processInfo.processIdentifier, "url_scheme": "szmessenger"]
             write(["type": "hello", "id": "1", "protocol": ["major": 1, "minor": 0, "min_major": 1],
-                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "needs_you", "link_state", "send.files", "groups", "groups.files", "groups.members", "groups.mention", "groups.search", "chat.folders", "chats.captions", "chats.presence", "chat.plugins", "chat.plugins2", "chats.linked", "chats.channels", "feedback.v1", "files.auto", "mesh.relay", "calls.direct", "calls.history", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1", "stickers"] + (ReadTo.on ? ["chats.seen"] : []) + Translation.capabilities + VoiceText.capabilities,
-                   "open_formats": PrivateMedia.formats, "locale": "en"])
+                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "needs_you", "link_state", "send.files", "groups", "groups.files", "groups.members", "groups.mention", "groups.search", "chat.folders", "chats.captions", "chats.presence", "chat.plugins", "chat.plugins2", "chats.linked", "chats.channels", "feedback.v1", "files.auto", "mesh.relay", "calls.direct", "calls.history", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1", "stickers", "compare"] + (ReadTo.on ? ["chats.seen"] : []) + Translation.capabilities + VoiceText.capabilities,
+                   "open_formats": PrivateMedia.formats, "locale": Locale.preferredLanguages.first ?? "en"])
         case "welcome":
             frameLimit = frame.object("limits")["max_frame_bytes"] as? Int ?? 8 * 1024 * 1024
             offered = Set(frame["capabilities"] as? [String] ?? [])
@@ -569,7 +571,7 @@ final class Friends: ObservableObject {
             if !glances.isEmpty, frame.text("subscription") != conversation, let chat = Self.previewed(frame), glances[chat] != nil { glances[chat]?.append(frame); return }
             switch frame.text("view") {
             case "profile": loadLocal(data); profile = data; Stickers.shared.belong(to:folderAccount); PushWake.shared.sync()
-            case "details": NotificationCenter.default.post(name: .conversationDetailsSnapshot, object: self, userInfo: frame)
+            case "details", "my_code", "compare": NotificationCenter.default.post(name: .conversationDetailsSnapshot, object: self, userInfo: frame)
             case "list":
                 list = data
                 listSubscription = frame.text("subscription")

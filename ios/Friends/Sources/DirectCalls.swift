@@ -256,12 +256,7 @@ final class DirectCalls: ObservableObject {
     /// iOS, so that is the last step. Nobody may sit in a silent call.
     private func startsOwnSound(_ now: TimeInterval) -> Bool {
         guard system.managed, !system.activated else { soundless = nil; return false }
-        if interrupted {
-            soundless = nil
-            // iOS doesn’t always say when an interruption is over.
-            guard now - interruptedSince > 30 else { return false }
-            interrupted = false
-        }
+        if interrupted { soundless = nil; return false }
         if soundless == nil { soundless = now; ownSound = runsOwnSound ? now : now + 6 }
         guard let since = soundless else { return false }
         guard now - since < 10 else {
@@ -279,6 +274,8 @@ final class DirectCalls: ObservableObject {
         guard audioRecovery == nil, current.state == .active, current.allowed,
               authorized?.id == current.id else { return }
         let now = ProcessInfo.processInfo.systemUptime
+        // iOS doesn’t always say when an interruption is over.
+        if interrupted && now - interruptedSince > 30 { interrupted = false }
         if let audio {
             guard now >= audioCheck, !interrupted, !current.reconnecting else { return }
             audioCheck = now + 0.5

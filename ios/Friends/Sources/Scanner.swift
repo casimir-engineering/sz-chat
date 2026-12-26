@@ -18,7 +18,7 @@ extension View {
 }
 
 enum ScanTarget: Equatable {
-    case friend(String), app(String), channel(String)
+    case friend(String), app(String), channel(String), chat(String)
 }
 
 struct OpenedLink: Identifiable, Equatable {
@@ -29,7 +29,9 @@ struct OpenedLink: Identifiable, Equatable {
 /// Reads any code SZ Chat understands. Nothing is sent or opened until the person taps.
 struct Scanner: View {
     var opened: OpenedLink?
-    let finish: (ScanTarget) -> Void
+    /// Opened on this friend’s page, to check that it is really them.
+    var friend: (id: String, name: String)?
+    var finish: (ScanTarget) -> Void = { _ in }
     @EnvironmentObject private var core: Friends
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -37,6 +39,7 @@ struct Scanner: View {
     @State private var reading = ScanReading()
     @State private var unavailable = false
     @State private var code: ScanCode?
+    @State private var check: ContactCheck?
     @State private var photo: PhotosPickerItem?
     @State private var problem = ""
     @State private var connecting = false
@@ -51,7 +54,7 @@ struct Scanner: View {
                 case .app, .channel: if core.ready { question } else { ProgressView() }
                 case .link(let url): link(url)
                 case .unknown(let text): unknown(text)
-                case .friend, nil: if opened == nil { camera }
+                case .friend, nil: if let check { found(check) } else if opened == nil { camera }
                 }
             }
             .screen("Scan QR code",title:opened == nil ? ScreenCover.own("Scan QR code") : "").navigationBarTitleDisplayMode(.inline)
@@ -59,7 +62,7 @@ struct Scanner: View {
         }
         .onChange(of:reading) { _,next in
             let codes = Set(next.codes)
-            if code == nil, codes.count == 1, let text = codes.first { take(text) }
+            if code == nil, codes.count == 1, let text = codes.first { take(text,camera:true) }
         }
         .onAppear {
             // Another app may only ask for these two.
@@ -75,10 +78,36 @@ struct Scanner: View {
         .task(id:photo) { await readPhoto() }
     }
 
-    private func take(_ text: String) {
+    private func take(_ text: String, camera: Bool) {
         let next = ScanCode(text)
-        if case .friend(let id) = next { finish(.friend(id)) }
-        code = next
+        guard case .friend(let id) = next else { code = friend == nil ? next : .unknown(""); return }
+        if core.compares && core.ready {
+            code = next
+            ContactCheck.ask(text,raw:reading.raw[text],camera:camera,chat:friend?.id ?? "",core:core) { answer in
+                guard code == next, check == nil else { return }
+                if friend == nil, answer == nil || answer?.result == "new" { finish(.friend(answer?.friendsID.nonempty ?? id)) }
+                // Somebody they know already, and nobody asked for a check: the chat, without a word.
+                else if friend == nil, let answer, answer.result == "friend" { finish(.chat(answer.chat)) }
+                else { check = answer ?? .failed }
+            }
+        } else if friend != nil {
+            code = next
+            check = .failed
+        } else {
+            finish(.friend(id))
+            code = next
+        }
+    }
+
+    private func found(_ check: ContactCheck) -> some View {
+        ContactCheckPage(check:check) {
+            if friend == nil && ["checked","unavailable"].contains(check.result) {
+                Button(words:"Open chat") { finish(.chat(check.chat)) }.buttonStyle(.borderedProminent)
+            } else if check.result == "checked" {
+                Button(words:"Done") { dismiss() }.buttonStyle(.borderedProminent)
+            }
+            if !["checked","wrong"].contains(check.result) { Button(words:"Scan again") { restart() } }
+        }
     }
 
     private func restart() {
@@ -87,6 +116,7 @@ struct Scanner: View {
         connecting = false
         failed = false
         copied = false
+        check = nil
         code = nil
     }
 
@@ -102,7 +132,7 @@ struct Scanner: View {
         photo = nil
         guard let result else { problem = "Couldn’t open that photo."; return }
         let codes = Set(result.codes)
-        if codes.count == 1, let text = codes.first { take(text) }
+        if codes.count == 1, let text = codes.first { take(text,camera:false) }
         else if codes.count > 1 { problem = "This photo has more than one code. Crop it to the one you want." }
         else if let id = result.friendsID { finish(.friend(id)) }
         else { problem = "No code found in this photo." }
@@ -113,14 +143,15 @@ struct Scanner: View {
             CameraRecognition(reading:$reading,unavailable:$unavailable)
                 .safeAreaInset(edge:.bottom) {
                     VStack(spacing:12) {
-                        let printed = reading.codes.isEmpty ? reading.friendsID : nil
+                        let printed = friend == nil && reading.codes.isEmpty ? reading.friendsID : nil
                         Text(verbatim:printed ?? (Set(reading.codes).count > 1 ? "Move closer to the code you want." :
+                                friend.map { "Ask \($0.name) to open My QR code in SZ Chat, then point the camera at it." } ??
                                 "Point the camera at a QR code or a printed Friends ID."))
                             .multilineTextAlignment(.center)
                         if let printed {
                             Button(words:"Use Friends ID") { finish(.friend(printed)) }.buttonStyle(.borderedProminent)
                         }
-                        photoPicker
+                        if friend == nil { photoPicker }
                     }
                     .padding().frame(maxWidth:.infinity).background(.regularMaterial)
                 }
@@ -129,13 +160,14 @@ struct Scanner: View {
             ContentUnavailableView {
                 Label("Camera unavailable",systemImage:"camera").shown()
             } description: {
-                Text(denied ? "Allow the camera for SZ Chat in iPhone Settings, or choose a photo of the code." :
+                Text(friend != nil ? denied ? "Allow the camera for SZ Chat in iPhone Settings." : "Try again in a moment." :
+                        denied ? "Allow the camera for SZ Chat in iPhone Settings, or choose a photo of the code." :
                         "Choose a photo of the code.")
             } actions: {
                 if denied, let settings = URL(string:UIApplication.openSettingsURLString) {
                     Button(words:"Open Settings") { openURL(settings) }.buttonStyle(.borderedProminent)
                 }
-                photoPicker
+                if friend == nil { photoPicker }
             }
         }
     }

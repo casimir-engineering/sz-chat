@@ -27,6 +27,8 @@ fn view_named(name: &str) -> Option<View> {
         "message_status" => View::MessageStatus,
         "join" => View::Join,
         "received" => View::Received,
+        "my_code" => View::MyCode,
+        "compare" => View::Compare,
         _ => return None,
     })
 }
@@ -51,7 +53,7 @@ fn subscribe(frame: &Value, state: &dyn IntentState) -> Result<Intent> {
         return Err(IntentError::field("invalid_field", "params"));
     }
     let mut conversation_id = None;
-    if matches!(view, View::Details | View::ConversationPreview) {
+    if matches!(view, View::Details | View::ConversationPreview | View::Compare) {
         let id = string(params, "conversation_id").filter(|id| !id.is_empty());
         let id = id.ok_or_else(|| IntentError::field("invalid_field", "params.conversation_id"))?;
         if state.relation(id).is_none() {

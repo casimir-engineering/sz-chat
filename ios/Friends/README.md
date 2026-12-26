@@ -60,7 +60,7 @@ python3 -B device.py
 
 ## Scanning codes
 
-**Scan QR code** is in the top bar of every screen. It reads the code of an app to connect, a Friends ID or a web link, with the camera or from a photo. A Friends ID only fills in the field under Add friends.
+**Scan QR code** is in the top bar of every screen. It reads the code of an app to connect, a Friends ID or a web link, with the camera or from a photo. A Friends ID only fills in the field under Add friends. With `compare` in the library (`PROTOCOL.md`, “Comparing”) a contact code goes to it first, with the bytes behind its text (`ContactCheck.swift`): a friend is checked, somebody new is added as before. The library draws **My QR code** then, and **Contact info** offers **Scan QR code** and **Compare**, the page with three words (`CompareWords.swift`). That page counts as open only while it is on screen. The simulator has no camera, so scanning needs an iPhone.
 
 ## Linked apps
 

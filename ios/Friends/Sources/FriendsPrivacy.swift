@@ -55,6 +55,8 @@ struct FriendsPrivacy: View {
 struct AsksPrivacy: ViewModifier {
     /// Whether the list is what the person looks at.
     let here: Bool
+    /// Whether the question is on the screen, until it is really gone. A message that opened while it closes would close with it.
+    @Binding var open: Bool
     @EnvironmentObject private var core: Friends
     @State private var answered = false
     @State private var choosing = false
@@ -68,6 +70,15 @@ struct AsksPrivacy: ViewModifier {
                 Button { answered = true; choosing = true } label: { Text(verbatim:question.text("choose")) }
                 Button(role:.cancel) { answer(false) } label: { Text(verbatim:question.text("not_now")) }
             } message: { Text(verbatim:question.text("text")) }
+            .task(id:asks) {
+                if asks { open = true; return }
+                guard open else { return }
+                for _ in 0..<40 {
+                    guard (try? await Task.sleep(for:.milliseconds(50))) != nil else { return }
+                    if !Self.closing { break }
+                }
+                open = false
+            }
             .coveredSheet(isPresented:$choosing) {
                 NavigationStack {
                     FriendsPrivacy().toolbar {
@@ -75,6 +86,17 @@ struct AsksPrivacy: ViewModifier {
                     }
                 }
             }
+    }
+
+    private static var closing: Bool {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).contains { window in
+            var top = window.rootViewController
+            while let next = top?.presentedViewController {
+                if next is UIAlertController { return true }
+                top = next
+            }
+            return false
+        }
     }
 
     private func answer(_ on: Bool) {

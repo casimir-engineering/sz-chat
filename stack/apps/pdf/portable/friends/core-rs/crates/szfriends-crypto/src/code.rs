@@ -54,3 +54,48 @@ pub fn comparison_number(one: (&[u8; 32], &[u8; 32]), other: (&[u8; 32], &[u8; 3
     };
     Some(person_digits(first.0, first.1) + &person_digits(second.0, second.1))
 }
+
+/// One person as others reach them: identity key, then the connection key of their first device.
+pub type PersonKeys = [u8; 64];
+
+/// What a contact code carries of the person who shows it.
+pub fn contact_digest(shower: &PersonKeys) -> [u8; 32] {
+    crate::blake2b::<32>(None, &[b"SZFriends contact code v1", shower])
+}
+
+/// What the scanner's device tells the shower's: it saw `secret` on the screen, and these are the two people it knows.
+pub fn scan_proof(secret: &[u8; 16], scanner: &PersonKeys, shower: &PersonKeys) -> [u8; 32] {
+    crate::blake2b::<32>(None, &[b"SZFriends contact scan v1", secret, scanner, shower])
+}
+
+/// One round of comparing words (ADR 0001 § Words), the same bytes on both sides: the connection's handshake hash, both
+/// people with the smaller identity key first, and both rounds' numbers in that order.
+#[derive(Clone, Copy)]
+pub struct WordsRound<'a> {
+    pub handshake_hash: &'a [u8; 64],
+    pub people: [&'a PersonKeys; 2],
+    pub rounds: [&'a [u8; 16]; 2],
+}
+
+impl WordsRound<'_> {
+    fn hash(&self, label: &[u8], first: &[u8], second: &[u8]) -> [u8; 32] {
+        let ([a, b], [ra, rb]) = (self.people, self.rounds);
+        crate::blake2b::<32>(None, &[label, self.handshake_hash, a, b, ra, rb, first, second])
+    }
+
+    /// The second person's word on their nonce, before they know the first one's.
+    pub fn commitment(&self, second_nonce: &[u8; 32]) -> [u8; 32] {
+        self.hash(b"SZFriends words commit v1", second_nonce, &[])
+    }
+
+    pub fn commitment_matches(&self, commitment_received: &[u8; 32], second_nonce: &[u8; 32]) -> bool {
+        self.commitment(second_nonce).ct_eq(commitment_received).into()
+    }
+
+    /// Three of 64: 18 bits, enough only because of the commitment.
+    pub fn words(&self, first_nonce: &[u8; 32], second_nonce: &[u8; 32]) -> [usize; 3] {
+        let digest = self.hash(b"SZFriends words v1", first_nonce, second_nonce);
+        let bits = u32::from_be_bytes([0, digest[0], digest[1], digest[2]]) >> 6;
+        [12, 6, 0].map(|at| (bits >> at & 63) as usize)
+    }
+}

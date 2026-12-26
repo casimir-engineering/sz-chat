@@ -199,7 +199,14 @@ impl State {
                 return;
             }
             Relation::Removed if !deliverable => return,
-            Relation::Removed | Relation::Friend => {}
+            Relation::Removed => {}
+            // Two who just became friends still talk over the introduction, which carries neither STATUS nor a call. The
+            // session of friends takes its place now, before anything runs that would have to move.
+            Relation::Friend => {
+                if let Some(head) = live {
+                    self.prepare_group_link(head);
+                }
+            }
         }
         if person.static_key.is_none() || person.identity_key.is_none() {
             return self.trace_routes(conversation, "no keys to dial with yet".into());

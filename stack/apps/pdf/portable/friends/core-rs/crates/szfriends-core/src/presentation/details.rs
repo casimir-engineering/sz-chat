@@ -167,6 +167,14 @@ impl SnapshotBuilder {
         }
         let id = person.friends_id.as_deref().filter(|id| !id.is_empty());
         let confirmed = id.is_some() && person.friends_id_confirmed;
+        let mut verification = self.verification(person, now);
+        if friend && self.audience().has(super::COMPARE) {
+            self.compare_details(person, now, &mut verification);
+        }
+        if let Some(warning) = self.compare_warning(person).filter(|_| friend) {
+            verification["body"] = json!(warning);
+            verification["warning"] = json!(true);
+        }
         json!({
             "conversation_id": person.conversation_id,
             "title": self.title_for_person(person),
@@ -182,7 +190,7 @@ impl SnapshotBuilder {
             "id_confirmed": confirmed,
             "id_confirmed_label": confirmed.then(|| s.text("id.confirmed")),
             "copy_id_accessibility_label": id.map(|_| s.text_with("details.copy_id", who)),
-            "verification": self.verification(person, now),
+            "verification": verification,
             "auto_accept": {
                 "available": friend,
                 "enabled": friend && person.auto_accept,

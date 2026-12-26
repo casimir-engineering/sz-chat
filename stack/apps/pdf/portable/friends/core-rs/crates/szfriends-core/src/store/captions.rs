@@ -150,12 +150,21 @@ pub fn ended_by(conn: &Connection, root: &[u8; 32], me: Option<&[u8; 32]>) -> bo
     each(conn, root, me, linked::takes_ends)
 }
 
+/// Whether any device in `root`'s profile compares by scan and by three words.
+pub fn compared_by(conn: &Connection, root: &[u8; 32]) -> bool {
+    devices(conn, root).is_some_and(|all| all.iter().any(|d| linked::compares(conn, d)))
+}
+
+fn devices(conn: &Connection, root: &[u8; 32]) -> Option<Vec<[u8; 32]>> {
+    match super::devices::chain_for_root(conn, root) {
+        Ok(Some(chain)) => Some(chain.authorized_devices().map(|d| d.device_key).collect()),
+        Ok(None) => Some(vec![*root]),
+        Err(_) => None,
+    }
+}
+
 fn each(conn: &Connection, root: &[u8; 32], me: Option<&[u8; 32]>, knows: fn(&Connection, &[u8; 32]) -> bool) -> bool {
-    let devices: Vec<[u8; 32]> = match super::devices::chain_for_root(conn, root) {
-        Ok(Some(chain)) => chain.authorized_devices().map(|d| d.device_key).collect(),
-        Ok(None) => vec![*root],
-        Err(_) => return false,
-    };
+    let Some(devices) = devices(conn, root) else { return false };
     !devices.is_empty() && devices.iter().filter(|d| Some(*d) != me).all(|d| knows(conn, d))
 }
 

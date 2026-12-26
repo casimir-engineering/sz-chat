@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import VisionKit
 
 extension Notification.Name {
     static let conversationDetailsSnapshot = Notification.Name("SZChat.conversationDetailsSnapshot")
@@ -22,6 +23,8 @@ struct ConversationDetails: View {
     @State private var codeReplaced = false
     @State private var codeIsNew = false
     @State private var confirmation: ContactCommand?
+    @State private var scanning = false
+    @State private var comparing = false
 
     private var row: JSON { core.list.rows("rows").first { $0.text("conversation_id") == id } ?? [:] }
     private var request: JSON { core.visibleChat(id).object("request") }
@@ -49,7 +52,10 @@ struct ConversationDetails: View {
                     note(keyChange.text("body"))
                     if codeInWarning { codeAndAnswer }
                     ForEach(keyActions) { actionButton($0) }
-                    if codeInWarning { note(verification.text("body")) }
+                    if codeInWarning {
+                        verificationBody
+                        waysToCheck
+                    }
                 }
             }
             Section {
@@ -113,8 +119,9 @@ struct ConversationDetails: View {
             if !verification.isEmpty && !codeInWarning {
                 Section(words:"Verification") {
                     Text(verbatim: verification.text("label"))
-                    note(verification.text("body"))
+                    verificationBody
                     codeAndAnswer
+                    waysToCheck
                 }
             }
             let autoAccept = details.object("auto_accept")
@@ -162,6 +169,9 @@ struct ConversationDetails: View {
             try? await Task.sleep(for:.seconds(2))
             if !Task.isCancelled { codeIsNew = false }
         }
+        .navigationDestination(isPresented:$comparing) { CompareWords(id:id) }
+        .coveredSheet(isPresented:$scanning) { Scanner(friend:(id,title)) }
+        .asksAboutScan(verification.object("question"),here:session != nil && !scanning && confirmation == nil)
         .coveredSheet(item: $confirmation) { command in
             ContactConfirmation(command: command, title: title) { deleteHistory in
                 perform(command, deleteHistory: deleteHistory)
@@ -173,8 +183,24 @@ struct ConversationDetails: View {
         if !text.isEmpty { Text(verbatim: text).font(.subheadline).foregroundStyle(.secondary) }
     }
 
+    @ViewBuilder private var verificationBody: some View {
+        let text = verification.text("body")
+        if verification.flag("warning") && !text.isEmpty {
+            Label { Text(verbatim: text) } icon: { Image(systemName:"exclamationmark.triangle.fill").shown() }.foregroundStyle(.red)
+        } else { note(text) }
+    }
+
+    @ViewBuilder private var waysToCheck: some View {
+        if verification.flag("scan") && DataScannerViewController.isSupported {
+            Button { scanning = true } label: { Label("Scan QR code",systemImage:"qrcode.viewfinder").shown() }.disabled(!core.ready)
+        }
+        if verification.flag("compare") {
+            Button { comparing = true } label: { Label("Compare",systemImage:"person.2").shown() }.disabled(!core.ready)
+        }
+    }
+
     @ViewBuilder private var codeAndAnswer: some View {
-        if codeReplaced { Words("The code has changed. Compare the new one.").foregroundStyle(.red) }
+        if codeReplaced && !code.isEmpty { Words("The code has changed. Compare the new one.").foregroundStyle(.red) }
         comparisonCode(code,spoken:verification.text("comparison_code_accessibility_label"))
         if let action = ContactCommand(verification.object("action"),code:code) { actionButton(action) }
     }

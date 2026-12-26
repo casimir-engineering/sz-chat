@@ -481,6 +481,14 @@ impl<'a> Item<'a> {
         if self.kind == EVENT && !outgoing && !self.history && self.rev == 0 {
             self.keep_below(c, &app)?;
         }
+        if self.kind == RESULT && !outgoing {
+            // It was handed over, and only now the app knows whether it went out.
+            c.execute(
+                "UPDATE szp_items SET status=?4 WHERE app=?1 AND thread=?2 AND kind=2 AND outgoing=0 AND event=?3 AND status='submitted'",
+                params![app, self.thread, self.event, self.status],
+            )
+            .map_err(internal)?;
+        }
         let ts = if self.kind == REPLY && outgoing { self.below(c, &app)? } else { self.ts };
         // The same message read again by a newer version only gains what that version knows.
         c.execute(

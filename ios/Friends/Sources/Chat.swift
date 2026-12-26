@@ -132,8 +132,10 @@ struct Chat: View {
     @State private var adding: String?
     /// The Assistant, asked about this chat.
     @State private var assisting = false
+    /// The three words, compared with this friend.
+    @State private var comparing = false
     /// A page that belongs to this chat is over it.
-    private var under: Bool { about != nil || adding != nil || assisting }
+    private var under: Bool { about != nil || adding != nil || assisting || comparing }
 
     /// Whether a bar stands under the title and reaches up behind it.
     private func bars(_ data: JSON, _ features: ChatFeatures) -> Bool {
@@ -217,6 +219,7 @@ struct Chat: View {
         }
         .navigationDestination(item:$adding) { AddFriend(id:$0) }
         .navigationDestination(isPresented:$assisting) { AssistantChat(session:core.assistant,writing:true,from:id) }
+        .navigationDestination(isPresented:$comparing) { CompareWords(id:id) }
         .onReceive(core.showInChat) { place in
             if place.conversation == id, let message = place.message { about = nil; person = nil; show(message:message) }
         }
@@ -325,6 +328,12 @@ struct Chat: View {
         focused = false
         core.cover(id,true,by:open.screen)
         assisting = true
+    }
+
+    func compareWords() {
+        focused = false
+        core.cover(id,true,by:open.screen)
+        comparing = true
     }
 
     private func show(open: Bool) {

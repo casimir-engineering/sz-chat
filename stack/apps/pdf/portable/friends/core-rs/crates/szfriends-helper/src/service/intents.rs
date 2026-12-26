@@ -205,6 +205,15 @@ impl State {
                 Err(e) => reply.error(e.code, None, json!({})),
             };
         }
+        if matches!(kind.as_str(), "scan_contact" | "scan_answer" | "compare_answer" | "compare_again") {
+            if self.removed_computer() || !connection.client().is_some_and(|c| super::mesh::chat_app(&c.app_id)) {
+                return reply.error("not_allowed", None, json!({}));
+            }
+            return match self.compare_intent(audience, &kind, frame) {
+                Ok(data) => reply.ok(data),
+                Err(e) => reply.error(e.code, None, Value::Object(e.details)),
+            };
+        }
         if kind.starts_with("call_") {
             let answer = if self.removed_computer() || !audience.capabilities.contains("calls.direct") {
                 refused("not_allowed")
@@ -439,6 +448,7 @@ impl State {
                 let name = match view {
                     szfriends_core::intents::View::GroupConversation => "group_conversation".to_owned(),
                     szfriends_core::intents::View::ConversationPreview => "conversation_preview".to_owned(),
+                    szfriends_core::intents::View::MyCode => "my_code".to_owned(),
                     _ => format!("{view:?}").to_lowercase(),
                 };
                 let view = ViewKind::from_name(&name).ok_or(IntentError::new("unavailable"))?;
@@ -448,7 +458,7 @@ impl State {
                 if view == ViewKind::Received && !self.capabilities.iter().any(|c| c == "received.folder") {
                     return Err(IntentError::field("invalid_field", "view"));
                 }
-                if matches!(view, ViewKind::Details | ViewKind::ConversationPreview)
+                if matches!(view, ViewKind::Details | ViewKind::ConversationPreview | ViewKind::Compare)
                     && self
                         .store
                         .person_with_conversation(conversation_id.as_deref().unwrap_or_default())
@@ -457,6 +467,11 @@ impl State {
                         .is_none()
                 {
                     return refused("not_found");
+                }
+                match (view, &conversation_id) {
+                    (ViewKind::MyCode, _) => self.open_code(),
+                    (ViewKind::Compare, Some(conversation)) => self.open_words(conversation),
+                    _ => {}
                 }
                 let mut sub = Subscription::new(view, conversation_id);
                 sub.highlight = anchor;

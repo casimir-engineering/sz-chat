@@ -8,6 +8,8 @@ import VisionKit
 
 struct FriendsIDScanControls: View {
     @Binding var id: String
+    /// Opens the chat with somebody who is a friend already. Without it a code is only read.
+    var open: ((String) -> Void)?
     @State private var camera = false
     @State private var photo: PhotosPickerItem?
     @State private var status = ""
@@ -21,7 +23,7 @@ struct FriendsIDScanControls: View {
         }
         .disabled(reading)
             .coveredSheet(isPresented: $camera) {
-                FriendsCameraSheet { candidate in
+                FriendsCameraSheet(open:open.map { open in { camera = false; open($0) } }) { candidate in
                     id = candidate
                     status = "Check the scanned Friends ID."
                     camera = false
@@ -60,11 +62,21 @@ struct FriendsIDScanControls: View {
 
 struct ScanReading: Equatable {
     var codes: [String] = []
+    /// What stands in each code besides its text.
+    var raw: [String: Data] = [:]
     var text: [String] = []
     var friendsID: String? { FriendsID.bundled.scanned(codes: codes, text: text) }
 }
 
 extension ScanReading {
+    init(codes: [VNBarcodeObservation], text: [String]) {
+        self.init(codes:codes.map { $0.payloadStringValue ?? "" },text:text)
+        for code in codes {
+            guard let text = code.payloadStringValue else { continue }
+            raw[text] = (code.barcodeDescriptor as? CIQRCodeDescriptor)?.errorCorrectedPayload
+        }
+    }
+
     init?(image data: Data) {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -85,14 +97,18 @@ extension ScanReading {
             try handler.perform([qr])
             if qr.results?.isEmpty != false { try handler.perform([text]) }
         } catch { return nil }
-        self.init(codes: (qr.results ?? []).map { $0.payloadStringValue ?? "" },
+        self.init(codes: qr.results ?? [],
                   text: (text.results ?? []).compactMap { $0.topCandidates(1).first?.string })
     }
 }
 
 private struct FriendsCameraSheet: View {
+    let open: ((String) -> Void)?
     let use: (String) -> Void
+    @EnvironmentObject private var core: Friends
     @Environment(\.dismiss) private var dismiss
+    @State private var asking = false
+    @State private var check: ContactCheck?
     @State private var reading = ScanReading()
     @State private var unavailable = false
 
@@ -100,14 +116,21 @@ private struct FriendsCameraSheet: View {
         let candidate = reading.friendsID
         NavigationStack {
             Group {
-                if !unavailable && DataScannerViewController.isSupported {
+                if let check {
+                    ContactCheckPage(check:check) {
+                        if let open, ["checked","unavailable"].contains(check.result) {
+                            Button(words:"Open chat") { open(check.chat) }.buttonStyle(.borderedProminent)
+                        }
+                        if !["checked","wrong"].contains(check.result) { Button(words:"Scan again") { reading = ScanReading(); self.check = nil } }
+                    }
+                } else if !unavailable && DataScannerViewController.isSupported {
                     CameraRecognition(reading: $reading, unavailable: $unavailable)
                         .safeAreaInset(edge: .bottom) {
                             VStack(spacing: 12) {
                                 Text(candidate ?? "Point the camera at a Friends ID or QR code.")
                                     .multilineTextAlignment(.center)
                                 if let candidate {
-                                    Button(words:"Use Friends ID") { use(candidate) }.buttonStyle(.borderedProminent)
+                                    Button(words:"Use Friends ID") { take(candidate) }.buttonStyle(.borderedProminent).disabled(asking)
                                 }
                             }
                             .padding().frame(maxWidth: .infinity).background(.regularMaterial)
@@ -120,6 +143,16 @@ private struct FriendsCameraSheet: View {
             .screen("Scan Friends ID")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(words:"Done") { dismiss() } } }
+        }
+    }
+
+    private func take(_ candidate: String) {
+        guard let open, core.compares, core.ready, let text = reading.codes.first else { use(candidate); return }
+        asking = true
+        ContactCheck.ask(text,raw:reading.raw[text],camera:true,core:core) { answer in
+            asking = false
+            if let answer, answer.result == "friend" { open(answer.chat) }
+            else if let answer, answer.result != "new" { check = answer } else { use(answer?.friendsID.nonempty ?? candidate) }
         }
     }
 }
@@ -179,11 +212,11 @@ struct CameraRecognition: UIViewControllerRepresentable {
                 catch { self?.failure(); return }
                 for await items in scanner.recognizedItems {
                     guard !Task.isCancelled else { break }
-                    var codes: [String] = []
+                    var codes: [VNBarcodeObservation] = []
                     var text: [String] = []
                     for item in items {
                         switch item {
-                        case let .barcode(code): codes.append(code.payloadStringValue ?? "")
+                        case let .barcode(code): codes.append(code.observation)
                         case let .text(value): text.append(value.transcript)
                         @unknown default: break
                         }
@@ -214,6 +247,8 @@ struct FriendsIDNote: View {
 struct MyFriendsQR: View {
     @EnvironmentObject var core: Friends
     @State private var copied = false
+    /// The code itself comes from the library, another one each time: friends can check with it that it is really this person.
+    @StateObject private var live = LiveView()
     private var id: String { core.ownID }
 
     var body: some View {
@@ -222,18 +257,36 @@ struct MyFriendsQR: View {
             VStack(spacing: 20) {
                 if !id.isEmpty, let code = qrImage(id) {
                     VStack(spacing: 12) {
-                        Image(uiImage: code).interpolation(.none).resizable().scaledToFit()
-                            .frame(maxWidth: 220).accessibilityHidden(true)
+                        Group {
+                            if core.compares {
+                                // White until it is there.
+                                Color.white.aspectRatio(1,contentMode:.fit).overlay {
+                                    if let own = ownCode(live.data) { Image(uiImage: own).interpolation(.none).resizable().accessibilityHidden(true) }
+                                    else if live.failed {
+                                        VStack(spacing:12) {
+                                            Words("Couldn’t show your code.").foregroundStyle(.black).multilineTextAlignment(.center)
+                                            Button(words:"Try again") { live.open("my_code",[:],core:core) }.buttonStyle(.bordered)
+                                        }.padding(28)
+                                    }
+                                }
+                                .frame(maxWidth: 280)
+                            } else {
+                                Image(uiImage: code).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 220).padding(EdgeInsets(top:28,leading:28,bottom:0,trailing:28)).accessibilityHidden(true)
+                            }
+                        }
                         Text(verbatim: "@" + id).font(.headline.monospaced()).foregroundStyle(.black)
-                            .multilineTextAlignment(.center)
+                            .multilineTextAlignment(.center).padding(.horizontal,28)
                     }
-                    .padding(28)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 22))
+                    .padding(.bottom,28)
+                    .background(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 22))
                     if state == "waiting" {
                         FriendsIDNote().font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     } else {
-                        Words("Your friend scans this in SZ Chat to send you a friend request.").font(.footnote).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
+                        Group {
+                            if core.compares { Words("Friends scan this in SZ Chat to add you, or to check that it’s really you.") }
+                            else { Words("Your friend scans this in SZ Chat to send you a friend request.") }
+                        }.font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         HStack(spacing:12) {
                             Button {
                                 MessageClipboard.copy(id)
@@ -256,6 +309,26 @@ struct MyFriendsQR: View {
         .screen("My QR code",title:name)
         .navigationBarTitleDisplayMode(.inline)
         .scanButton()
+        .follows(live,"my_code",when:core.compares)
+        .asksAboutScan(live.data.object("question"),here:true)
+    }
+
+    /// The library’s squares, with a white edge of four on each side.
+    private func ownCode(_ data: JSON) -> UIImage? {
+        guard let size = data["size"] as? Int, (21...177).contains(size), let bits = Data(base64Encoded:data.text("squares")),
+              bits.count * 8 >= size * size else { return nil }
+        let edge = 4, side = size + 2 * edge
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size:CGSize(width:side,height:side),format:format).image { page in
+            UIColor.white.setFill()
+            page.fill(CGRect(x:0,y:0,width:side,height:side))
+            UIColor.black.setFill()
+            for at in 0..<size * size where bits[at / 8] & (0x80 >> (at % 8)) != 0 {
+                page.fill(CGRect(x:at % size + edge,y:at / size + edge,width:1,height:1))
+            }
+        }
     }
 
     /// With white around it: other apps can show it on black.

@@ -85,6 +85,33 @@ pub(super) fn verified_elsewhere(conn: &Connection, conversation_id: &str, key: 
     Ok(())
 }
 
+/// The key that waits for the person's answer becomes the one in use.
+pub(super) fn take_waiting(conn: &Connection, conversation_id: &str) -> Result<()> {
+    changed_key(conn, conversation_id)?;
+    conn.execute(
+        "UPDATE friends SET static_pk = pending_static_pk, pending_static_pk = NULL, \
+         key_change_pending = 0 WHERE conversation_id = ?1",
+        [conversation_id],
+    )?;
+    Ok(())
+}
+
+/// Compared, for the key in use.
+pub(super) fn mark(conn: &Connection, conversation_id: &str, at: f64) -> Result<()> {
+    conn.execute(
+        "UPDATE friends SET verified = 1, verified_at = ?1 WHERE conversation_id = ?2",
+        params![at, conversation_id],
+    )?;
+    if exists(conn)? {
+        conn.execute(
+            "UPDATE friend_keys SET verified_static = \
+             (SELECT static_pk FROM friends WHERE conversation_id = ?1) WHERE conversation_id = ?1",
+            [conversation_id],
+        )?;
+    }
+    Ok(())
+}
+
 impl Store {
     /// Whether this friend ever showed another key than the first one we knew.
     pub fn key_ever_changed(&self, conversation_id: &str) -> Result<bool> {
@@ -120,26 +147,12 @@ impl Store {
                 if !pending {
                     return Err(StoreError::Stale);
                 }
-                changed_key(conn, conversation_id)?;
-                conn.execute(
-                    "UPDATE friends SET static_pk = pending_static_pk, pending_static_pk = NULL, \
-                     key_change_pending = 0 WHERE conversation_id = ?1",
-                    [conversation_id],
-                )?;
+                take_waiting(conn, conversation_id)?;
             } else if verified {
                 return Ok(false);
             }
-            conn.execute(
-                "UPDATE friends SET verified = 1, verified_at = ?1 WHERE conversation_id = ?2",
-                params![unix_now(), conversation_id],
-            )?;
-            if exists(conn)? {
-                conn.execute(
-                    "UPDATE friend_keys SET verified_static = \
-                     (SELECT static_pk FROM friends WHERE conversation_id = ?1) WHERE conversation_id = ?1",
-                    [conversation_id],
-                )?;
-            }
+            mark(conn, conversation_id, unix_now())?;
+            conn.execute("DELETE FROM compare_failed WHERE conversation_id = ?1", [conversation_id])?;
             Ok(true)
         })
     }

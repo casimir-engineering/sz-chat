@@ -140,14 +140,17 @@ impl State {
     }
 
     /// `set_muted` for any chat. Whoever unmutes one that its folders make quiet wants to hear it all the same, unless
-    /// they say that it goes `with_folder`.
+    /// they say that it goes `with_folder`. `always_notify` says so also for one whose folders aren't muted now.
     pub(in crate::service) fn mute_chat(&mut self, chat: &str, name: &str, req: &Value) -> Result<()> {
         let (muted, until) = crate::service::plugins::chats::mute_wish(req)?;
         let with = &req["with_folder"];
         let with = with.is_null().then_some(false).or(with.as_bool());
         let with = with.ok_or_else(|| IntentError::field("invalid_field", "with_folder"))?;
+        let asked = &req["always_notify"];
+        let asked = asked.is_null().then_some(false).or(asked.as_bool()).filter(|asked| !(*asked && (muted || with)));
+        let asked = asked.ok_or_else(|| IntentError::field("invalid_field", "always_notify"))?;
         let was = self.hush(chat, name);
-        let always = !muted && !with && was.folder.is_some();
+        let always = !muted && !with && (asked || was.folder.is_some());
         let conn = self.store.connection();
         if always != was.always {
             linked::set_switch(conn, &always_name(name), always).map_err(internal)?;

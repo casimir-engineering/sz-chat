@@ -16,6 +16,9 @@ final class Translation: ObservableObject {
     @Published private(set) var revision = 0
     private var device: AnyObject?
     private var core: Friends { .shared }
+    /// Seconds until it is asked for again when that failed.
+    private var pause = 2.0
+    private var asksAgain = false
 
     static var onDevice: Bool { if #available(iOS 26, *) { return true } else { return false } }
     static var capabilities: [String] { ["translate.v1", "translate.v2", "translate.relay"] + (onDevice ? ["translate.device"] : []) }
@@ -23,15 +26,29 @@ final class Translation: ObservableObject {
     func reset() {
         state = [:]
         key = ""
+        pause = 2
     }
 
     func load(failure: @escaping () -> Void = {}, done: @escaping () -> Void = {}) {
         readKey()
-        core.call("translate_state",[:],showResultMessage:false,failure:{ _ in failure() }) {
+        core.call("translate_state",[:],showResultMessage:false,failure:{ _ in self.askAgain(); failure() }) {
             self.state = $0
+            self.pause = 2
             self.begin()
             done()
         }
+    }
+
+    /// Without the state no chat shows its bar or button, so one failed try mustn’t last until the next connection.
+    private func askAgain() {
+        guard !asksAgain, core.ready, state.isEmpty else { return }
+        asksAgain = true
+        DispatchQueue.main.asyncAfter(deadline:.now() + pause) {
+            self.asksAgain = false
+            guard self.core.ready, self.core.supportsTranslation, self.state.isEmpty else { return }
+            self.load()
+        }
+        pause = min(pause * 2,60)
     }
 
     /// What this device does by itself needs no question, and translates nothing before somebody taps.

@@ -107,14 +107,15 @@ fn settle(state: &mut State) -> Result<()> {
     sent(state)?;
     let c = state.store.connection();
     let clock = now();
-    // The time of a message runs from when it is read, on whichever device that was; that of one's own from when the
-    // app over there has it, so that nothing goes away unsent.
-    c.execute(
+    // The time of a message runs from when it is read, on whichever device that was; that of one's own from when it is
+    // known to have gone out, so that nothing goes away unsent.
+    let begins = format!(
         "UPDATE szp_ends SET at=?1+after WHERE at=0 AND gone=0 AND EXISTS(SELECT 1 FROM szp_items i WHERE i.app=szp_ends.app
         AND i.thread=szp_ends.thread AND i.event=szp_ends.event AND ((i.kind=0 AND i.outgoing=0 AND i.seen=1)
-        OR (i.kind=2 AND i.status IN('sent','submitted'))))",
-        [clock],
-    )
+        OR (i.kind=1 AND i.outgoing=1 AND {})))",
+        chats::went()
+    );
+    c.execute(&begins, [clock])
     .map_err(internal)?;
     c.execute("DELETE FROM szp_ends WHERE gone=1 AND at<?1", [clock - REMEMBERED]).map_err(internal)?;
     let over: Vec<(String, String, String)> = c
