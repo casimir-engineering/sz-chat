@@ -365,22 +365,21 @@ final class PrivateNotifications {
 
 struct NotificationsSettings: View {
     @ObservedObject private var wake = PushWake.shared
+    @ObservedObject private var permissions = Permissions.shared
     @EnvironmentObject var core: Friends
     @AppStorage("backgroundCallRinging") private var ringing = true
     @AppStorage("messageSounds") private var sounds = true
     var body: some View {
         let options = core.settings.object("notifications")
         Form {
+            if permissions.off(core) { Section { NotificationsOff() } }
             Section {
                 Toggle(words:"Message notifications", isOn: Binding(
                     get: { options.object("enabled").flag("value") },
                     set: { core.call("set_notifications", ["enabled": $0, "preview": false]) }
                 )).disabled(options.isEmpty)
                 if options.object("action").text("action") == "allow_notifications" {
-                    Button(words:"Allow notifications") { core.call("allow_notifications") }
-                }
-                if options.object("action").text("settings_target") == "notifications" {
-                    Words("Allow notifications in iPhone Settings → Notifications → SZ Chat.").foregroundStyle(.secondary)
+                    Button(words:"Allow notifications") { permissions.ask(.notifications) }
                 }
                 Toggle(words:"Sound", isOn: $sounds).onChange(of: sounds) { wake.sync() }
             } footer: { Words("Notifications hide names, messages and file details.") }

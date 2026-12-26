@@ -71,12 +71,18 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
     private var retryToken: DispatchWorkItem?
     @Published private(set) var callsRegistered = false
     private var messageAuthorized: Bool?
+    /// The host has everything it needs, as far as it was known last.
+    private var finished = false
     private var checkingPermission = false
     private var presenting = false
     private var request: UUID?
     private var sent: TokenSet?
     private var retryAt: TimeInterval = 0
     private var retry: DispatchWorkItem?
+    private var retries = 0
+    /// iOS lets the app run on in the background until the host knows how to wake it.
+    private var finishing = UIBackgroundTaskIdentifier.invalid
+    private var mayRegister: Bool { presenting || finishing != .invalid }
     private var fetches: [Fetch] = []
 
     private struct TokenSet: Equatable {
@@ -122,12 +128,49 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
         presenting = active
         retry?.cancel()
         retry = nil
-        if active {
-            retryAt = 0
-            permissionsChanged()
+        retryAt = 0
+        retries = 0
+        if active { permissionsChanged() }
+        sync()
+        // Many people open the app for a moment only, or leave right after the question about notifications.
+        if !active { finishLater() }
+    }
+
+    /// The answer to the question of iOS. The app isn’t in front again yet, and may not be for long.
+    func answered(_ allowed: Bool) {
+        guard environment != nil else { return }
+        messageAuthorized = allowed
+        retryAt = 0
+        retries = 0
+        sync()
+        finishLater()
+    }
+
+    private func finishLater() {
+        let core = Friends.shared
+        guard environment != nil, finishing == .invalid, !finished, !core.ready || core.supportsPushWake else { return }
+        finishing = UIApplication.shared.beginBackgroundTask(withName: "Notifications") { [weak self] in
+            self?.finishedLater()
         }
+        guard finishing != .invalid else { return }
+        let mine = finishing
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
+            if self?.finishing == mine { self?.finishedLater() }
+        }
+        keepAwake()
         sync()
     }
+
+    private func finishedLater() {
+        guard finishing != .invalid else { return }
+        let task = finishing
+        finishing = .invalid
+        if !presenting { retry?.cancel(); retry = nil }
+        keepAwake()
+        UIApplication.shared.endBackgroundTask(task)
+    }
+
+    private func keepAwake() { DirectCalls.shared.pushRefresh(active: finishing != .invalid || !fetches.isEmpty) }
 
     func permissionsChanged() {
         guard environment != nil, presenting, !checkingPermission else { return }
@@ -145,23 +188,27 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
 
     func disconnected() {
         callsRegistered = false
+        finished = false
         request = nil
         sent = nil
     }
 
+    /// The service waits a few seconds for the host itself, so the first tries follow each other closely.
     private func retryRegistration() {
         request = nil
-        retryAt = ProcessInfo.processInfo.systemUptime + 30
+        let wait: TimeInterval = retries < 6 ? 2 : 30
+        retries += 1
+        retryAt = ProcessInfo.processInfo.systemUptime + wait
         retry?.cancel()
-        guard presenting else { retry = nil; return }
+        guard mayRegister else { retry = nil; return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.presenting else { return }
+            guard let self, self.mayRegister else { return }
             self.retry = nil
             self.retryAt = 0
             self.sync()
         }
         retry = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
     }
 
     private var ringWhileLocked: Bool { UserDefaults.standard.object(forKey: "backgroundCallRinging") as? Bool ?? true }
@@ -229,10 +276,13 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
             registration = local
             _ = local.save()
         }
-        if presenting || registry != nil || messageRequested { registerChannels(messages: messages, calls: calls) }
+        if mayRegister || registry != nil || messageRequested { registerChannels(messages: messages, calls: calls) }
         let desired = TokenSet(target: local.target, messages: messages ? messageToken : nil, calls: calls ? callToken : nil, sound: PrivateNotifications.sounds)
         if desired.calls != sent?.calls, callsRegistered { callsRegistered = false }
-        guard presenting, sent != desired, request == nil, ProcessInfo.processInfo.systemUptime >= retryAt else { return }
+        let nothing = !messages && !calls && local.messageToken == nil && local.callToken == nil && sent == nil
+        finished = nothing || (!messages || messageToken != nil) && (!calls || callToken != nil) && sent == desired
+        if finished { finishedLater() }
+        guard mayRegister, sent != desired, request == nil, ProcessInfo.processInfo.systemUptime >= retryAt else { return }
         let hasTokens = desired.messages != nil || desired.calls != nil
         let hadTokens = local.messageToken != nil || local.callToken != nil ||
             sent?.messages != nil || sent?.calls != nil
@@ -259,6 +309,7 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
             guard let self, self.request == generation, var saved = self.registration,
                   saved.target == desired.target else { return }
             self.request = nil
+            self.retries = 0
             self.sent = desired
             saved.messages = desired.messages != nil && desired.messages == self.messageToken && self.messageRequested
             saved.calls = desired.calls != nil && desired.calls == self.callToken && self.ringWhileLocked
@@ -351,7 +402,7 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
         let work = Fetch(hint: hint, account: account, completion: completion)
         fetches.append(work)
         if hint.visible { PrivateNotifications.shared.announced(hint, came: work.came) }
-        if fetches.count == 1 { DirectCalls.shared.pushRefresh(active: true) }
+        keepAwake()
         advanceFetch(Friends.shared)
         DispatchQueue.main.asyncAfter(deadline: .now() + 18) { [weak self, weak work] in
             if let work { self?.finish(work, .failed) }
@@ -377,7 +428,7 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
         guard let index = fetches.firstIndex(where: { $0 === work }) else { return }
         fetches.remove(at: index)
         PrivateNotifications.shared.settled(work.hint)
-        if fetches.isEmpty { DirectCalls.shared.pushRefresh(active: false) }
+        keepAwake()
         work.completion(result)
         if index == 0, !fetches.isEmpty { advanceFetch(Friends.shared) }
     }

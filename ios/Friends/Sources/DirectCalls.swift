@@ -112,6 +112,7 @@ final class DirectCalls: ObservableObject {
         friends_foreground(awake)
     }
 
+    /// Whether something about notifications still needs the service while the app is in the background.
     func pushRefresh(active: Bool) {
         refreshingPush = active
         updateReachability()

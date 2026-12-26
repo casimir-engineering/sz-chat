@@ -42,6 +42,9 @@ private struct Root: View {
     @ObservedObject private var lock = AppLock.shared
     /// In front and not locked. What is under the lock counts as not on the screen.
     private var seen: Bool { phase == .active && !lock.locked }
+    @ObservedObject private var permissions = Permissions.shared
+    /// A question of iOS takes the front away from the app, but the person still looks at it.
+    private var asked: Bool { permissions.asking && phase == .inactive && !lock.locked }
 
     @ObservedObject private var tabs = MainTabs.shared
     @State private var path: [ChatDestination] = []
@@ -102,6 +105,7 @@ private struct Root: View {
             }
         }
         .modifier(AsksPrivacy(here:tabs.tab == .chats && path.isEmpty && seen))
+        .modifier(AsksPermissions(here:tabs.tab == .chats && path.isEmpty && seen && opened,active:phase == .active))
         .coveredSheet(isPresented:$core.scanning,onDismiss:openScanned) {
             Scanner { scanned = $0; core.scanning = false }
         }
@@ -126,7 +130,7 @@ private struct Root: View {
         }
         .onChange(of:core.appLaunch) { _,app in if app != nil { path = []; tabs.showChats() } }
         .overlay {
-            if !seen || !opened {
+            if !seen && !asked || !opened {
                 Color(uiColor: .systemBackground).ignoresSafeArea()
                     .overlay(Image(systemName: "lock.fill").shown().font(.largeTitle).foregroundStyle(.secondary).opacity(opened ? 1 : 0))
             }
@@ -250,6 +254,7 @@ struct ChatList: View {
     private var chosen: ChatFolder? { core.folderBook?.folder(currentFolder) }
     @StateObject private var history = HistorySearchModel()
     @AppStorage(SortButton.key) private var unreadFirst = false
+    @ObservedObject private var permissions = Permissions.shared
     /// Read since the list was last shown. They keep their place until it is shown again.
     @State private var held: Set<String> = []
     /// What the list showed when its order was last animated.
@@ -464,6 +469,10 @@ struct ChatList: View {
     private var checkedLinks: Set<String> { Set(core.linkedApps.map(\.id).filter { core.link($0)?.kind == .starting }) }
 
     @ViewBuilder private var friendRows: some View {
+            if !selecting && !showArchive && home && query.isEmpty && !permissions.putAway && permissions.off(core) {
+                NotificationsOff(closes:true)
+                    .listRowInsets(EdgeInsets(top:8,leading:12,bottom:8,trailing:12)).listRowSeparator(.hidden).listRowBackground(Color.clear)
+            }
             if !selecting && !showArchive && currentFolder == nil && query.isEmpty {
                 let needs = core.needs.filter { activeApp == nil || $0.app == activeApp?.id }
                 ForEach(needs) { NeedCard(need:$0) }
