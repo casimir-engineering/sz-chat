@@ -4,6 +4,11 @@ on:
     branches: [windows-port]
     paths-ignore: ["desktop/SZChat/windows/try/**", ".github/workflows/windows-try.yml", ".github/workflows/windows-group.yml"]
   workflow_dispatch:
+    inputs:
+      trial:
+        description: Also build an older and a newer app for a trial of the updater (try/update.py, try/small.py)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -63,8 +68,9 @@ jobs:
           $build = [int][regex]::Match((Get-Content -Raw desktop/SZChat/Windows.cmake), 'SZCHAT_BUILD (\d+)').Groups[1].Value
           desktop/SZChat/windows/package.ps1 $app.DirectoryName $build 0.5.0 "$PWD/out/release"
       # The same app, looking for updates on this computer with a throwaway key: an older and a newer one.
+      # Only when asked for, after a change to the updater: gh workflow run windows.yml --ref windows-port -f trial=true
       - name: Trial of an update
-        if: github.ref_name == 'windows-port'
+        if: inputs.trial
         shell: pwsh
         run: |
           python -m pip install --quiet cryptography==44.0.0
@@ -91,5 +97,5 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: installer, path: out/release, retention-days: 7 }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: github.ref_name == 'windows-port'
+        if: inputs.trial
         with: { name: trial, path: out/trial, retention-days: 3 }

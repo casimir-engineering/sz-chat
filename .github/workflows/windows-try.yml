@@ -24,7 +24,6 @@ jobs:
           id=$(gh run list -w Windows -b windows-port -s success -L 1 --json databaseId -q '.[0].databaseId')
           echo "build run $id"
           gh run download "$id" -n installer -D out/release
-          gh run download "$id" -n trial -D out/trial
           gh run download "$id" -n helper -D out/helper
           python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
       - name: A sound cable instead of loudspeaker and microphone
@@ -50,7 +49,6 @@ jobs:
           python desktop/SZChat/windows/try/linked.py out/helper/szchat-helper.exe out/people
           python desktop/SZChat/windows/try/call.py out/helper/szchat-helper.exe out/people tree
           python desktop/SZChat/windows/try/feedback.py
-          python desktop/SZChat/windows/try/update.py out/trial
           python desktop/SZChat/windows/try/last.py out/release/SZChat-windows-x64.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
