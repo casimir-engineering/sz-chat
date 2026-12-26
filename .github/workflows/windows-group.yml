@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
   actions: read
-# Try 221424
+# Try 222653
 jobs:
   phototext:
     runs-on: windows-2022
@@ -27,7 +27,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with: { name: shots-phototext, path: shots, retention-days: 3 }
-  pictures:
+  update:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -36,13 +36,13 @@ jobs:
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 51958801894 -n installer -D out/release
-          gh run download 51958801894 -n helper -D out/helper
+          gh release download v0.5.0-preview.193 -p SZChat-windows-x64.exe -O out/73.exe --clobber
+          gh run download 51954713771 -n helper -D out/helper
           python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/pictures.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
+          python desktop/SZChat/windows/try/filenames.py out/73.exe - out/helper/szchat-helper.exe out/p
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-pictures, path: shots, retention-days: 3 }
+        with: { name: shots-update, path: shots, retention-days: 3 }

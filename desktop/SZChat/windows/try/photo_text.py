@@ -44,8 +44,11 @@ def look(path):
     time.sleep(8)
     edge = screen.window().element_info.rectangle.left
     found = [w for w in parts(control_type="Button") if w.is_visible() and w.element_info.rectangle.left > edge + 330 and w.element_info.rectangle.width() > 100 and w.element_info.rectangle.height() > 100]
-    found[-1].click_input()
+    say("pictures:", [(w.element_info.name, str(w.element_info.rectangle)) for w in found])
+    shot(path.stem + "-chat")
+    [w for w in found if path.name in (w.element_info.name or "")][-1].click_input()
     time.sleep(2)
+    say("window:", [w.window_text() for w in screen.windows()])
     say("button:", [w.element_info.name for w in there("scanImage")])
     click("scanImage")
     time.sleep(6)
