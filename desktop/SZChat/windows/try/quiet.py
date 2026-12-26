@@ -11,10 +11,6 @@ import sys
 sys.argv = [sys.argv[0], sys.argv[1], *sys.argv[1:4]]
 source = pathlib.Path(__file__).with_name("translate.py").read_text(encoding="utf-8")
 exec(compile(source[source.index("import os"):source.index('@step("menu")')], "translate.py", "exec"))
-print("installed", subprocess.run([str(new), "/VERYSILENT", "/SUPPRESSMSGBOXES"]).returncode, flush=True)
-start()
-time.sleep(8)
-friends()
 PACKET = base64.b64encode(b"\1\0" * 960).decode()
 find(text="Online", seconds=240)
 

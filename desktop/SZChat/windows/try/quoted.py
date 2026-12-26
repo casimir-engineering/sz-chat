@@ -43,7 +43,7 @@ def pane():
 
 def down():
     time.sleep(0.2)
-    if there_ := [w for w in parts() if (w.element_info.automation_id or "").split(".")[-1] in ("jumpLatest", "scrollDown", "toBottom") and w.is_visible()]:
+    if there_ := [w for w in parts() if (w.element_info.automation_id or "").split(".")[-1] in ("latest",) and w.is_visible()]:
         there_[0].click_input()
         time.sleep(1.5)
     else:
@@ -74,17 +74,23 @@ def _():
     shot("chat")
     quotes = [w for w in parts() if (w.element_info.name or "").startswith("In reply to")]
     say("quotes:", [w.element_info.name for w in quotes])
-    for number, wanted in ((0, "red boat leaves"), (1, "red boat leaves"), (2, "find that message"), (3, "find that message"), (4, "That was the harbour")):
-        down()
-        now = sorted([w for w in parts() if (w.element_info.name or "").startswith("In reply to") and w.is_visible()], key=lambda w: w.element_info.rectangle.top)[-5:]
-        if len(now) < 5:
-            say("only", len(now), "quotes in view")
+    for number, wanted in enumerate(("red boat leaves", "red boat leaves", "", "", "That was the harbour")):
+        for _ in range(6):
+            down()
+            now = sorted([w for w in parts() if (w.element_info.name or "").startswith("In reply to") and w.is_visible()], key=lambda w: w.element_info.rectangle.top)[-5:]
+            if len(now) == 5:
+                break
+        else:
             shot("few")
+            print(screen.tree(150))
+            say("only", len(now), "quotes in view")
+            continue
         now[number].click_input()
         time.sleep(1.0)
         seen = pane()
         shot(f"quote-{number + 1}")
-        say("quote", number + 1,  "shows", repr(wanted), any(wanted in n for n in seen), "| in view:", seen[:4], "| note:", [n for n in names() if "find that message" in n])
+        told = [n for n in names() if "find that message" in n]
+        say("quote", number + 1, "goes there:" if wanted else "says it isn't found:", any(wanted in n for n in seen) if wanted else bool(told), "| in view:", seen[:4], "| note:", told)
         time.sleep(3)
 
 
