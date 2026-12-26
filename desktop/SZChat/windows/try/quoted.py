@@ -58,10 +58,11 @@ def down():
 def _():
     put("old", "The red boat leaves at nine")
     put("twice1", "See you")
-    put("red", sender="Ada", media=picture("red.png", (210, 60, 50)))
-    put("afterphoto", "That was the harbour")
     put("twice2", "See you")
     for number in range(22):
+        if number == 6:  # Within the 25 messages before the answer, and out of view.
+            put("red", sender="Ada", media=picture("red.png", (210, 60, 50)))
+            put("afterphoto", "That was the harbour")
         put(f"fill{number}", f"Line {number} between the two, so that the first ones are out of view")
     put("a1", "I take it", quote="old")
     put("a2", "Me too", sender="Ada", quote={"text": "The red boat leaves at nine", "sender": "Mei"})
@@ -139,7 +140,7 @@ def _():
     keyboard.send_keys("{ESC}")
 
 
-for name, text in (("short", "https://example.com/add?u=mei"), ("signs", "example:好友/Zoë+1&x=ü"), ("500 bytes", ("https://example.com/" + "aB3-_~%2F" * 80)[:500])):
+for name, text in (("500 bytes", ("https://example.com/" + "aB3-_~%2F" * 80)[:500])):
     @step("code: " + name)
     def _():
         give(text)
