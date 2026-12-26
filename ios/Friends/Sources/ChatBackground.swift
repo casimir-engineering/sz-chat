@@ -124,6 +124,17 @@ struct ReadableOnPhoto: ViewModifier {
     }
 }
 
+/// The system picks the color of a title by the messages far below it, also where a bar lies between them: white on white over a dark photo.
+struct TitleOnBar: ViewModifier {
+    let bar: Bool
+    /// That of the page.
+    let scheme: ColorScheme
+    @AppStorage(ChatBackground.key) private var choice = ""
+    func body(content: Content) -> some View {
+        content.transformEnvironment(\.colorScheme) { if bar || ChatBackground.isPhoto(choice) { $0 = scheme } }
+    }
+}
+
 /// The bar above a chat: its title and the time of the iPhone would stand on the photo itself.
 struct BarOnPhoto: ViewModifier {
     @AppStorage(ChatBackground.key) private var choice = ""

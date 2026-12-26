@@ -56,7 +56,7 @@ struct TranslateBar: View {
                 }
                 Button { Translation.shared.hideBar(id) } label: { Label("Hide this bar in this chat",systemImage:"eye.slash").shown() }
             } label: {
-                Image(systemName:"ellipsis").shown().foregroundStyle(.secondary).frame(width:44,height:44).contentShape(Rectangle())
+                Image(systemName:"ellipsis").shown().foregroundStyle(.secondary).padding(.horizontal,8).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
             }.accessibilityLabel("Translation options")
         }
         .padding(.leading).background(.bar).overlay(alignment:.bottom) { Divider() }

@@ -138,8 +138,9 @@ pub(super) fn want(state: &State, app: &str, media: &str, part: &'static str, th
 
 /// `extra` of a message sent from one of the person's devices, as the app's own copy of it says it, with the file that
 /// was sent: its name is the way to the original on the device it was sent from. The copy's file stays beside it, for
-/// the other devices (`way`). `same`: the words didn't change.
-pub(super) fn keep_sent(extra: &str, before: &str, same: bool) -> Option<String> {
+/// the other devices (`way`); `false` says that the app named none. `same`: the words didn't change. `first`: no
+/// other version of the message came before, so the file in `before` is the sent one.
+pub(super) fn keep_sent(extra: &str, before: &str, same: bool, first: bool) -> Option<String> {
     let before: Value = serde_json::from_str(before).ok()?;
     let mut extra: Value = if extra.is_empty() { json!({}) } else { serde_json::from_str(extra).ok()? };
     let (mut sent, copy) = (before["media"].clone(), extra["media"].take());
@@ -156,21 +157,24 @@ pub(super) fn keep_sent(extra: &str, before: &str, same: bool) -> Option<String>
     }
     extra["media"] = sent;
     let copy = if copy.is_object() { copy } else { before["copy"].clone() };
-    if copy.is_object() {
+    if copy.is_object() || copy == false {
         extra["copy"] = copy;
+    } else if first {
+        extra["copy"] = json!(false);
     }
     Some(extra.to_string())
 }
 
 /// `extra` of a message sent from one of the person's devices, with the file that the app's copy in `copied` names.
-pub(super) fn with_copy(extra: &str, copied: &str) -> Option<String> {
+/// `changed`: the copy came as a later version, so it is also kept that it named none.
+pub(super) fn with_copy(extra: &str, copied: &str, changed: bool) -> Option<String> {
     let mut extra: Value = serde_json::from_str(extra).ok()?;
-    let mut copied: Value = serde_json::from_str(copied).ok()?;
+    let mut copied: Value = if copied.is_empty() { json!({}) } else { serde_json::from_str(copied).ok()? };
     let copy = copied["media"].take();
-    if !extra["media"].is_object() || !copy.is_object() || copy["id"] == extra["media"]["id"] {
+    if !extra["media"].is_object() || copy["id"] == extra["media"]["id"] || !(copy.is_object() || changed) {
         return None;
     }
-    extra["copy"] = copy;
+    extra["copy"] = if copy.is_object() { copy } else { json!(false) };
     Some(extra.to_string())
 }
 
@@ -180,6 +184,7 @@ pub(super) fn way<'a>(state: &State, reply: bool, twin: &str, rev: i64, extra: &
     let sent = &extra["media"];
     let copy = match &extra["copy"] {
         copy if copy.is_object() => copy,
+        Value::Bool(false) => return (sent, reply),
         // Library 78 and before put the copy's file in place of the sent one.
         _ if !twin.is_empty() && rev > 0 => sent,
         _ => return (sent, reply),

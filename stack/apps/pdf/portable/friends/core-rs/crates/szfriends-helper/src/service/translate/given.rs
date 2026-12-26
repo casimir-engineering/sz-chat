@@ -35,7 +35,7 @@ impl State {
         };
         let (words, parts) = text::take_out(&said);
         let from = text::language(&words, &settings.to).filter(|from| wanted && !text::same(from, &settings.to))?;
-        if !asked && settings.never.iter().any(|l| text::same(l, from)) {
+        if !asked && (settings.never.iter().any(|l| text::same(l, from)) || settings.leaves(&said)) {
             return None;
         }
         let (text, doubtful) = text::put_back(&words, &parts, &text::marked(&given, &parts))?;
@@ -80,6 +80,9 @@ impl State {
         let (later, now): (Vec<Key>, Vec<Key>) = new.into_iter().partition(|(chat, item)| {
             // Only what would be translated at all: the reader's own languages are there at once.
             let foreign = |said: String| {
+                if settings.leaves(&said) {
+                    return false;
+                }
                 let from = text::language(&text::take_out(&said).0, &settings.to);
                 from.is_some_and(|from| !text::same(from, &settings.to) && !settings.never.iter().any(|l| text::same(l, from)))
             };

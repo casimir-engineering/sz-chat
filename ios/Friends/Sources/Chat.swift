@@ -82,6 +82,7 @@ struct Chat: View {
     @FocusState var focused: Bool
     @Environment(\.accessibilityReduceMotion) var reduced
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.openURL) var openURL
     var draft: Draft { core.local.drafts[id] ?? Draft() }
 
@@ -89,13 +90,15 @@ struct Chat: View {
         self.id = id
         self.initialMessage = initialMessage
         _voice = StateObject(wrappedValue:VoiceInput(id))
+        _writer = StateObject(wrappedValue:WriteTranslated(id))
         _open = StateObject(wrappedValue:OpenChat(id))
     }
 
     func revise(body: String? = nil, quote: String? = nil, of item: String? = nil, from sender: FeedbackSender? = nil) {
         let value = Draft(body: body ?? draft.body, quote: quote ?? draft.quote, quoteID: quote == nil ? draft.quoteID : item,
                           feedback: quote == nil ? draft.feedback : sender,
-                          mentions: body?.isEmpty == true ? nil : draft.mentions)
+                          mentions: body?.isEmpty == true ? nil : draft.mentions,
+                          own: (body ?? draft.body).allSatisfy(\.isWhitespace) ? nil : draft.own)
         core.edit { $0.update(value, in: id) }
     }
     @State var choosingFiles = false
@@ -103,6 +106,7 @@ struct Chat: View {
     @State var picked: [PhotosPickerItem] = []
     @State var attach = Attaching()
     @StateObject var voice: VoiceInput
+    @StateObject var writer: WriteTranslated
     @StateObject var typing = TypingNotice()
     @State var importing = false
     @State var pasted: [PastedPicture] = []
@@ -130,6 +134,11 @@ struct Chat: View {
     @State private var assisting = false
     /// A page that belongs to this chat is over it.
     private var under: Bool { about != nil || adding != nil || assisting }
+
+    /// Whether a bar stands under the title and reaches up behind it.
+    private func bars(_ data: JSON, _ features: ChatFeatures) -> Bool {
+        picks == nil && (features.mark || TranslateBar.shows(data.object("translate")))
+    }
 
     /// The messages with what stands above and below them.
     private func page(_ data: JSON, _ features: ChatFeatures) -> some View {
@@ -180,11 +189,11 @@ struct Chat: View {
             ToolbarItem(placement: .principal) {
                 if (features.contact || features.members || features.group || features.person) && !header.text("title").isEmpty {
                     // An icon for it as well would leave no room for a group’s name.
-                    Button(action:showInfo) { chatTitle(data).modifier(FeedbackCover()) }
+                    Button(action:showInfo) { chatTitle(data).modifier(FeedbackCover()).modifier(TitleOnBar(bar:bars(data,features),scheme:scheme)) }
                         .buttonStyle(.plain)
                         .accessibilityHint(ChannelChat.isRef(id) ? "Opens channel info" : features.members || features.group ? "Opens group info" : "Opens contact info")
                 } else {
-                    chatTitle(data).modifier(FeedbackCover())
+                    chatTitle(data).modifier(FeedbackCover()).modifier(TitleOnBar(bar:bars(data,features),scheme:scheme))
                 }
             }
         }

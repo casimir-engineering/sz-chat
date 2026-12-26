@@ -40,16 +40,23 @@ final class Translation: ObservableObject {
         var fields: JSON = [:]
         // Said once: it asks who translates before anybody does. Until then a linked app's own translations stay away.
         if state["first"] as? Bool == false { fields["first"] = true }
+        // Said once as well: until the person turns it off, only messages with Chinese characters are translated.
+        if state["chinese"] is NSNull { fields["chinese"] = true }
         let chosen = state.text("engine").nonempty != nil
         if state.text("to").isEmpty && (!fields.isEmpty || !chosen) { fields["to"] = Self.own(state["languages"] as? [String] ?? []) }
         if !chosen && offers("device") { set(fields.merging(["engine":"device","on":true,"all":false]) { a,_ in a }) }
-        else if fields["first"] != nil { core.call("translate_set",fields,showResultMessage:false,failure:{ _ in }) { self.state = $0 } }
+        else if fields["first"] != nil || fields["chinese"] != nil { core.call("translate_set",fields,showResultMessage:false,failure:{ _ in }) { self.state = $0 } }
     }
+
+    /// Whether the library can leave messages without Chinese characters as they are, and translate what is being written.
+    var writes: Bool { core.translatesSingle && state["chinese"] != nil }
 
     func offers(_ engine: String) -> Bool { (state["engines"] as? [String] ?? []).contains(engine) }
 
     func set(_ fields: JSON, done: @escaping (Bool) -> Void = { _ in }) {
-        core.call("translate_set",fields,showResultMessage:false,failure:{ _ in done(false) }) {
+        // Where it couldn't be said at the start, because whoever was chosen isn't there.
+        let first: JSON = state["chinese"] is NSNull ? ["chinese":true] : [:]
+        core.call("translate_set",fields.merging(first) { a,_ in a },showResultMessage:false,failure:{ _ in done(false) }) {
             self.state = $0
             self.revision += 1
             done(true)
@@ -80,6 +87,30 @@ final class Translation: ObservableObject {
                   failure:{ _ in self.core.notice = "Couldn’t translate this. Try again." }) { answer in
             answered(answer)
             self.work(answer)
+        }
+    }
+
+    enum Written {
+        case done(JSON)
+        /// With the languages that are missing on this device.
+        case refused(String, LanguagePair?)
+    }
+
+    /// What somebody is writing in a chat, because they tapped. [to]: in this language, there from now on.
+    func write(_ text: String, in chat: String, to: String?, agreed: Bool, answered: @escaping (Written) -> Void) {
+        var fields: JSON = ["conversation_id":GroupChat.rawID(chat) ?? chat,"text":text]
+        if let to { fields["to"] = to }
+        if agreed { fields["agreed"] = true }
+        core.call("translate_draft",fields,showResultMessage:false,failure:{ answered(.refused($0.text("code"),nil)) }) { reply in
+            let job = reply.object("job")
+            guard !job.isEmpty else { answered(.done(reply)); return }
+            Task { @MainActor in
+                let result = await self.answer(job)
+                guard self.core.ready else { return }
+                let from = result.text("from"), to = job.text("to")
+                let pair = from.isEmpty || to.isEmpty ? nil : LanguagePair(from:from,to:to)
+                self.core.call("translate_result",result,showResultMessage:false,failure:{ answered(.refused($0.text("code"),pair)) }) { answered(.done($0)) }
+            }
         }
     }
 
@@ -454,6 +485,7 @@ struct TranslationSettings: View {
     @State private var problem: String?
     @State private var question: Question?
     @State private var chosenModel = ""
+    @AppStorage(WriteTranslated.shows) private var writing = true
 
     private var state: JSON { own.state }
     private var on: Bool { state.flag("on") }
@@ -541,6 +573,17 @@ struct TranslationSettings: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+            }
+        }
+        if own.writes {
+            // Whoever reads Chinese gets the others translated.
+            if !to.hasPrefix("zh") {
+                Section {
+                    Toggle(words:"Only translate messages with Chinese characters",isOn:Binding(get:{ state.flag("chinese") },set:{ set(["chinese":$0]) }))
+                } footer: { Words("Messages in other languages stay as they are. You can still translate one from its menu.") }
+            }
+            Section { Toggle(words:"Translate button when writing",isOn:$writing) } footer: {
+                Words("Left of the paperclip. It puts your message into the other person’s language. You see it before you send it.")
             }
         }
         Section {

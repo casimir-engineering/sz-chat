@@ -1427,6 +1427,8 @@ friend." with a confirmation that begins the same way (`fixtures/snapshots/devic
 **Whether an own message has left this device** (clients that announce `chats.linked`). The `status` of an own message, and an
 own file itself, has `sent: true` or `false`: false while it is only here, true once it lies on the relay, the linked app took
 it, or it is delivered. Not in the chat with oneself, where nothing is sent to anybody. It says the same as `newest_state`.
+An own file of a linked app's chat can have `state: "failed"` with `sent: true`: it was sent, only its original can't be had on
+this device. Show it as sent, not as a message that didn't arrive.
 
 **Calls as lines of the chat** (`calls.history`). Every call with a friend that has ended is an item with `kind: "event"`,
 `event: "call"`, `text` as it is shown ("Voice call, 4 min", "Voice call, no answer", "Voice call, declined", "Missed voice

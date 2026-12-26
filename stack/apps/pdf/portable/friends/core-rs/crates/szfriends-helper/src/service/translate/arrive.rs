@@ -266,12 +266,18 @@ impl State {
     pub(super) fn translate_kept(&self, chat: &str, item: &str) -> Option<String> {
         let settings = self.translate.settings.as_ref().filter(|s| s.engine.is_some())?;
         let c = self.store.connection();
-        let sql = "SELECT text,EXISTS(SELECT 1 FROM translate_asked a WHERE a.chat=d.chat AND a.item=d.item)
+        let sql = "SELECT text,EXISTS(SELECT 1 FROM translate_asked a WHERE a.chat=d.chat AND a.item=d.item),language
             FROM translate_done d WHERE chat=?1 AND item=?2 AND target=?3 AND doubtful=0";
         let found =
-            c.query_row(sql, [chat, item, &settings.to], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)));
-        let (text, asked) = found.optional().ok().flatten()?;
-        let shown = asked || settings.covers(&self.store, chat).has(&self.store, chat, item);
+            c.query_row(sql, [chat, item, &settings.to], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, String>(2)?)));
+        let (text, asked, from) = found.optional().ok().flatten()?;
+        // What is Chinese for the most part has its characters; of the others the words are looked at.
+        let left = || {
+            settings.chinese == Some(true)
+                && !text::same(&from, "zh")
+                && search::said(&self.store, chat, item).iter().all(|said| settings.leaves(said))
+        };
+        let shown = asked || settings.covers(&self.store, chat).has(&self.store, chat, item) && !left();
         shown.then(|| own_words(&text).to_owned())
     }
 

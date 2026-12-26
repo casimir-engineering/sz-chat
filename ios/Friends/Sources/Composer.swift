@@ -25,6 +25,7 @@ extension Chat {
                     AnswerNote(sender:sender,answer:answer)
                 }
             }
+            if editing == nil, let own = draft.own { OwnWordsRow(writer:writer,own:own).disabled(sending) }
             if editing == nil && !pasted.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing:6) {
@@ -43,6 +44,7 @@ extension Chat {
         }
         .padding(8).background(.bar)
         .modifier(LearnsKeyboard())
+        .asksWriting(writer,own:draft.own,translate:core.visibleChat(id).object("translate"))
         .onChange(of:focused) { _,on in if on && stickersOpen { withAnimation(slide) { stickersOpen = false } } }
         .onChange(of:voice.recording) { _,on in if on { withAnimation(slide) { stickersOpen = false } } }
         .onChange(of:core.folderAccount,initial:true) { _,account in
@@ -60,7 +62,7 @@ extension Chat {
         // One field, one thing at a time.
         .onChange(of:editing != nil) { _,active in if active { voice.keep() } }
         // What was left in the field from before isn’t being written now.
-        .onChange(of:draft.body) { _,text in if features.typing && focused && editing == nil { typing.wrote(text,to:id) } }
+        .onChange(of:draft.body) { _,text in writer.typed(text); if features.typing && focused && editing == nil { typing.wrote(text,to:id) } }
         .onChange(of:features.typing && voice.recording) { _,on in typing.records(on,for:id) }
         .onDisappear { typing.records(false,for:id) }
         .onChange(of:features.mention && naming != nil,initial:true) { _,naming in
@@ -120,6 +122,9 @@ extension Chat {
         // Writing can begin before the chat is loaded. Everything else needs it.
         let loaded = core.chat.object("composer").flag("enabled")
         return HStack(alignment: .bottom) {
+            if editing == nil && !speaking {
+                WriteTranslatedButton(writer:writer,draft:draft,translate:core.visibleChat(id).object("translate")).disabled(sending || !loaded)
+            }
             Group { if features.attach && editing == nil {
                 if importing {
                     Button { attach.round = nil; importing = false } label: {
@@ -225,6 +230,8 @@ extension Chat {
             core.notice = "This message is too long. Shorten the message or remove the quote."
             return
         }
+        // A translation that comes now would stay in the field, after the message went out in the person's own words.
+        writer.stop()
         guard !pasted.isEmpty else { send(value); return }
         let pictures = pasted
         sending = true

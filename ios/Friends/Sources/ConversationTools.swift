@@ -13,6 +13,8 @@ struct Draft: Codable, Equatable {
     var feedback: FeedbackSender?
     /// The people chosen from the list of members.
     var mentions: [Mentioned]?
+    /// What the person wrote themselves, while the body is its translation.
+    var own: OwnText?
 
     static func excerpt(_ text: String) -> String {
         String(text.replacingOccurrences(of: "\r\n", with: "\n")
