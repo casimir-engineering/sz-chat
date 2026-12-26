@@ -6,9 +6,9 @@ on:
 permissions:
   contents: read
   actions: read
-# Try 001551
+# Try 002747
 jobs:
-  toast74:
+  writing:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -17,32 +17,13 @@ jobs:
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 51954713771 -n installer -D out/release
-          gh run download 51954713771 -n helper -D out/helper
+          gh run download 51973951873 -n installer -D out/release
+          gh run download 51973951873 -n helper -D out/helper
           python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/toast.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
+          python desktop/SZChat/windows/try/writing.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-toast74, path: shots, retention-days: 3 }
-  toast76:
-    runs-on: windows-2022
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { persist-credentials: false }
-      - shell: bash
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          gh run download 51966314827 -n installer -D out/release
-          gh run download 51966314827 -n helper -D out/helper
-          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
-      - shell: pwsh
-        run: |
-          $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/toast.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with: { name: shots-toast76, path: shots, retention-days: 3 }
+        with: { name: shots-writing, path: shots, retention-days: 3 }
