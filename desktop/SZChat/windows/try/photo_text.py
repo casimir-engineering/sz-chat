@@ -43,7 +43,7 @@ def look(path):
     bo.ask("send_files", conversation_id=chat, client_token=secrets.token_hex(16), files=[{"path": str(path), "display_name": path.name}])
     time.sleep(8)
     edge = screen.window().element_info.rectangle.left
-    found = [w for w in parts(control_type="Button") if w.is_visible() and w.element_info.rectangle.left > edge + 330 and w.element_info.rectangle.width() > 100 and w.element_info.rectangle.height() > 100]
+    found = [w for w in parts(control_type="Button") if w.is_visible() and w.element_info.rectangle.left > edge + 330 and (w.element_info.name or "").startswith("Picture ") and w.element_info.rectangle.height() > 40]
     say("pictures:", [(w.element_info.name, str(w.element_info.rectangle)) for w in found])
     shot(path.stem + "-chat")
     [w for w in found if path.name in (w.element_info.name or "")][-1].click_input()

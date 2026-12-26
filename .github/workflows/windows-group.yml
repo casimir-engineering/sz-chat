@@ -3,19 +3,12 @@ on:
   push:
     branches: [windows-port]
     paths: [".github/workflows/windows-group.yml"]
-  workflow_dispatch:
-    inputs:
-      feed:
-        description: A feed for one try, in base64
-        type: string
-        default: ""
 permissions:
   contents: read
   actions: read
-# Try 223035
+# Try 223744
 jobs:
-  smallpublic:
-    if: inputs.feed
+  phototext:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -24,30 +17,32 @@ jobs:
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 51826970231 -n installer -D out/t/73
-          gh run download 51954713771 -n installer -D out/t/74
-          for v in "73 193" "74 197"; do set -- $v; gh release download v0.5.0-preview.$2 -p SZChat-windows-x64.exe -D out/public$1; cmp out/public$1/SZChat-windows-x64.exe out/t/$1/SZChat-windows-x64.exe; done
-          gh release download v1.6.0 -R facebook/zstd -p zstd-v1.6.0-win64.zip -D out
-          python -m zipfile -e out/zstd-v1.6.0-win64.zip out
-          export PATH="$PWD/out/zstd-v1.6.0-win64:$PATH"
-          python -B - <<'P'
-          import base64, hashlib, json, os, pathlib, sys
-          sys.path.insert(0, 'desktop/SZChat/windows')
-          import trial
-          folder = pathlib.Path('out/t')
-          trial.changes(folder, 74)
-          feed = base64.b64decode(json.load(open(os.environ['GITHUB_EVENT_PATH'], encoding='utf-8'))['inputs']['feed'], validate=True)
-          named = json.loads(base64.b64decode(json.loads(feed)['payload']))['deltas'][0]
-          made = hashlib.sha256((folder / 'SZChat-windows-x64-from-73.zst').read_bytes()).hexdigest()
-          assert made == named['sha256'], (made, named['sha256'])
-          (folder / 'SZChat-windows-x64.json').write_bytes(feed)
-          print('what changed is the signed one, byte for byte')
-          P
+          gh run download 51958801894 -n installer -D out/release
+          gh run download 51958801894 -n helper -D out/helper
           python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/published.py out/t
+          python desktop/SZChat/windows/try/photo_text.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-smallpublic, path: shots, retention-days: 3 }
+        with: { name: shots-phototext, path: shots, retention-days: 3 }
+  phototext15:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51958801894 -n installer -D out/release
+          gh run download 51958801894 -n helper -D out/helper
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          python desktop/SZChat/windows/try/photo_text.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p 1.5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-phototext15, path: shots, retention-days: 3 }
