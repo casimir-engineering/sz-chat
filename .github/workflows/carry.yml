@@ -24,7 +24,7 @@ jobs:
       - run: |
           mkdir files && cd files
           for name in $FILES; do gh release download "$FROM" --pattern "$name" & done
-          for link in $LINKS; do curl -fsS --proto =https --retry 3 -O "$link" & done
+          for link in $LINKS; do curl -fsS --proto =https --retry 3 -o "${link##*#}" "${link%#*}" & done
           wait
           test "$(ls | wc -w)" -eq "$(echo $FILES $LINKS | wc -w)"
           gh release upload "$TO" * --clobber

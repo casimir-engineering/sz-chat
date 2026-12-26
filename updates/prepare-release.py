@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import hashlib
 import json
 import mmap
 import os
@@ -15,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from zipfile import BadZipFile, ZipFile
 
 from deltas import together
@@ -163,28 +165,51 @@ def windows_release(installer):
     return build, f"{high >> 16}.{high & 0xFFFF}.{low >> 16}"
 
 
-def notarize(app, temporary):
-    """Send the app to Apple, wait for the answer and attach its ticket, so that the app opens without a warning."""
+def ask_apple(app, temporary):
+    """Send the app to Apple and wait for the answer. Returns the submission's number."""
     upload = temporary / "notarize.zip"
     run("ditto", "-c", "-k", "--keepParent", app, upload)
     print(f"Sending {upload.stat().st_size / 1e6:.0f} MB to Apple for notarization. This usually takes a few minutes.", flush=True)
+    answer = None
+    if (ROOT / "apple_upload.py").is_file():
+        # Only on the Mac that publishes: another way for a line on which Apple's own tool breaks off.
+        sys.path.insert(0, str(ROOT))
+        import apple_upload
+        try:
+            answer = apple_upload.notarize(upload, f"SZChat-{hashlib.sha256(upload.read_bytes()).hexdigest()[:12]}.zip")
+        except (apple_upload.NotSent, OSError, KeyError, subprocess.SubprocessError) as problem:
+            print(f"The quick way to Apple did not work ({type(problem).__name__}: {problem}); now with Apple's tool.", flush=True)
     profile = ("--keychain-profile", NOTARY_PROFILE)
-    result = subprocess.run(["xcrun", "notarytool", "submit", upload, *profile, "--wait", "--output-format", "json"],
-                            capture_output=True, text=True)
-    try:
-        answer = json.loads(result.stdout)
-    except ValueError:
-        raise ValueError(f"no answer from Apple's notary service: {(result.stderr or result.stdout).strip()}") from None
+    if not answer:
+        result = subprocess.run(["xcrun", "notarytool", "submit", upload, *profile, "--wait", "--output-format", "json"],
+                                capture_output=True, text=True)
+        try:
+            answer = json.loads(result.stdout)
+        except ValueError:
+            raise ValueError(f"no answer from Apple's notary service: {(result.stderr or result.stdout).strip()}") from None
     if answer.get("status") != "Accepted":
-        details = answer.get("message", "")
-        if answer.get("id"):
+        details = answer.get("details") or answer.get("message", "")
+        if answer.get("id") and "details" not in answer:
             details = run("xcrun", "notarytool", "log", answer["id"], *profile)
         raise ValueError(f"Apple did not notarize the app ({answer.get('status', 'no status')}): {details}")
+    return answer["id"]
+
+
+def notarize(app, temporary):
+    """Attach Apple's ticket, so that the app opens without a warning. Without one yet, Apple gets the app first."""
+    if not subprocess.run(["xcrun", "stapler", "staple", app], capture_output=True).returncode:
+        number = "of an earlier run"
+    else:
+        number = ask_apple(app, temporary)
+        for turn in range(5):                             # the ticket can come a little after the answer
+            time.sleep(10 * turn)
+            if not subprocess.run(["xcrun", "stapler", "staple", app], capture_output=True).returncode:
+                break
     run("xcrun", "stapler", "staple", app)
     run("xcrun", "stapler", "validate", app)
     run("codesign", "--verify", "--deep", "--strict", app)
     run("spctl", "--assess", "--type", "execute", app)
-    print(f"Notarized the Mac app (submission {answer['id']})")
+    print(f"Notarized the Mac app (submission {number})")
 
 
 def stage_release(args, temporary, android, mac, pin):
