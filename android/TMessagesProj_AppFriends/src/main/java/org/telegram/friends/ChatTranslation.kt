@@ -164,6 +164,6 @@ internal fun TranslationNotices() {
     Translation.question?.let { AllOrThis(it) }
     if (Translation.asks != null) SendToUs({ Translation.answer(false) }, { Translation.answer(true) })
     LaunchedEffect(Translation.notice) {
-        Translation.notice?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show(); Translation.told() }
+        Translation.notice?.let { android.widget.Toast.makeText(context, it, if (it.length > 40) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT).show(); Translation.told() }
     }
 }

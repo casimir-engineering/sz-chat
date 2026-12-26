@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Start run.py for one connected app at every login of this Mac, or stop doing so."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import plistlib
@@ -29,6 +30,11 @@ def main():
         sys.exit("Run connect.py first.")
     label = f"app.shenzhen.szchat.bridge.{source}"
     plist = Path.home() / "Library/LaunchAgents" / f"{label}.plist"
+    # The same app from another folder: a second server on this Mac must not take the place of the first, and keeps its own entry.
+    own = f"{label}.{hashlib.sha256(str(folder.path).encode()).hexdigest()[:8]}"
+    if plist.with_name(f"{own}.plist").exists() or (
+            plist.exists() and str(folder.path) not in plistlib.loads(plist.read_bytes())["ProgramArguments"]):
+        label, plist = own, plist.with_name(f"{own}.plist")
     domain = f"gui/{os.getuid()}"
     data = plistlib.dumps(dict(
         Label=label, RunAtLoad=True, KeepAlive=True, ThrottleInterval=30, ExitTimeOut=80,

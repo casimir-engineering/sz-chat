@@ -61,6 +61,13 @@ internal object Translation {
         private set
 
     fun told() { notice = null }
+    fun tell(words: String) { notice = words }
+
+    /** Whether the library can leave messages without Chinese characters as they are, and translate what is being written. */
+    val writes get() = single && state?.has("chinese") == true
+
+    /** Whoever turned translation off gets no button for it either. Before anybody chose, it asks. */
+    val writing get() = writes && if (chosen) state?.optBoolean("on") == true else free
 
     /** Messages that arrive are translated right away, also while no screen is open. */
     fun install(context: Context) {
@@ -128,13 +135,23 @@ internal object Translation {
         state = FriendsHost.call("translate_state", JSONObject())
         // Once: from here on a chat may offer it where nobody was chosen yet. The library then needs the reader's language.
         val now = state ?: return
-        if (now.has("first") && !now.optBoolean("first")) try {
-            set(JSONObject().put("first", true).apply { if (now.string("to").isEmpty()) put("to", phoneLanguage(now.strings("languages"))) })
+        // And that only messages with Chinese characters are translated, until the person turns that off.
+        val first = now.has("first") && !now.optBoolean("first")
+        val chinese = now.has("chinese") && now.isNull("chinese")
+        if (first || chinese) try {
+            set(JSONObject().apply {
+                if (first) put("first", true)
+                if (chinese) put("chinese", true)
+                if (now.string("to").isEmpty()) put("to", phoneLanguage(now.strings("languages"))) })
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { /* What was chosen isn't there just now. The next time it is. */ }
     }
 
-    suspend fun set(fields: JSONObject) { state = FriendsHost.call("translate_set", fields) }
+    suspend fun set(fields: JSONObject) {
+        // On from the first change on, also where it could not be set when the app started.
+        if (state?.has("chinese") == true && state?.isNull("chinese") == true && !fields.has("chinese")) fields.put("chinese", true)
+        state = FriendsHost.call("translate_set", fields)
+    }
 
     suspend fun chat(id: String, on: Boolean) {
         FriendsHost.call("translate_chat", JSONObject().put("conversation_id", id).put("on", on))
@@ -275,6 +292,13 @@ internal object Translation {
 
     /** Tries one message again. */
     fun once(chat: String, item: String) { if (single) message(chat, listOf(item)) else retry(chat, item) }
+
+    /** What the person is writing in [chat], as `{text, to, uncertain?}`. [to]: in this language, there from now on. */
+    suspend fun write(chat: String, text: String, to: String?, agreed: Boolean): JSONObject {
+        val answer = FriendsHost.call("translate_draft", JSONObject().put("conversation_id", chat).put("text", text).putOpt("to", to)
+            .apply { if (agreed) put("agreed", true) }, 65_000)
+        return answer.optJSONObject("job")?.let { FriendsHost.call("translate_result", work(it)) } ?: answer
+    }
 
     private fun ask(kind: String, fields: JSONObject) {
         scope.launch {

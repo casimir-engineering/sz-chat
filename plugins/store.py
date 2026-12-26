@@ -281,6 +281,13 @@ class Store(bridge.Queue):
             self._read(event['thread_id'], event['event_id'], event['timestamp_ms'])
         if kind == 'recall':
             old = self._latest(event['thread_id'], event['event_id'])
+            if not old:  # a reply that no device was told of yet: first that, so that all of them know what is gone
+                row = self.db.execute('SELECT asked.id,asked.frame FROM asked JOIN own USING(id) WHERE own.message=? '
+                                      'AND echo=0 AND asked.frame IS NOT NULL',
+                                      (self._message(event['thread_id'], event['event_id']),)).fetchone()
+                if row:
+                    self._echo(*row)
+                    old = self._latest(event['thread_id'], event['event_id'])
             if not old or old.get('removed') or old.get('recalled') and not event.get('removed'):
                 return False
             for gone in ('translation', 'media', 'coming', 'card', 'quote', 'mentions', 'mentions_me', 'edited', 'history', 'partial'):
@@ -768,23 +775,34 @@ class Store(bridge.Queue):
         with self.lock, self.db:
             rows = self.db.execute('SELECT id,frame FROM asked WHERE echo=0 AND due<=? AND frame IS NOT NULL', (now(),))
             for tag, frame in rows.fetchall():
-                reply = bridge.unpack(self.key, frame)
-                last = self.db.execute('SELECT frame FROM log WHERE room=? AND frame IS NOT NULL AND level=1 '
-                                       'ORDER BY seq DESC LIMIT 1', (self._room(reply['thread_id']),)).fetchone()
-                self.db.execute('UPDATE asked SET echo=2,frame=NULL WHERE id=?', (tag,))
-                if not last:
-                    continue
-                last, media = self._open(last[0]), reply.get('media')
-                event = dict(source=self.source, thread_id=reply['thread_id'], event_id=self._echo_id(reply['reply_id']),
-                             thread=last['thread'], sender='Me', text=reply['text'].strip() and reply['text'] or
-                             bridge.MEDIA.get(media and media['kind'], '[Message]'), from_me=True, can_reply=True,
-                             reply_id=reply['reply_id'], message_timestamp_ms=reply['timestamp_ms'], timestamp_ms=now())
-                event.update((k, last[k]) for k in ('app_name', 'group') if last.get(k))
-                if 'expires' in reply:
-                    event['expires'] = dict(reply['expires'], at_ms=now() - ECHO_WAIT + reply['expires']['after_s'] * 1000)
-                if 'quote' in reply:
-                    event['quote'] = {'event_id': reply['quote']['event_id']}
-                self._take(bridge.validate(event, self.source), self.event_tag(event))
+                self._echo(tag, frame)
+
+    def _echo(self, tag, frame):
+        reply = bridge.unpack(self.key, frame)
+        thread = reply['thread_id']
+        last = self.db.execute('SELECT frame FROM log WHERE room=? AND frame IS NOT NULL AND level=1 '
+                               'ORDER BY seq DESC LIMIT 1', (self._room(thread),)).fetchone()
+        # Where the source said which message it became, all devices get it as that one, also the one that wrote it:
+        # corrections and reactions find it. Otherwise under a name of ours, only for the others.
+        row = self.db.execute('SELECT message,frame FROM own WHERE id=?', (tag,)).fetchone()
+        own = bridge.unpack(self.key, row[1]) if row else {}
+        known = bool(own) and row[0] == self._message(thread, own['event_id'])
+        self.db.execute('UPDATE asked SET echo=?,frame=NULL WHERE id=?', (1 if known else 2, tag))
+        if not last or known and self._latest(thread, own['event_id']):  # nothing to go by, or all have it already
+            return
+        last, media = self._open(last[0]), reply.get('media')
+        event = dict(source=self.source, thread_id=thread, event_id=own['event_id'] if known else self._echo_id(reply['reply_id']),
+                     thread=last['thread'], sender='Me', text=reply['text'].strip() and reply['text'] or
+                     bridge.MEDIA.get(media and media['kind'], '[Message]'), from_me=True, can_reply=True,
+                     reply_id=reply['reply_id'], message_timestamp_ms=reply['timestamp_ms'], timestamp_ms=now())
+        event.update((k, last[k]) for k in ('app_name', 'group') if last.get(k))
+        if known and 'origin' in own:
+            event['origin'] = own['origin']
+        if 'expires' in reply:
+            event['expires'] = dict(reply['expires'], at_ms=now() - ECHO_WAIT + reply['expires']['after_s'] * 1000)
+        if 'quote' in reply:
+            event['quote'] = {'event_id': reply['quote']['event_id']}
+        self._take(bridge.validate(event, self.source), self.event_tag(event))
 
     # Messages that disappear
 

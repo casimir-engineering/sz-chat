@@ -263,7 +263,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
         }
         OverChatColumn(over) {
             error?.let { Text(it, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(12.dp), color = MaterialTheme.colorScheme.error) }
-            if (!search.visible && send && feed != null) Composer(id, draft, composer, { sent++ }, feed, sendable, page = history, change = change, show = jump) { error = it }
+            if (!search.visible && send && feed != null) Composer(id, draft, composer, { sent++ }, feed, sendable, page = history, translate = data?.optJSONObject("translate"), change = change, show = jump) { error = it }
             else if (!search.visible) ended?.let { ChatNote(it, Modifier.keepClear()) }
         if (invited) Row(Modifier.fillMaxWidth().keepClear().padding(Sizes.fieldSide).floating(RoundedCornerShape(Sizes.capsuleCorner)).padding(horizontal = 10.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {

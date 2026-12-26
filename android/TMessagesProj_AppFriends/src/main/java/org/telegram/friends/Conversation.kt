@@ -345,7 +345,8 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
             if (!search.visible && composer != null && (change != null || composer.optBoolean("visible"))) Composer(id, draft, composer, {
                 anchor = null
                 sent++
-            }, features = features.takeIf { linked }, page = data?.entries("items").orEmpty(), change = change, show = jump) { error = it }
+            }, features = features.takeIf { linked }, page = data?.entries("items").orEmpty(),
+                translate = data?.optJSONObject("translate"), change = change, show = jump) { error = it }
             if (search.visible) SearchControls(search)
         }
     }

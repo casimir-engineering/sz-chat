@@ -38,6 +38,8 @@ class Draft(
     internal val mentions: List<Mention> = emptyList(),
     // The words of a sent message: nothing in them is taken for a quote.
     private val plain: Boolean = false,
+    // What the person wrote themselves, while the body is its translation.
+    internal val own: OwnText? = null,
 ) {
     // Persist the exact wire text including the quote, so a restored retry never
     // changes either its payload or its idempotency token.
@@ -47,19 +49,34 @@ class Draft(
 
     internal val blank get() = text.isEmpty() && files.isEmpty()
     fun withBody(value: String) = if (value == body) this else Draft(replyText(reply?.quote, value), files, pending = pending, quoted = quoted,
-        mentions = moved(mentions, body, value), plain = plain)
-    fun replyingTo(value: String?, item: String? = null) = Draft(replyText(value, body), files, pending = pending, quoted = item, mentions = mentions)
-    internal fun mentioning(who: Mention) = Draft(text, files, pending = pending, quoted = quoted, mentions = mentions.filter { it.at != who.at } + who, plain = plain)
-    internal fun withFiles(next: List<File>) = Draft(text, next, pending = pending, quoted = quoted, mentions = mentions)
+        mentions = moved(mentions, body, value), plain = plain, own = own.takeIf { value.isNotBlank() })
+    fun replyingTo(value: String?, item: String? = null) = Draft(replyText(value, body), files, pending = pending, quoted = item, mentions = mentions, own = own)
+    internal fun mentioning(who: Mention) = Draft(text, files, pending = pending, quoted = quoted, mentions = mentions.filter { it.at != who.at } + who, plain = plain, own = own)
+    internal fun withFiles(next: List<File>) = Draft(text, next, pending = pending, quoted = quoted, mentions = mentions, own = own)
+
+    /** With the body in the language [to]. Whom the person named is found again by the name. */
+    internal fun translated(value: String, to: String, uncertain: Boolean): Draft {
+        val before = own ?: OwnText(body, mentions, to, uncertain)
+        var from = 0
+        val named = before.mentions.sortedBy { it.at }.mapNotNull { who ->
+            value.indexOf("@${who.name}", from).takeIf { it >= 0 }?.let { at -> who.copy(at = at).also { from = it.end } }
+        }
+        return Draft(replyText(reply?.quote, value), files, pending = pending, quoted = quoted, mentions = named,
+            own = OwnText(before.text, before.mentions, to, uncertain))
+    }
+
+    /** With the person's own words again. */
+    internal fun untranslated(): Draft = if (own == null) this else
+        Draft(replyText(reply?.quote, own.text), files, pending = pending, quoted = quoted, mentions = own.mentions)
 
     internal fun submit(): Draft {
         if (empty) return this
-        val message = if (pending.isEmpty()) this else Draft(text, files, token, quoted = quoted, mentions = mentions)
+        val message = if (pending.isEmpty()) this else Draft(text, files, token, quoted = quoted, mentions = mentions, own = own)
         return Draft(pending = pending + message)
     }
 
     internal fun accepted(message: Draft): Draft =
-        if (pending.firstOrNull() !== message) this else Draft(text, files, token, pending.drop(1), quoted, mentions)
+        if (pending.firstOrNull() !== message) this else Draft(text, files, token, pending.drop(1), quoted, mentions, own = own)
 
     internal fun recover(): Draft = if (blank && pending.size == 1) pending.single() else this
 

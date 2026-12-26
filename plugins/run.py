@@ -59,7 +59,7 @@ def main():
         about = folder.prepare(args.source, args.name)
         only = folder.lock("run")
         if not only:
-            print("Waiting: connect.py or another run.py is open for this app.", flush=True)
+            print("Waiting: this app's bridge or a code for it is already open.", flush=True)
             while not only:
                 only = folder.lock("run", wait=5)
             about = folder.load()

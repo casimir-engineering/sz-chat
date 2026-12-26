@@ -86,7 +86,7 @@ internal fun TranslationSettings(back: () -> Unit) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             val single = Translation.single
             Preference(if (single) "Translate chats" else "Translate messages", on,
-                if (single) "A chat in another language gets a bar at the top to translate it. You can always see the original."
+                if (single) "A chat ${if (Translation.writing && state.optBoolean("chinese") && !to.startsWith("zh")) "with Chinese messages" else "in another language"} gets a bar at the top to translate it. You can always see the original."
                 else "Messages in other languages appear in yours. You can always see the original.") { wanted ->
                 when {
                     !wanted -> set(JSONObject().put("on", false))
@@ -106,6 +106,14 @@ internal fun TranslationSettings(back: () -> Unit) {
             HorizontalDivider(thickness = .5.dp)
             SettingRow("My language", languageName(to), !busy) { step = Step.To }
             SettingRow("Never translate", never.joinToString(transform = ::languageName).ifEmpty { "Languages you read yourself." }, !busy) { step = Step.Never }
+            if (Translation.writing) {
+                // Whoever reads Chinese gets the others translated.
+                if (!to.startsWith("zh")) Preference("Only translate messages with Chinese characters", state.optBoolean("chinese"),
+                    "Messages in other languages stay as they are. You can still translate one from its menu.") { set(JSONObject().put("chinese", it)) }
+                val button = WriteButton.of(androidx.compose.ui.platform.LocalContext.current)
+                Preference("Translate button when writing", button.on,
+                    "Left of the paperclip. It puts your message into the other person’s language. You see it before you send it.", button::set)
+            }
             HorizontalDivider(thickness = .5.dp)
             Text("Translated by", Modifier.padding(start = 18.dp, top = 14.dp, bottom = 4.dp), color = colors.primary, fontSize = 15.sp)
             for (choice in engines) {

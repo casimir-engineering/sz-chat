@@ -54,7 +54,7 @@ class Base:
         if create:
             self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not self.path.is_dir() or self.path.is_symlink():
-            raise Problem(f"{self.path} is not a folder. Run connect.py first.")
+            raise Problem(f"{self.path} is not a folder. Start the bridge first.")
         info = self.path.stat()
         if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
             raise Problem(f"Other users can open {self.path}. Run: chmod 700 '{self.path}'")

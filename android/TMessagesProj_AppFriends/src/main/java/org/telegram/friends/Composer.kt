@@ -28,7 +28,7 @@ import org.telegram.ui.Components.EditTextSuggestionsFix
 
 @Composable
 internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONObject, onSent: () -> Unit, group: GroupSession? = null,
-                      features: Set<String>? = null, most: Int = 20, page: List<JSONObject> = emptyList(), deliver: (suspend (Draft) -> Unit)? = null,
+                      features: Set<String>? = null, most: Int = 20, page: List<JSONObject> = emptyList(), translate: JSONObject? = null, deliver: (suspend (Draft) -> Unit)? = null,
                       change: Changing? = null, show: (String) -> Unit = {}, report: (String?) -> Unit) {
     var draft by draftState
     val fieldState = fieldDraft(draftState, change)
@@ -57,6 +57,8 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     var looking by remember(id) { mutableStateOf<java.io.File?>(null) }
     val edits = remember(id) { Edits() }
     val emoji = remember(id) { EmojiPanelState() }
+    val writer = rememberWriteTranslated(id, draftState)
+    WriteTranslatedQuestions(writer, draft.own, translate)
     LaunchedEffect(draft.reply?.quote, change) {
         if (draft.reply == null && change == null) return@LaunchedEffect
         val field = editor ?: return@LaunchedEffect
@@ -186,6 +188,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
             }
         }
     }
+    if (change == null) draft.own?.let { own -> OwnTextRow(writer, own, enabled) { draft = draft.untranslated() } }
     if (group != null || change == null && features != null && "mention" in features) MentionChoices(id, group, field.body, cursor, editor) { field = field.mentioning(it) }
     if (overLimit) Text("Message is too long.", Modifier.padding(8.dp), color = colors.error)
     if (change == null && (draft.files.isNotEmpty() || reading > 0) && !voice.holds) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -218,6 +221,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
             editor = it
             (it as? MessageField)?.moved = { cursor = it }
         }
+        if (change == null) WriteTranslatedButton(writer, draft, translate, enabled && !voice.busy)
         if (!attaches || change != null) Spacer(Modifier.width(12.dp)) else Box(Modifier.size(Sizes.field)) { TelegramButton(R.drawable.input_attach, "Attach files", Tones.fieldIcon.now,
             enabled) {
             report(null)

@@ -90,7 +90,7 @@ def show(args, codes, name):
         code = codes.create()
     except hub.Refusal as refusal:
         raise base.Problem({
-            "too_many_devices": "5 devices are connected already. Remove one first: connect.py --devices",
+            "too_many_devices": "5 devices are connected already. Run this with --devices to see them, and remove one first.",
             "too_many_codes": "10 codes were made in the last hour. Try again later.",
         }.get(refusal.error, "SZ Chat's service cannot be reached. Check the Internet connection and try again.")) from None
     page = Page(name, code["svg"])
@@ -124,7 +124,7 @@ def devices(args, codes):
     for device in found:
         when = time.strftime("%d %b %Y, %H:%M", time.localtime(device["last_seen_ms"] / 1000))
         print(f"{device['id']}  {device['name']}, last seen {when}")
-    print("Remove one with: connect.py --remove ID" if found else "No device is connected.")
+    print("Remove one: run this again with --remove ID." if found else "No device is connected.")
 
 
 def main():
@@ -157,15 +157,14 @@ def main():
             devices(args, codes)
         else:
             show(args, codes, about["name"])
-            print(f"{about['name']} is connected." + (f" Messages arrive while this runs:\n"
-                  f"  python3 -B run.py --base '{folder.path}'" if own else ""))
+            print(f"{about['name']} is connected." + (" Now start the bridge: messages arrive while it runs." if own else ""))
     except KeyboardInterrupt:
         sys.exit(130)
     except hub.Refusal as refusal:
         sys.exit("There is no such device." if refusal.status == 404 else "The bridge is busy. Try again.")
     except (base.Problem, sink.SinkError, OSError, ValueError, sqlite3.Error) as problem:
         if not own and isinstance(problem, (OSError, ValueError)):
-            problem = "run.py does not answer. Stop it, start it again, then retry."
+            problem = "The bridge does not answer. Stop it, start it again, then retry."
         sys.exit(f"Not connected. {problem}")
     finally:
         if own:
