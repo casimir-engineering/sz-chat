@@ -21,12 +21,17 @@ void ChatWindow::State::loadTranslation(std::function<void(bool)> then) {
 	askQuietly(u"translate_state"_q, {}, [=, this](bool ok, QJsonObject now) {
 		if (ok) translation.state = now;
 		if (ok) showTranslation();
-		if (!ok || !translation.state.contains(u"first"_q) || flag(now, "first")) {
+		const auto first = ok && now.contains(u"first"_q) && !flag(now, "first");
+		const auto chinese = ok && now.contains(u"chinese"_q) && now[u"chinese"].isNull();
+		if (!first && !chinese) {
 			if (then) then(ok);
 			return;
 		}
-		// Said once: this app asks who is to translate, so chats may offer it before anybody was chosen.
-		auto fields = QJsonObject{ { u"first"_q, true } };
+		// Said once: this app asks who is to translate, so chats may offer it before anybody was chosen. And that only
+		// messages with Chinese characters are translated, until the person turns that off.
+		auto fields = QJsonObject();
+		if (first) fields.insert(u"first"_q, true);
+		if (chinese) fields.insert(u"chinese"_q, true);
 		if (const auto to = readingLanguage(); str(now, "to").isEmpty() && !to.isEmpty()) fields.insert(u"to"_q, to);
 		askQuietly(u"translate_set"_q, fields, [=, this](bool done, QJsonObject next) {
 			if (done) translation.state = next;
@@ -140,6 +145,7 @@ void ChatWindow::State::showTranslation() {
 	translateButton->setVisible(translation.supported && !here.isEmpty() && !off && !bar && (!nobody || on || !str(here, "language").isEmpty()));
 	translateButton->setCheckable(true);
 	translateButton->setChecked(on);
+	refreshWriting();
 }
 
 // What else can be done with the open chat: all chats of its linked app, or only what is still to come.

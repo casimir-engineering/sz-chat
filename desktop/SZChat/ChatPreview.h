@@ -24,6 +24,14 @@ struct Choice {
 // `all` are the pictures it is one of, in their order. The person can go through them.
 bool show(QWidget *parent, const QString &path, const QString &title = {}, const QStringList &all = {},
 	const QList<Choice> &choices = {});
+// The window of a picture that is only here as a small copy yet. What is asked of it after it was closed does nothing.
+struct Coming {
+	std::function<void(const QString &path)> arrived; // The picture itself takes the small copy’s place.
+	std::function<void(const QString &words)> note;
+};
+// `little`, the small copy, is one of `all`. Without `arrived` it couldn’t be shown.
+Coming coming(QWidget *parent, const QString &little, const QString &title, const QString &note, const QStringList &all,
+	const QList<Choice> &choices);
 // A kind of picture that SZ Chat shows itself.
 bool isPicture(const QString &extension);
 QImage picture(const QString &path);

@@ -305,7 +305,8 @@ pub(super) fn start(state: &mut State, req: &Value, strings: &Strings) -> Answer
     let next = Connect { source, name, friends_id, key, code, peer, since, at: now(), stage: Stage::Requested, reach };
     let (kept, old) = std::mem::take(&mut state.connects.all)
         .into_iter()
-        .partition(|c| matches!(c.stage, Stage::Connected | Stage::Elsewhere) && (c.key != next.key || c.source != next.source));
+        // One that has let this person in stays, also while it has sent nothing yet.
+        .partition(|c| matches!(c.stage, Stage::Accepted | Stage::Connected | Stage::Elsewhere) && (c.key != next.key || c.source != next.source));
     state.connects.all = kept;
     let old: Vec<Connect> = old;
     for c in old.iter().filter(|c| c.peer != next.peer) {
@@ -321,6 +322,7 @@ pub(super) fn start(state: &mut State, req: &Value, strings: &Strings) -> Answer
 pub(super) fn list(state: &State) -> Answer {
     let c = state.store.connection();
     let mut connections = vec![];
+    let newest = state.connects.all.iter().map(|item| item.at).max().unwrap_or(0);
     for item in &state.connects.all {
         let late = now() - item.at > LIFETIME;
         let status = match item.stage {
@@ -328,6 +330,8 @@ pub(super) fn list(state: &State) -> Answer {
             Stage::Connected if !usable(c, item, true)? => continue,
             Stage::Elsewhere => continue,
             Stage::Connected => "connected",
+            // Nobody waits for this one any more: another code was read since. It still links with its first message.
+            _ if item.at < newest => continue,
             Stage::Refused => "refused",
             Stage::Expired => "expired",
             _ if late => "expired",
@@ -409,7 +413,7 @@ fn count_tabs(state: &mut State) -> Result<()> {
     Ok(())
 }
 
-/// Moves the waiting connection on.
+/// Moves the waiting connections on.
 fn advance(state: &mut State) {
     // An app that was here before counts as connected at once; the source's refusal can still follow.
     let open = |c: &Connect| match c.stage {
@@ -417,18 +421,25 @@ fn advance(state: &mut State) {
         Stage::Connected => now() - c.at <= LIFETIME,
         _ => false,
     };
-    let Some(at) = state.connects.all.iter().rposition(open) else { return };
-    let mut item = state.connects.all[at].clone();
-    let late = now() - item.at > LIFETIME;
-    if !late && state.connects.seen == Some(state.store.version()) {
-        return;
+    let seen = state.connects.seen == Some(state.store.version());
+    let mut looked = false;
+    for at in 0..state.connects.all.len() {
+        let Some(mut item) = state.connects.all.get(at).filter(|c| open(c)).cloned() else { continue };
+        // Only a request ends by itself, without anything coming in.
+        let late = item.stage == Stage::Requested && now() - item.at > LIFETIME;
+        if seen && !late {
+            continue;
+        }
+        looked = true;
+        let before = item.stage;
+        if step(state, &mut item, late).is_ok() && item.stage != before {
+            state.connects.all[at] = item;
+            let _ = save(state);
+        }
     }
-    let before = item.stage;
-    if step(state, &mut item, late).is_ok() && item.stage != before {
-        state.connects.all[at] = item;
-        let _ = save(state);
+    if looked {
+        state.connects.seen = Some(state.store.version());
     }
-    state.connects.seen = Some(state.store.version());
 }
 
 fn refused(c: &Connection, item: &Connect) -> Result<bool> {

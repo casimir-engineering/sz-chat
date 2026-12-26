@@ -6,6 +6,7 @@
 //! feature only, which SZ Chat's builds turn on. Nothing of a text or a chat is ever logged.
 mod arrive;
 mod ask;
+mod draft;
 mod given;
 mod relay;
 mod search;
@@ -106,6 +107,10 @@ struct Settings {
     all: Option<bool>,
     /// The app asks who is to translate where nobody was chosen yet: only then a chat offers it there.
     first: bool,
+    /// Only messages with Chinese characters. `None`: no app with that switch was here yet, and all are translated.
+    chinese: Option<bool>,
+    /// The engine the person agreed to have their own words sent to.
+    drafts: Option<Engine>,
 }
 
 /// One message to translate.
@@ -165,6 +170,8 @@ pub(crate) struct Translate {
     arrivals: arrive::Arrivals,
     /// When the next message a chat's app has not translated counts as left out (`translate_rest`).
     rest_at: std::cell::Cell<Option<f64>>,
+    /// What the person wrote and wants in another language.
+    draft: Option<draft::Draft>,
 }
 
 const SCHEMA: &str = "
@@ -177,6 +184,7 @@ CREATE TABLE IF NOT EXISTS translate_done(n INTEGER PRIMARY KEY AUTOINCREMENT,ch
  UNIQUE(item,chat));
 CREATE TABLE IF NOT EXISTS translate_since(chat TEXT PRIMARY KEY NOT NULL,at REAL NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS translate_hidden(chat TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS translate_write(chat TEXT PRIMARY KEY NOT NULL,language TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS translate_asked(chat TEXT NOT NULL,item TEXT NOT NULL,PRIMARY KEY(chat,item)) WITHOUT ROWID;
 CREATE TRIGGER IF NOT EXISTS translate_forgotten AFTER DELETE ON translate_done
  BEGIN DELETE FROM translate_asked WHERE chat=old.chat AND item=old.item; END;
@@ -184,6 +192,8 @@ CREATE TRIGGER IF NOT EXISTS translate_chat_gone AFTER DELETE ON translate_chats
  BEGIN DELETE FROM translate_since WHERE chat=old.chat; DELETE FROM translate_hidden WHERE chat=old.chat; END;
 CREATE TRIGGER IF NOT EXISTS translate_friend AFTER DELETE ON friends
  BEGIN DELETE FROM translate_chats WHERE chat=old.conversation_id; END;
+CREATE TRIGGER IF NOT EXISTS translate_write_friend AFTER DELETE ON friends
+ BEGIN DELETE FROM translate_write WHERE chat=old.conversation_id; END;
 CREATE TRIGGER IF NOT EXISTS translate_removed AFTER UPDATE OF relation ON friends WHEN new.relation>=3
  BEGIN DELETE FROM translate_chats WHERE chat=old.conversation_id; END;
 CREATE TRIGGER IF NOT EXISTS translate_edited AFTER UPDATE OF body,cancelled ON messages
@@ -199,7 +209,7 @@ CREATE TRIGGER IF NOT EXISTS translate_quote_deleted AFTER DELETE ON messages
 
 /// Tables that come into being later than this one's, and what is forgotten with their rows. A group message's handle
 /// is its row's number, which a later message can be given again.
-const LATER: [(&str, &str); 9] = [
+const LATER: [(&str, &str); 12] = [
     (
         "szp_apps",
         "CREATE TRIGGER IF NOT EXISTS translate_app_unlinked AFTER DELETE ON szp_apps
@@ -263,6 +273,21 @@ const LATER: [(&str, &str); 9] = [
         "CREATE TRIGGER IF NOT EXISTS translate_channel AFTER DELETE ON feedback_channels
         BEGIN DELETE FROM translate_chats WHERE chat='channel:'||old.id;
         DELETE FROM translate_done WHERE chat='channel:'||old.id; END;",
+    ),
+    (
+        "group_threads",
+        "CREATE TRIGGER IF NOT EXISTS translate_write_group AFTER DELETE ON group_threads
+        BEGIN DELETE FROM translate_write WHERE chat=old.gid; END;",
+    ),
+    (
+        "szp_apps",
+        "CREATE TRIGGER IF NOT EXISTS translate_write_unlinked AFTER DELETE ON szp_apps
+        BEGIN DELETE FROM translate_write WHERE instr(chat,':'||old.app||':')>0; END;",
+    ),
+    (
+        "feedback_channels",
+        "CREATE TRIGGER IF NOT EXISTS translate_write_channel AFTER DELETE ON feedback_channels
+        BEGIN DELETE FROM translate_write WHERE chat='channel:'||old.id; END;",
     ),
 ];
 
@@ -367,6 +392,8 @@ impl Settings {
                 "model" => settings.model = value,
                 "all" => settings.all = Some(value == "1"),
                 "first" => settings.first = value == "1",
+                "chinese" => settings.chinese = Some(value == "1"),
+                "drafts" => settings.drafts = Engine::named(&value),
                 _ => {}
             }
         }
@@ -381,9 +408,11 @@ impl Settings {
             ("never", self.never.join(" ")),
             ("model", self.model.clone()),
             ("first", if self.first { "1" } else { "0" }.to_owned()),
+            ("drafts", self.drafts.map_or("", Engine::name).to_owned()),
         ];
         let all = self.all.map(|all| ("all", if all { "1" } else { "0" }.to_owned()));
-        for (key, value) in rows.into_iter().chain(all) {
+        let chinese = self.chinese.map(|on| ("chinese", if on { "1" } else { "0" }.to_owned()));
+        for (key, value) in rows.into_iter().chain(all).chain(chinese) {
             let sql = "INSERT OR REPLACE INTO translate_meta(key,value) VALUES(?1,?2)";
             store.connection().execute(sql, [key, &value]).map_err(internal)?;
         }
@@ -435,7 +464,7 @@ impl Settings {
             let start: String = own_words(said).chars().take(GLANCE.1).collect();
             let Some(language) = text::language(&text::take_out(&start).0, &self.to) else { continue };
             read += 1;
-            if !text::same(language, &self.to) && !self.never.iter().any(|l| text::same(l, language)) {
+            if !self.leaves(said) && !text::same(language, &self.to) && !self.never.iter().any(|l| text::same(l, language)) {
                 *found.entry(language).or_default() += 1;
             }
         }
@@ -449,7 +478,20 @@ impl Settings {
         let start: String = own_words(said).chars().take(GLANCE.1).collect();
         text::language(&text::take_out(&start).0, &self.to)
             .is_some_and(|from| !text::same(from, &self.to) && !self.never.iter().any(|l| text::same(l, from)))
+            && !self.leaves(said)
     }
+
+    /// Whether `said` stays as it is because it has no Chinese characters. To a reader of Chinese that would leave
+    /// everything. Somebody who asks for one very message gets it all the same.
+    fn leaves(&self, said: &str) -> bool {
+        self.chinese == Some(true) && !text::same(&self.to, "zh") && !text::chinese(&text::take_out(own_words(said)).0)
+    }
+}
+
+/// Whether `||` is ordinary text in this chat, and nothing is hidden there.
+fn typed(chat: &str, data: &Value) -> bool {
+    let has = |f: &str| data["features"].as_array().is_some_and(|all| all.iter().any(|x| x == f));
+    chats::is_linked(chat) && has("format") && !has("hide")
 }
 
 /// A channel is written for many, in the languages its owner chose: it is translated only where somebody asks.
@@ -615,6 +657,9 @@ impl State {
             if let Ok(mut q) = self.store.connection().prepare("SELECT item FROM translate_asked WHERE chat=?1") {
                 asked.extend(q.query_map([chat], |r| r.get(0)).into_iter().flatten().flatten());
             }
+            if let Some(language) = self.translate_write(settings, chat, rows(data), covered.is_on()) {
+                data["translate"]["write"] = json!(language);
+            }
         }
         if !covered.is_on() && asked.is_empty() && !(second && chats::is_linked(chat)) {
             return;
@@ -627,16 +672,14 @@ impl State {
         let sql = "SELECT text FROM translate_done WHERE chat=?1 AND source=?2 AND target=?3 AND doubtful=0";
         if let Some(mut done) = self.store.connection().prepare(sql).ok().filter(|_| second && covered.is_on()) {
             for row in data[name].as_array_mut().into_iter().flatten() {
-                let Some((quote, _)) = quote(row) else { continue };
+                let Some((quote, _)) = quote(row).filter(|(quote, _)| !settings.leaves(quote)) else { continue };
                 let found = done.query_row(params![chat, digest(&quote), settings.to], |r| r.get::<_, String>(0));
                 if let Some(text) = found.ok().or_else(|| self.translate_given_quote(&covered, chat, row)) {
                     row["quote_translation"] = json!(text);
                 }
             }
         }
-        // Where `||` is ordinary text nothing is hidden.
-        let has = |f: &str| data["features"].as_array().is_some_and(|all| all.iter().any(|x| x == f));
-        let typed = chats::is_linked(chat) && has("format") && !has("hide");
+        let typed = typed(chat, data);
         let hides = |said: &str, text: String| if typed { text } else { text::covered(said, text) };
         let hidden_again = |said: &str, mut shown: Value| {
             shown["text"] = json!(hides(said, shown["text"].as_str().unwrap_or_default().to_owned()));
@@ -645,7 +688,8 @@ impl State {
         let mut given = false;
         for row in data[name].as_array_mut().into_iter().flatten() {
             let Some((item, text)) = words(row, second) else { continue };
-            if !asked.contains(item) && !(words(row, false).is_some() && covered.has(&self.store, chat, item)) {
+            let wanted = || words(row, false).is_some() && covered.has(&self.store, chat, item) && !settings.leaves(text);
+            if !asked.contains(item) && !wanted() {
                 if let Some(shown) = self.translate_given_shown(&covered, chat, row, false).filter(|_| second) {
                     row["translation"] = hidden_again(text, shown);
                     given = true;
@@ -742,6 +786,8 @@ impl State {
             "translate_message" if second => self.translate_message(connection.id(), req, device),
             "translate_visible" => self.translate_visible(connection.id(), req, device),
             "translate_retry" => self.translate_retry(connection.id(), req, device),
+            // Our server answers later: the reply waits for it.
+            "translate_draft" if second => return self.translate_draft(connection.id(), req, device, reply),
             "translate_result" => self.translate_result(req, device),
             _ => Err(IntentError::new("unknown_type")),
         };
@@ -771,6 +817,7 @@ impl State {
             // Who moves to our server keeps the chats that are on: an app offers it without more words then.
             state["keeps"] = json!(true);
             state["first"] = json!(settings.first);
+            state["chinese"] = json!(settings.chinese);
             let sql = "SELECT app FROM translate_apps WHERE engine=?1 ORDER BY app";
             let apps = self
                 .store
@@ -807,6 +854,9 @@ impl State {
         if let Some(all) = req.get("all").filter(|_| second) {
             settings.all = Some(all.as_bool().ok_or_else(|| field("all"))?);
         }
+        if let Some(chinese) = req.get("chinese").filter(|_| second) {
+            settings.chinese = Some(chinese.as_bool().ok_or_else(|| field("chinese"))?);
+        }
         if settings.on && settings.engine.is_none() && device {
             settings.engine = Some(Engine::Device);
         }
@@ -830,6 +880,10 @@ impl State {
         let asks = settings.engine.is_some_and(|e| e != Engine::Device)
             && (settings.engine != before.engine
                 || (settings.engine == Some(Engine::OpenRouter) && settings.model != before.model));
+        // Nor does a yes for one's own words count for another company.
+        if settings.model != before.model && settings.drafts == Some(Engine::OpenRouter) {
+            settings.drafts = None;
+        }
         // Nor does a yes for some chats count for all of them.
         let more = settings.engine != Some(Engine::Device) && settings.all == Some(true);
         // From the paid service to our own server, which fewer read, the person keeps every chat as it is.
@@ -943,7 +997,7 @@ impl State {
             else {
                 continue;
             };
-            if said.chars().count() > if asked { LONGEST } else { LONG } {
+            if said.chars().count() > if asked { LONGEST } else { LONG } || !asked && settings.leaves(said) {
                 continue;
             }
             let (key, source) = ((chat.to_owned(), item.to_owned()), digest(said));
@@ -973,7 +1027,8 @@ impl State {
     ) {
         let never = |from: &str| text::same(from, &settings.to) || settings.never.iter().any(|l| text::same(l, from));
         for row in rows.iter().rev().filter(|row| row["translation"].is_null() && row["quote_translation"].is_null()) {
-            let Some((quoted, _)) = quote(row).filter(|(quoted, _)| quoted.chars().count() <= LONG) else { continue };
+            let fits = |quoted: &str| quoted.chars().count() <= LONG && !settings.leaves(quoted);
+            let Some((quoted, _)) = quote(row).filter(|(quoted, _)| fits(quoted)) else { continue };
             let Some((item, _)) = words(row, true) else { continue };
             let name = quote_of(item);
             if !(items.contains(item) || items.contains(name.as_str())) || !covered.has(&self.store, chat, item) {
@@ -1218,6 +1273,7 @@ impl State {
     /// again, or once there is a network (`there`).
     pub(super) fn translate_network_changed(&mut self, there: bool) {
         self.translate.http = None;
+        self.translate_draft_ends("offline", |draft| draft.is_with_us());
         // Dropped, it is cancelled, and its connection is not kept.
         if let Some(mut out) = self.translate.out.take_if(|out| out.cancel.is_some()) {
             std::mem::take(&mut out.pieces).into_iter().rev().for_each(|p| self.translate.queue.push_front(p));
@@ -1233,6 +1289,16 @@ impl State {
         }
         let config = self.translate.relay.as_ref()?;
         let sealed = relay::seal(config, pieces)?;
+        self.translate_ask_us(sealed, move |state, answer| state.translate_relayed(id, answer))
+    }
+
+    /// Asks our server, off the service's thread, and hands its answer to `then`.
+    fn translate_ask_us(
+        &mut self,
+        sealed: relay::Sealed,
+        then: impl FnOnce(&mut State, std::result::Result<Vec<String>, relay::Refusal>) + Send + 'static,
+    ) -> Option<Cancel> {
+        let config = self.translate.relay.as_ref()?;
         let kept = self.translate.http.take().filter(|(.., since)| (unix_now() - since).abs() < QUIET);
         let (mut http, cancel) = kept.map_or_else(|| config.client(), |(http, cancel, _)| (http, cancel));
         let (input, back) = (self.input.clone(), cancel.clone());
@@ -1249,7 +1315,7 @@ impl State {
                 if !back.is_cancelled() {
                     state.translate.http = Some((http, back, unix_now()));
                 }
-                state.translate_relayed(id, answer);
+                then(state, answer);
             })));
         };
         std::thread::Builder::new().name("szfriends-translate".into()).spawn(work).ok()?;
@@ -1275,6 +1341,9 @@ impl State {
 
     fn translate_result(&mut self, req: &Value, device: bool) -> Answer {
         let id = req["job"].as_u64().ok_or_else(|| field("job"))?;
+        if let Some(answer) = self.translate_draft_result(id, req) {
+            return answer;
+        }
         let openrouter = self.translate.settings.as_ref().and_then(|s| s.engine) == Some(Engine::OpenRouter);
         if openrouter && req["error"] == "offline" {
             let model = self.translate.settings.as_ref().map(|s| s.model.clone()).unwrap_or_default();

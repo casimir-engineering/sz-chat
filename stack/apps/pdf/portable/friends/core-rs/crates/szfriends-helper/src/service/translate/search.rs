@@ -74,6 +74,12 @@ impl<'s> Reader<'s> {
     }
 }
 
+/// What the message says now, in each form a chat may have it translated from. Empty: it is gone.
+pub(super) fn said(store: &Store, chat: &str, item: &str) -> Vec<String> {
+    let key = (chat.to_owned(), item.to_owned());
+    Reader::new(store).read(&key, is_group(store, chat)).map_or(vec![], |said| said.texts)
+}
+
 impl Said {
     /// The form `source` stands for. `None`: the translation is of what it said before somebody edited it.
     fn translated_as(&self, source: &Source) -> Option<&str> {
@@ -129,6 +135,9 @@ impl State {
             (*chat, *item) = key;
             let Some(said) = said.filter(|said| shown || !said.own) else { return false };
             let Some(said) = said.translated_as(source) else { return false };
+            if !shown && settings.leaves(said) {
+                return false;
+            }
             let again = quoted_again(said, std::mem::take(text));
             *text = own_words(&again).to_owned();
             // Kept from before such a translation counted as doubtful. The original is still found by its own words.
