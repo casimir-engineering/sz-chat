@@ -209,6 +209,8 @@ struct HistorySearch {
         let title: String
         let sender: String
         let time: String
+        /// When it was sent, in milliseconds.
+        let at: Int
         let excerpt: [JSON]
     }
 
@@ -281,7 +283,7 @@ struct HistorySearch {
             }
             results.append(Hit(id: target, title: row.text("conversation_title"),
                                sender: row.text("sender_label"), time: row.text("time_label"),
-                               excerpt: excerpt))
+                               at: (row["timestamp_ms"] as? NSNumber)?.intValue ?? 0, excerpt: excerpt))
         }
         let next = reply["next_offset"] as? Int ?? consumed + rows.count
         more = paged && reply.flag("more") && next > consumed

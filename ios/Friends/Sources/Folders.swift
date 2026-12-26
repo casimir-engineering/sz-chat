@@ -77,6 +77,10 @@ struct AppTabs: View {
     @Binding var about: LinkedApp?
     @Namespace private var underline
     @Environment(\.accessibilityReduceMotion) private var reduced
+    /// The app whose own QR code is shown.
+    @State private var code: Code?
+    @State private var hints = 0
+    private struct Code: Identifiable { let id: String }
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing:21) {
@@ -84,33 +88,49 @@ struct AppTabs: View {
                 ForEach(apps) { tab($0) }
             }.padding(.horizontal)
         }.scrollIndicators(.hidden).frame(maxWidth:.infinity,alignment:.leading).background(.bar)
+            .overlay(alignment:.bottom) { TabCodeHint(taps:hints).frame(height:0,alignment:.top).offset(y:10) }
             .coveredSheet(item:$about) { LinkSheet(app:$0) }
+            .coveredSheet(item:$code) { TabCode(id:$0.id) }
+    }
+    private func show(_ app: String) {
+        UIImpactFeedbackGenerator(style:.medium).impactOccurred()
+        code = Code(id:app)
     }
     private func tab(_ app: LinkedApp?) -> some View {
         let active = appID == app?.id
         let unread = app.map(core.unread) ?? UnreadCounts()
         let link = app.flatMap { core.link($0.id) }
         let state = link.map { ", " + $0.title.lowercased() } ?? ""
-        return Button {
+        let own = app.flatMap { $0.code.isEmpty ? nil : $0.id }
+        let open = {
             withAnimation(reduced ? nil : .snappy(duration:0.22)) { appID = app?.id }
-        } label: {
-            HStack(spacing:6) {
-                if let app {
-                    AppIcon(name:app.name,size:20,icon:app.icon)
-                        .overlay(alignment:.bottomTrailing) { if let link { LinkDot(state:link).offset(x:5,y:4) } }
-                        .padding(.trailing,link == nil ? 0 : 3)
-                    Text(verbatim:app.name)
-                    UnreadBadges(counts:unread)
-                } else { Words("Chats") }
-            }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(active ? Color.accentColor : .secondary)
-                .frame(minHeight:44)
-                .overlay(alignment:.bottom) {
-                    if active {
-                        Capsule().fill(.tint).frame(height:3).matchedGeometryEffect(id:"active", in:underline)
-                    }
+            if own != nil { hints += 1 }
+        }
+        let label = HStack(spacing:6) {
+            if let app {
+                AppIcon(name:app.name,size:20,icon:app.icon)
+                    .overlay(alignment:.bottomTrailing) { if let link { LinkDot(state:link).offset(x:5,y:4) } }
+                    .padding(.trailing,link == nil ? 0 : 3)
+                Text(verbatim:app.name)
+                UnreadBadges(counts:unread)
+            } else { Words("Chats") }
+        }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(active ? Color.accentColor : .secondary)
+            .frame(minHeight:44)
+            .overlay(alignment:.bottom) {
+                if active {
+                    Capsule().fill(.tint).frame(height:3).matchedGeometryEffect(id:"active", in:underline)
                 }
+            }
+        return Group {
+            if let own {
+                // A button would still open the tab after a long press.
+                label.contentShape(Rectangle()).onTapGesture(perform:open).onLongPressGesture { show(own) }
+                    .accessibilityElement(children:.ignore).accessibilityAddTraits(.isButton)
+                    .accessibilityAction(.default,open)
+                    .accessibilityAction(named:Text(verbatim:"Show your QR code")) { show(own) }
+            } else { Button(action:open) { label } }
         }.accessibilityLabel(app.map { ([$0.name] + unread.words).joined(separator:", ") + state } ?? "Chats")
             .accessibilityAddTraits(active ? .isSelected : [])
             // Around the dot. On another tab a green one just belongs to the tab.
@@ -118,6 +138,7 @@ struct AppTabs: View {
                 if let app, let link, link.kind != .needsYou, active || link.kind != .ok {
                     Color.clear.frame(width:44,height:44).contentShape(Rectangle()).offset(x:-3)
                         .onTapGesture { appID = app.id; about = app }
+                        .onLongPressGesture { if let own { show(own) } }
                         .accessibilityElement().accessibilityLabel("About the connection").accessibilityAddTraits(.isButton)
                 }
             }

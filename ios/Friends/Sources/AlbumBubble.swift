@@ -4,7 +4,7 @@ import SwiftUI
 struct AlbumBubble<Photo: View>: View {
     let row: HistoryRow
     let openSender: (() -> Void)?
-    let openQuote: (String) -> Void
+    let quotes: QuoteTaps
     /// What the photo that has words says, in the reader's language where there is a translation.
     let words: (JSON) -> AnyView
     @ViewBuilder let photo: (JSON) -> Photo
@@ -21,10 +21,10 @@ struct AlbumBubble<Photo: View>: View {
         BubbleRow(outgoing:outgoing,place:row.place,item:named ? first : nil,openSender:openSender) {
             VStack(alignment:.leading,spacing:4) {
                 if named && row.place.isFirst { SenderName(name:sender,open:openSender).padding(.horizontal,6) }
-                if let quoted = row.items.lazy.map(MessageContent.init).first(where:{ !$0.quote.isEmpty }) {
-                    let from = first.object("quote").text("item_id")
-                    Button { if !from.isEmpty { openQuote(from) } } label: { QuotedText(sender:quoted.quoted,text:quoted.quote) }
-                        .buttonStyle(.plain).padding(.horizontal,6)
+                if let answer = row.items.first(where:{ !MessageContent($0).quote.isEmpty }) {
+                    let quoted = MessageContent(answer)
+                    QuotedWords(item:answer,sender:quoted.quoted,words:quoted.quote,taps:quotes)
+                        .modifier(RowMenu(menu:{ quotes.menu(answer) })).padding(.horizontal,6)
                 }
                 Mosaic(shapes:shapes) { ForEach(row.items.indices,id:\.self) { at in photo(row.items[at]).id(row.items[at].text("item_id")) } }
                     .clipShape(RoundedRectangle(cornerRadius:11))

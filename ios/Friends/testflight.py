@@ -25,11 +25,6 @@ from device import APP, EXT, ROOT
 
 TEAM = "66LJ4BV7Q3"
 OUT = ROOT / "DerivedData" / "TestFlight"
-# The gentle way to Apple through our own server exists only on the Mac that publishes. A copy of this folder uses it too.
-TOOLS = next((f for f in (ROOT.parents[1], Path.home() / "Projects/sz-messenger") if all((f / n).is_file() for n in ("apple_upload.py", "upload_line.py"))), None)
-if TOOLS:
-    sys.path.insert(0, str(TOOLS))
-    import upload_line
 # Both files stay outside the project: Apple's own tools look for keys in this folder.
 KEYS = Path.home() / ".appstoreconnect" / "private_keys"
 SETTINGS = Path.home() / ".appstoreconnect" / "szchat.json"
@@ -158,6 +153,7 @@ class Apple:
 
     def send(self, package, version, number):
         """Apple's build uploads: reserve, deliver in the parts Apple asks for, commit, and wait for the first check."""
+        sys.path.insert(0, str(ROOT.parents[1]))
         import apple_upload
 
         def ask(*args, **more):
@@ -431,17 +427,13 @@ def export(work, made, app_profile, extension_profile):
     return package
 
 
-def altool(saved, action, package):
+def altool(saved, action, package, limit=None):
     """True, False for Apple's no, or None when only the line failed."""
     # The key is named by its ID; altool reads the file itself.
-    command = ["xcrun", "altool", action, str(package), "--api-key", saved["key_id"],
-               "--api-issuer", saved["issuer_id"], "--p8-file-path", str(saved["key"])]
     try:
-        if TOOLS:
-            with upload_line.alone("the check by Apple's tool"):
-                done = upload_line.limited(command, 90)
-        else:
-            done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        done = subprocess.run(["xcrun", "altool", action, str(package), "--api-key", saved["key_id"],
+                               "--api-issuer", saved["issuer_id"], "--p8-file-path", str(saved["key"])],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit)
     except subprocess.TimeoutExpired:
         print("Apple's tool took too long.", flush=True)
         return None
@@ -457,15 +449,15 @@ def altool(saved, action, package):
 
 def send(saved, apple, package, version, number):
     """With Apple's tool, or through our own server when the line is too bad for it. That way exists only on the Mac that publishes."""
-    valid = altool(saved, "--validate-app", package)
+    other = (ROOT.parents[1] / "apple_upload.py").is_file()
+    valid = altool(saved, "--validate-app", package, 600 if other else None)
     require(valid is not False, "Apple's validation found problems (listed above). Nothing was uploaded.")
-    require(valid or TOOLS, "Apple could not be reached. Nothing was uploaded. Run the same command again.")
-    if TOOLS:
+    require(valid or other, "Apple could not be reached. Nothing was uploaded. Run the same command again.")
+    sent = altool(saved, "--upload-package", package, 600 if other else None) if valid else None
+    require(sent is not False, "Apple refused the upload (see above).")
+    if not sent:
+        require(other, "The upload failed. Send the same package again with --send.")
         apple.send(package, version, number)            # Apple checks the package there too
-    else:
-        sent = altool(saved, "--upload-package", package)
-        require(sent is not False, "Apple refused the upload (see above).")
-        require(sent, "The upload failed. Send the same package again with --send.")
     print(f"Uploaded build {number}. Apple processes it first; follow it with: python3 -B testflight.py --status")
 
 
@@ -504,9 +496,6 @@ def build(args, saved, apple=None):
     if not args.upload:
         valid = altool(saved, "--validate-app", final)
         require(valid is not False, "Apple's validation found problems (listed above). Nothing was uploaded.")
-        if not valid and TOOLS:
-            print(f"Not checked by Apple yet, that happens when it is sent: --send '{final}'.")
-            return
         require(valid, f"Apple could not be reached to validate it. Nothing was uploaded; send it with --send '{final}'.")
         print("Apple's validation passed. Nothing was uploaded; add --upload to send it.")
         return
@@ -553,8 +542,6 @@ def main():
     parser.add_argument("--build", type=int, help="use this build number instead of the next free one")
     parser.add_argument("--broadcast", choices=["on", "off"], default="on", help="include whole-screen sharing")
     args = parser.parse_args()
-    if TOOLS:
-        upload_line.end_together()
     if args.setup:
         require(args.issuer, "Add --issuer ISSUER_ID.")
         return setup(args.setup, args.issuer)

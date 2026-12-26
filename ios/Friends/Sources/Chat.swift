@@ -337,8 +337,23 @@ struct Chat: View {
 
     /// A quoted message can be one that is done.
     private func show(message: String) {
+        core.jump(id,to:message,anew:onlyOpen)
         onlyOpen = false
-        core.open(id,at:message)
+    }
+
+    private func quotes(_ look: Look) -> QuoteTaps {
+        // In another chat meanwhile, this one would come back over it.
+        QuoteTaps(show:{ if core.selected == id { show(message:$0) } },find:{ answer in
+            let data = core.visibleChat(id)
+            let group = data.flag("group") || GroupChat.rawID(id) != nil
+            return await QuotedMessages(chat:id,rows:data.rows("items").filter { $0.text("kind") != "day" },more:data.flag("has_earlier"),
+                                        title:group ? "" : data.object("header").text("title"),core:core).find(answer)
+        },menu:{ menu($0,look) })
+    }
+
+    private func menu(_ item: JSON, _ look: Look) -> UIMenu? {
+        look.picked != nil ? nil : MessageMenu(item:item,features:look.features,canWrite:look.canWrite,translating:look.translated,quoteTranslated:look.words != nil,
+                                               original:look.original) { act($0,item) }.menu
     }
 
     func answer(_ sender: FeedbackSender) {
@@ -468,7 +483,7 @@ struct Chat: View {
         Group {
             if row.items.count > 1 {
                 let first = row.item
-                AlbumBubble(row:row,openSender:sender(first),openQuote:{ show(message:$0) },words:{ item in
+                AlbumBubble(row:row,openSender:sender(first),quotes:quotes(look),words:{ item in
                     AnyView(TranslatedText(item:item,text:MessageContent(item).body,original:originals.contains(item.text("item_id")),whole:look.translated) { translated($0,item.text("item_id")) })
                 }) { item in
                     let key = item.text("item_id")
@@ -491,10 +506,7 @@ struct Chat: View {
         let features = look.features, busy = look.picked != nil
         // It happens by accident too, and would throw away what is being edited.
         let answers = alone && !busy && !look.editing && look.canWrite && MessageMenu.replies(item,features)
-        return RowMenu(menu:{
-            busy ? nil : MessageMenu(item:item,features:features,canWrite:look.canWrite,translating:look.translated,quoteTranslated:look.words != nil,
-                                     original:look.original) { act($0,item) }.menu
-        },reply:answers ? { reply(item) } : nil,twice:!alone || busy || !features.react || item.text("item_id").isEmpty ? nil : {
+        return RowMenu(menu:{ menu(item,look) },reply:answers ? { reply(item) } : nil,twice:!alone || busy || !features.react || item.text("item_id").isEmpty ? nil : {
             if let emoji = Reactions.first(item,features.reactions) { run("react",item.text("item_id"),["emoji":emoji]) }
         })
     }
@@ -527,7 +539,7 @@ struct Chat: View {
             ? item.merging(["translation":["state":"waiting","asked":true]]) { _,new in new } : item
         let bubble = MessageBubble(item:shown,chat:LinkedChat.outside(id) || GroupChat.rawID(id) != nil ? nil : id,
                                    react:features.react ? { run("react",key,["emoji":$0]) } : nil,
-                                   openQuote:{ show(message:$0) },openSender:sender(item),
+                                   quotes:look.picked == nil ? quotes(look) : nil,openSender:sender(item),
                                    resolveCard:{ run("resolve_card",key) },load:{ run("load_item",key) },
                                    original:look.original,translated:look.translated,quoteWords:look.quote,translation:{ translated($0,key) },
                                    answer:answer,showDone:{ asked = item },place:place)

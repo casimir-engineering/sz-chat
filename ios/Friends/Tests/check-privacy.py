@@ -48,6 +48,11 @@ for swift in Path("Sources").glob("*.swift"):
         share = "ShareLink(item:picture,"
         assert code.count(share) == 1
         code = code.replace(share, "")
+    if swift.name == "TabCode.swift":
+        # The person's own code in a linked app, by its Share button.
+        share = "ShareLink(item:Image(uiImage:code),"
+        assert code.count(share) == 1
+        code = code.replace(share, "")
     if swift.name == "InviteLink.swift":
         # The person's own invite link, by its Share button.
         share = "ShareLink(item:link)"
@@ -151,7 +156,7 @@ assert 'Button { clean = false }' in calls and 'Button { clean = true }' in call
 assert '.allowsHitTesting(false).accessibilityHidden(true)' in calls
 assert 'GalleryStage(video:video,player:video.player,clean:clean)' in panel
 assert 'if !clean && video.viewing && !video.gallery.supported' in panel
-assert "self.current.allowed && self.canShowVideo" in calls
+assert "self.current.state == .active && self.current.allowed && self.canShowVideo" in calls
 assert "!covered && UIApplication.shared.isProtectedDataAvailable && panel?.windowScene?.activationState == .foregroundActive" in calls
 assert "if covered && video.viewing { video.resetView() }" in calls
 for api in ("startRecording(", "RPSystemBroadcastPickerView", "RPBroadcastActivityViewController",

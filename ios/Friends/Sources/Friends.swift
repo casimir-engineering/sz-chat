@@ -193,6 +193,7 @@ final class Friends: ObservableObject {
             if ready, let conversation { forget(conversation) }
             selection = UUID()
             conversation = nil
+            jumping = nil
         } else {
             let was = regain
             open(selected,at:chat.flag("has_later") ? chat.text("highlight_item_id").nonempty : nil,reading:reading,open:onlyOpen)
@@ -539,6 +540,8 @@ final class Friends: ObservableObject {
             failures.removeAll()
             glances.removeAll()
             glanced.removeAll()
+            jumping = nil
+            left.removeAll()
             silentResults.removeAll()
             supportsGroups = false
             supportsGroupSearch = false
@@ -595,8 +598,7 @@ final class Friends: ObservableObject {
                 PrivateNotifications.shared.deliver()
             case "group_conversation" where supportsGroups:
                 guard let data = GroupChat.snapshot(data), selected == data.text("conversation_id") else { return }
-                conversation = frame.text("subscription")
-                show(data.withRows("items"))
+                arrived(data.withRows("items"),frame.text("subscription"))
             case "conversation_preview":
                 let id = data.text("conversation_id")
                 if warm[id] != nil { previews[id] = data }
@@ -611,8 +613,7 @@ final class Friends: ObservableObject {
             case "nearby" where nearbySession != nil: nearby = data
             case "conversation" where data.text("conversation_id") == selected:
                 CallHistory.shared.learn(data)
-                conversation = frame.text("subscription")
-                show(data.withRows("items"))
+                arrived(data.withRows("items"),frame.text("subscription"))
             default: break
             }
         case "call_changed": DirectCalls.shared.changed()
@@ -707,6 +708,7 @@ final class Friends: ObservableObject {
         let held = AppLock.shared.locked
         regain = nil
         if reading && !held { PrivateNotifications.shared.clear(id); unmark(id) }
+        jumping = nil
         if selected == id {
             // Keep the previous page on screen while the helper locates a hit.
             if ready, let conversation { forget(conversation) }
@@ -749,7 +751,7 @@ final class Friends: ObservableObject {
                 guard reading else { return }
                 if message != nil {
                     self.open(id)
-                    self.notice = "This message is no longer available."
+                    self.notice = "Message unavailable"
                 } else {
                     self.notice = GroupChat.reason(error.text("code")) ?? "Couldn’t open this chat."
                 }
@@ -761,6 +763,73 @@ final class Friends: ObservableObject {
         }
     }
 
+    /// On the way to a message of the open chat. Until its part of the chat is there, the one on screen stays.
+    private struct Jump { let id = UUID(); let from: String? }
+    private var jumping: Jump?
+    /// The one whose page was taken last.
+    private var landed: UUID?
+    /// Pages that were given up. What still comes from them is late.
+    private var left = [String]()
+
+    /// [anew]: the page on screen leaves some messages out, so it can’t stay.
+    func jump(_ id: String, to message: String, anew: Bool = false) {
+        guard jumping == nil else { return }
+        guard selected == id, reading, ready, let conversation, !AppLock.shared.locked else { open(id,at:message); return }
+        if anew {
+            left = left.suffix(7) + [conversation]
+            open(id,at:message)
+            jumping = Jump(from:nil)
+            return
+        }
+        let jump = Jump(from:conversation)
+        jumping = jump
+        var fields: JSON = ["conversation_id":id,"message_id":message], intent = "open_conversation"
+        if let raw = GroupChat.rawID(id) {
+            intent = "subscribe"
+            fields = ["view":"group_conversation","params":HistorySearch.groupParams(group:raw,message:message)]
+        }
+        call(intent,fields,showResultMessage:false,failure:{ [weak self] error in
+            guard let self, jumping?.id == jump.id else { return }
+            jumping = nil
+            notice = error.text("code") == "not_found" ? "Message unavailable" : "Couldn’t open this message. Try again."
+        }) { [weak self] result in
+            guard let self, let page = result.text("subscription").nonempty else { return }
+            guard jumping?.id != jump.id, landed != jump.id, !left.contains(page) else { return }
+            // Given up on the way. Its page comes before this answer and may have been taken for another one.
+            if self.conversation == page { self.conversation = nil }
+            leave(page)
+        }
+    }
+
+    private func leave(_ page: String) {
+        forget(page)
+        left = left.suffix(7) + [page]
+    }
+
+    private func arrived(_ data: JSON, _ page: String) {
+        // Under the lock no chat is held open.
+        guard !AppLock.shared.locked, !left.contains(page) else { return }
+        guard let jump = jumping, page != jump.from else { conversation = page; show(data); return }
+        jumping = nil
+        // In a channel it can be named after the first version of the message.
+        let found = !data.text("highlight_item_id").isEmpty
+        if !found { notice = "Message unavailable" }
+        guard let from = jump.from else { conversation = page; show(data); return }
+        landed = jump.id
+        guard found else { leave(page); return }
+        leave(from)
+        regain = nil
+        conversation = page
+        // Also where the last jump led to the same message.
+        chat.removeValue(forKey:"highlight_item_id")
+        DispatchQueue.main.async { [weak self] in
+            guard let self, conversation == page else { return }
+            // Not before its messages are there, or the one that was marked last would light up once more.
+            selection = UUID()
+            show(data)
+        }
+    }
+
     /// A chat that leaves the screen late must not close the one opened after it.
     func close(_ id: String, by screen: UUID? = nil) {
         if let screen, waiting?.screen == screen { waiting = nil }
@@ -768,6 +837,7 @@ final class Friends: ObservableObject {
         if ready, let conversation { forget(conversation) }
         selection = UUID()
         selected = nil
+        jumping = nil
         reading = true
         covered = false
         publishFocus()

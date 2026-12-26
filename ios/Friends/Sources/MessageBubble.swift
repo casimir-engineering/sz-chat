@@ -171,7 +171,7 @@ struct MessageBubble: View {
     /// The private chat it is in, for the text of its voice messages.
     var chat: String?
     var react: ((String) -> Void)?
-    var openQuote: ((String) -> Void)?
+    var quotes: QuoteTaps?
     var openSender: (() -> Void)?
     /// Asks for the address of something shared.
     var resolveCard: (() -> Void)?
@@ -260,12 +260,9 @@ struct MessageBubble: View {
     }
 
     @ViewBuilder private func quote(_ message: MessageContent) -> some View {
-        let id = item.object("quote").text("item_id")
         let words = quoteWords ?? message.quote
-        if let openQuote, !id.isEmpty {
-            Button { openQuote(id) } label: { QuotedText(sender:message.quoted,text:words) }
-                .buttonStyle(.plain).accessibilityHint("Shows the message").keepsTaps()
-        } else { QuotedText(sender:message.quoted,text:words) }
+        if let quotes { QuotedWords(item:item,sender:message.quoted,words:words,taps:quotes) }
+        else { QuotedText(sender:message.quoted,text:words) }
     }
 
     private func state(_ message: MessageContent) -> String {
