@@ -28,7 +28,7 @@ jobs:
           gh run download 51954713771 -n installer -D out/t/74
           for v in "73 193" "74 197"; do set -- $v; gh release download v0.5.0-preview.$2 -p SZChat-windows-x64.exe -D out/public$1; cmp out/public$1/SZChat-windows-x64.exe out/t/$1/SZChat-windows-x64.exe; done
           gh release download v1.6.0 -R facebook/zstd -p zstd-v1.6.0-win64.zip -D out
-          (cd out && unzip -q zstd-v1.6.0-win64.zip)
+          python -m zipfile -e out/zstd-v1.6.0-win64.zip out
           export PATH="$PWD/out/zstd-v1.6.0-win64:$PATH"
           python -B - <<'P'
           import base64, hashlib, json, os, pathlib, sys
