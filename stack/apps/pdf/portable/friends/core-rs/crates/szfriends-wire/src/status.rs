@@ -97,6 +97,8 @@ pub mod shows {
     pub const NOTES: u32 = 1 << 2;
     /// Messages of a linked app go away at their end. Said for this one device, whatever its others can.
     pub const ENDS: u32 = 1 << 3;
+    /// Comparing by scan and by three words: COMPARE goes to nobody else.
+    pub const COMPARE: u32 = 1 << 4;
 }
 
 /// `vpn` flag bits.

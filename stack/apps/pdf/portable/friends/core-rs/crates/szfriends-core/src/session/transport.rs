@@ -368,6 +368,10 @@ impl SecureChannel {
                     }
                     self.liveness.peer_notes.push(note.clone());
                 }
+                // More than anybody needs in one go: the rest is dropped, and their round ends by itself.
+                if let Some(step) = frame.fields.get(&tag::COMPARE).filter(|_| self.liveness.peer_compares.len() < 16) {
+                    self.liveness.peer_compares.push(step.clone());
+                }
                 return;
             }
             FrameType::Close => {

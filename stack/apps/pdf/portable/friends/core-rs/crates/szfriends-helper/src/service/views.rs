@@ -5,7 +5,9 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use szfriends_core::presentation::{IdState, NearbyFacts, PersonFacts, ProfileFacts, Relation, SnapshotBuilder};
+use szfriends_core::presentation::{
+    IdState, NearbyFacts, PersonFacts, ProfileFacts, Relation, SnapshotBuilder, COMPARE,
+};
 use szfriends_core::store::sync_log::YOU;
 use szfriends_core::store::unix_now;
 
@@ -27,6 +29,8 @@ pub enum ViewKind {
     Groups,
     GroupConversation,
     Received,
+    MyCode,
+    Compare,
 }
 
 impl ViewKind {
@@ -44,6 +48,8 @@ impl ViewKind {
             Self::Groups => "groups",
             Self::GroupConversation => "group_conversation",
             Self::Received => "received",
+            Self::MyCode => "my_code",
+            Self::Compare => "compare",
         }
     }
 
@@ -61,6 +67,8 @@ impl ViewKind {
             Self::Groups,
             Self::GroupConversation,
             Self::Received,
+            Self::MyCode,
+            Self::Compare,
         ]
         .into_iter()
         .find(|v| v.name() == name)
@@ -234,6 +242,7 @@ impl State {
             ViewKind::Details => {
                 let mut person = person()?.clone();
                 person.comparison_number = self.comparison_number_of(&person.conversation_id);
+                person.compare = self.compare_facts(&person.conversation_id);
                 builder.details(&person, elsewhere, world.now)
             }
             ViewKind::Profile => builder.profile(&world.profile, elsewhere),
@@ -245,6 +254,8 @@ impl State {
                 data
             },
             ViewKind::Join => builder.join(&self.joining_facts()),
+            ViewKind::MyCode => self.my_code_view(builder, world),
+            ViewKind::Compare => self.compare_view(builder, person()?),
             ViewKind::Received => builder.received(&self.store.received_files()),
             ViewKind::Conversation | ViewKind::ConversationPreview => {
                 let person = person()?;
@@ -252,6 +263,9 @@ impl State {
                 let (items, earlier, later) = self.conversation_window(&person.conversation_id, subscription.limit, highlight);
                 let mut data = builder.conversation(person, &items, earlier, highlight, elsewhere, world.now);
                 if later { data["has_later"] = json!(true); }
+                if builder.audience().has(COMPARE) && self.compares_now(&person.conversation_id) {
+                    data["compare_waiting"] = builder.compare_waiting(person);
+                }
                 data
             }
         })

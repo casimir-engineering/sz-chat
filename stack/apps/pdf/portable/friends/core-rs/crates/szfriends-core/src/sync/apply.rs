@@ -14,8 +14,8 @@ use super::bodies::{
 use super::codec::{decode_vector, vector_covers, Event, Fields};
 use super::engine::{SyncEngine, Tombstone};
 use super::{
-    is_later, person_key, read_key, Kind, GROUP_RELATION, PERSON_GROUPS, SETTING_DEVICES, SETTING_PRESENCE,
-    SETTING_RENEWED, STATE_PRESENCE_DRAWN, STATE_PRESENCE_RETELL, STATE_RENEWED, TAG_APP, TAG_CONVERSATION,
+    is_later, person_key, read_key, Kind, GROUP_RELATION, GROUP_TRUST, PERSON_GROUPS, SETTING_DEVICES,
+    SETTING_PRESENCE, SETTING_RENEWED, STATE_PRESENCE_DRAWN, STATE_PRESENCE_RETELL, STATE_RENEWED, TAG_APP, TAG_CONVERSATION,
     TAG_RELEASED,
 };
 use crate::store::devices::{self, ChainMerge};
@@ -333,7 +333,18 @@ impl SyncEngine {
         if let Some(quoted) = fields.string(ITEM_QUOTED) {
             let _ = crate::store::quotes::set(conn, &item.item_id, &quoted);
         }
-        let merged = sync_history::merge_synced_item(conn, &item, &event.author, event.seq).is_ok();
+        let trust = person_key(&item.conversation_id, GROUP_TRUST);
+        let held = sync_log::register(conn, &trust).ok().flatten();
+        let newest = is_later(event.lamport, &event.author, held.as_ref());
+        let merged = sync_history::merge_synced_item(conn, &item, &event.author, event.seq, newest);
+        if let (Ok(true), Some(held)) = (&merged, held) {
+            // That device tells the mark itself: said again from here, it could outlive the mark being taken back.
+            if let Ok(Some(person)) = sync_records::sync_person_with_conversation(conn, &item.conversation_id) {
+                let value = Some(person_group_body(&person, GROUP_TRUST, false));
+                let _ = sync_log::set_register(conn, &trust, &Register { value, ..held });
+            }
+        }
+        let merged = merged.is_ok();
         if let Some(sent) = fields.date(ITEM_SENT).filter(|_| merged && item.direction == 0) {
             let _ = crate::store::sent_ahead::keep(conn, &item.conversation_id, &item.item_id, sent, item.received_at);
         }

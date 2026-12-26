@@ -40,6 +40,7 @@ mod friend_links;
 mod calls;
 mod captions;
 mod auto_files;
+mod compare;
 mod presence;
 mod group_files;
 mod group_members;
@@ -154,11 +155,13 @@ const CAPABILITIES: &[&str] = &[
     "chat.folders.nested",
     folders::TABS,
     folders::MUTE,
+    folders::ALWAYS,
     stickers::CAPABILITY,
     "chat.plugins",
     "chat.plugins2",
     "chats.linked",
     "chats.captions", "files.auto", "chats.presence", "chats.seen", "chats.mute_until",
+    szfriends_core::presentation::COMPARE,
     plugins::contacts::CAPABILITY,
     "chats.delete",
     "chat.coming",
@@ -417,7 +420,7 @@ impl Presentation for Service {
         if !mesh::chat_app(&client.app_id) {
             // Another app this phone's Friends serves never hears of these.
             let own = [plugins::shelf::CAPABILITY, plugins::contacts::CAPABILITY, plugins::storage::CAPABILITY, plugins::needs::CAPABILITY, plugins::link::CAPABILITY, "feedback.v1", "chats.channels"];
-            let own = [&own[..], &["translate.v1", "translate.v2", "voice.text.v1"]].concat();
+            let own = [&own[..], &["translate.v1", "translate.v2", "translate.near", "voice.text.v1"]].concat();
             let others: Vec<&String> = self.capabilities.iter().filter(|c| !own.contains(&c.as_str())).collect();
             return json!({"capabilities": others, "strings": strings.static_strings()});
         }
@@ -492,6 +495,7 @@ pub(crate) struct State {
     stickers: stickers::Stickers,
     connects: plugins::Connects,
     presence: presence::PresenceArea,
+    compare: compare::CompareArea,
     #[cfg(feature = "feedback")]
     feedback: feedback::Feedback,
     #[cfg(feature = "translate")]

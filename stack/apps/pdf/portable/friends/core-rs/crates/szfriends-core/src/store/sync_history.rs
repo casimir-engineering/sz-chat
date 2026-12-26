@@ -80,18 +80,20 @@ pub fn add_origin(conn: &Connection, item_id: &str, conversation_id: &str, autho
 }
 
 /// An item copied from another device: inserted when absent, otherwise its times lowered to the earliest any device
-/// saw, with its origin recorded. An item a deletion took stays deleted.
-pub fn merge_synced_item(conn: &Connection, item: &SyncItem, author: &[u8; 32], seq: u64) -> Result<()> {
+/// saw, with its origin recorded. An item a deletion took stays deleted. `newest`: nothing newer was heard about the
+/// friend's mark. True when the item marked them.
+pub fn merge_synced_item(conn: &Connection, item: &SyncItem, author: &[u8; 32], seq: u64, newest: bool) -> Result<bool> {
     if !is_valid_identifier(&item.conversation_id) || !is_valid_identifier(&item.item_id) {
         return Err(StoreError::Invalid("bad synced item"));
     }
     atomically(conn, |conn| {
         if is_deleted(conn, &item.item_id, &item.conversation_id)? {
-            return Ok(());
+            return Ok(false);
         }
+        let mut marked = false;
         let sent = if item.direction == 0 { item.sent_at.min(item.received_at) } else { item.sent_at };
         if sync_insert_item(conn, item)? {
-            super::let_in::synced(conn, item)?;
+            marked = super::let_in::synced(conn, item, newest)?;
         } else {
             conn.execute(
                 "UPDATE messages SET received_at = min(received_at, ?1), sent_at = min(sent_at, ?2) \
@@ -99,7 +101,8 @@ pub fn merge_synced_item(conn: &Connection, item: &SyncItem, author: &[u8; 32], 
                 params![item.received_at, sent, item.conversation_id, item.item_id],
             )?;
         }
-        add_origin(conn, &item.item_id, &item.conversation_id, author, seq)
+        add_origin(conn, &item.item_id, &item.conversation_id, author, seq)?;
+        Ok(marked)
     })
 }
 

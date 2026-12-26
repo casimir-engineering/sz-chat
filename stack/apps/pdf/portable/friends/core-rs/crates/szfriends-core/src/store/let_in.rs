@@ -80,10 +80,11 @@ fn record(conn: &Connection, conversation_id: &str, kind: &str, arguments: &serd
 }
 
 /// One of the person's other devices says so in the history. A code compared there with the key in use counts here as
-/// well: that device let nobody compare before the key had proved itself.
-pub(super) fn synced(conn: &Connection, item: &SyncItem) -> Result<()> {
+/// well: that device let nobody compare before the key had proved itself. Not when this device already heard something
+/// newer about the mark (`newest` false): a mark can be taken back with its key still in use. True when it marked them.
+pub(super) fn synced(conn: &Connection, item: &SyncItem, newest: bool) -> Result<bool> {
     let argument = |name: &str| item.event_arguments.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
-    let Some(key) = argument(KEY).and_then(|k| hex::decode(k).ok()).filter(|k| k.len() == 32) else { return Ok(()) };
+    let Some(key) = argument(KEY).and_then(|k| hex::decode(k).ok()).filter(|k| k.len() == 32) else { return Ok(false) };
     match item.event_kind.as_deref() {
         Some(event::KEY_ACCEPTED) => {
             let sql = "SELECT EXISTS(SELECT 1 FROM messages WHERE conversation_id = ?1 AND kind = 2 AND \
@@ -94,15 +95,35 @@ pub(super) fn synced(conn: &Connection, item: &SyncItem) -> Result<()> {
         }
         Some(event::VERIFIED) => {
             let sql = "DELETE FROM let_in WHERE conversation_id = ?1 AND since <= ?2";
-            if conn.execute(sql, params![item.conversation_id, item.sent_at])? > 0 {
+            if newest && conn.execute(sql, params![item.conversation_id, item.sent_at])? > 0 {
                 let sql = "UPDATE friends SET verified = 1, verified_at = ?1 WHERE conversation_id = ?2 \
                      AND static_pk = ?3 AND key_change_pending = 0";
                 if conn.execute(sql, params![item.sent_at, item.conversation_id, key])? > 0 {
                     super::trust::verified_elsewhere(conn, &item.conversation_id, &key)?;
+                    return Ok(true);
                 }
             }
         }
         _ => {}
+    }
+    Ok(false)
+}
+
+/// Marks given since `since` were taken back. The history keeps that the person compared; without the key it marks the
+/// friend on none of the person's devices that did not hear it yet.
+pub(super) fn unmarked(conn: &Connection, conversation_id: &str, since: f64) -> Result<()> {
+    let sql = "SELECT item_id, event_args FROM messages WHERE conversation_id = ?1 AND kind = 2 \
+         AND event_kind = 'verified' AND event_args IS NOT NULL AND sent_at >= ?2";
+    let rows: Vec<(String, String)> = conn
+        .prepare(sql)?
+        .query_map(params![conversation_id, since], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (item, arguments) in rows {
+        let Ok(mut arguments) = serde_json::from_str::<serde_json::Value>(&arguments) else { continue };
+        if arguments.as_object_mut().is_some_and(|a| a.remove(KEY).is_some()) {
+            let sql = "UPDATE messages SET event_args = ?3 WHERE conversation_id = ?1 AND item_id = ?2";
+            conn.execute(sql, params![conversation_id, item, arguments.to_string()])?;
+        }
     }
     Ok(())
 }

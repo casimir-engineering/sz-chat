@@ -55,6 +55,9 @@ pub enum View {
     Join,
     /// The files received here (helper capability `received.folder`).
     Received,
+    /// The person's own code, and comparing three words with a friend (`compare`).
+    MyCode,
+    Compare,
 }
 
 /// A file object (`type.file`): a path, the name it is shown under, and the revision it must still be.

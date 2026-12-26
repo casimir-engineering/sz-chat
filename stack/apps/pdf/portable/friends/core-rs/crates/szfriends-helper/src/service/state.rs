@@ -44,7 +44,7 @@ impl State {
         let translate = translate::Translate::load(&store);
         #[cfg(feature = "translate")]
         if translate.is_on() {
-            let own = [translate::CAPABILITY, translate::SECOND, translate::voice::CAPABILITY];
+            let own = [translate::CAPABILITY, translate::SECOND, translate::NEAR, translate::voice::CAPABILITY];
             capabilities.extend(own.map(str::to_owned));
         }
         #[cfg(feature = "feedback")]
@@ -112,6 +112,7 @@ impl State {
             stickers: Default::default(),
             connects: plugins::Connects::load(&store),
             presence: Default::default(),
+            compare: Default::default(),
             #[cfg(feature = "feedback")]
             feedback,
             #[cfg(feature = "translate")]

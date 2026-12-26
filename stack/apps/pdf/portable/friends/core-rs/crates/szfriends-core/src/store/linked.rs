@@ -68,6 +68,19 @@ pub fn note_ends(conn: &Connection, device: &[u8; 32]) -> super::Result<bool> {
     mark_read(conn, &ends_name(device), 1)
 }
 
+/// The same for comparing by scan and by three words.
+fn compares_name(device: &[u8; 32]) -> String {
+    let digest = szfriends_crypto::blake2b::<20>(None, &[b"compares", device]);
+    format!("{CHANGES}{}", hex::encode(digest))
+}
+pub fn compares(conn: &Connection, device: &[u8; 32]) -> bool {
+    matches!(super::sync_log::state(conn, &compares_name(device)), Ok(Value::Integer(1..)))
+}
+/// Whether that was news.
+pub fn note_compares(conn: &Connection, device: &[u8; 32]) -> super::Result<bool> {
+    mark_read(conn, &compares_name(device), 1)
+}
+
 /// Feedback the person sent carries no name, so their devices tell each other which was theirs, the same way.
 fn feedback_name(item: &str) -> String {
     let digest = szfriends_crypto::blake2b::<20>(None, &[b"feedback", item.as_bytes()]);

@@ -13,6 +13,7 @@ mod block_index;
 mod blocks;
 pub mod calls;
 pub mod captions;
+pub mod compared;
 pub mod sent_ahead;
 pub mod carried;
 pub mod stickers;
@@ -233,6 +234,7 @@ impl Store {
         left_over.extend(moved.err().map(|error| format!("paths of a moved folder: {error}")));
         trust::prepare(&conn)?;
         let_in::prepare(&conn)?;
+        compared::prepare(&conn)?;
         mailbox_keys::prepare(&conn)?;
         let search_uses_index = search::prepare(&conn, !options.disable_trigram)?;
         // An entry caught mid-send after a crash is sent again under the same id; the recipient deduplicates.

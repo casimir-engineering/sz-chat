@@ -18,6 +18,8 @@ const KEY: &str = "szchat.folders.v1";
 /// A folder can be put in a linked app's tab, or be told to stay in Chats.
 pub(super) const TABS: &str = "chat.folders.tabs";
 pub(super) const MUTE: &str = "chat.folders.mute";
+/// `set_muted` takes `always_notify`: a chat can be excepted before its folder is muted.
+pub(super) const ALWAYS: &str = "chat.notify.always";
 type Result<T> = std::result::Result<T, IntentError>;
 
 fn invalid() -> IntentError {

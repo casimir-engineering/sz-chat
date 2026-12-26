@@ -14,6 +14,10 @@ mod again;
 mod avatar;
 pub mod catalog;
 mod conversation;
+mod compare;
+#[allow(dead_code, unreachable_pub, clippy::all)]
+#[rustfmt::skip]
+mod qrcodegen;
 mod details;
 mod devices;
 mod devices_files;
@@ -35,6 +39,7 @@ mod previews;
 pub use previews::kind_of_file;
 mod auto_files;
 mod presence;
+pub use compare::{CompareFacts, ContactCode, ScanAnswer, Scanned, WordsStage, COMPARE};
 pub use presence::{PresenceFacts, PRESENCE, SEEN};
 pub use auto_files::{AutoFilesFacts, AUTO_FILES};
 mod remove;

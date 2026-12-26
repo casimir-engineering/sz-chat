@@ -209,6 +209,22 @@ impl Row {
     }
 }
 
+/// Whether an app passes on what the person writes, in SQL: `app` names it. One that doesn't, such as an answer in a
+/// notification, never says more than "submitted".
+fn says_own(app: &str) -> String {
+    format!("EXISTS(SELECT 1 FROM szp_items o WHERE o.app={app} AND ((o.kind=0 AND o.mine=1) OR (o.kind=1 AND o.twin<>'')))")
+}
+
+/// The person's own message `i` went out, in SQL: the same as `item` shows. `?1` is the time now.
+pub(super) fn went() -> String {
+    format!(
+        "(i.twin<>'' OR EXISTS(SELECT 1 FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event AND r.kind=2
+        AND r.outgoing=0 AND (r.status='sent' OR (r.status='submitted' AND (NOT {}
+        OR EXISTS(SELECT 1 FROM messages m WHERE m.seq=i.seq AND ?1-CAST(m.sent_at*1000 AS INTEGER)>{PATIENCE}))))))",
+        says_own("i.app")
+    )
+}
+
 pub(in crate::service) fn quoted(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     line.chars().take(240).collect()
@@ -264,10 +280,16 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
     if !row.reply {
         facts.outbox_state = None;
     } else {
-        let sent = !row.twin.is_empty() || matches!(row.result.as_str(), "sent" | "submitted");
+        // Handed over, and the app can't say yet whether it went out: it waits, neither sent nor failed. After a day nobody
+        // will say it any more.
+        let late = now() - written > PATIENCE;
+        let unsure = row.result == "submitted"
+            && !late
+            && exists(state.store.connection(), &format!("SELECT 1 WHERE {}", says_own("?1")), [&app.facts.id]).unwrap_or(false);
+        let sent = !row.twin.is_empty() || matches!(row.result.as_str(), "sent" | "submitted") && !unsure;
         let failed = matches!(row.result.as_str(), "failed" | "expired" | "gone")
             || facts.outbox_state == Some(OutboxState::Failed)
-            || now() - written > PATIENCE;
+            || late;
         facts.outbox_state = Some(match (sent, failed, facts.outbox_state) {
             (true, ..) => OutboxState::Delivered,
             (_, true, _) => OutboxState::Failed,
