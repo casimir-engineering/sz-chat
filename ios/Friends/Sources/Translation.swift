@@ -400,22 +400,26 @@ struct TranslateChat: View {
     var body: some View {
         let translate = core.visibleChat(id).object("translate")
         let nobody = core.translatesSingle && own.state.text("engine").isEmpty
-        if !translate.isEmpty && (!core.translatesSingle || (nobody ? translate.flag("given") || own.asksFirst && own.offers("relay") : own.state.flag("on"))) {
-            let on = Translation.shown(translate)
+        if !translate.isEmpty && (!core.translatesSingle || (nobody ? translate.flag("given") || own.asksFirst && (own.offers("relay") || LinkedChat.isRef(id) && !translate.text("language").isEmpty) : own.state.flag("on"))) {
+            let on = Translation.shown(translate), rest = own.leaves(translate)
             Section {
+                if rest { Button(words:"Translate the rest") { use = .rest } }
                 Toggle(words:"Translate this chat",isOn:Binding(get:{ wanted ?? on },set:{ next in
                     if next && nobody { use = .chat(next:false) } else { change(next) }
                 })).disabled(wanted != nil)
-                    .translates($use,in:id) {}
+                    .translates($use,in:id) { core.notice = "Choose who translates in Settings → Translation." }
                     .onChange(of:on) { _,_ in wanted = nil }
             } footer: {
                 VStack(alignment:.leading,spacing:6) {
-                    switch translate.text("engine") {
+                    // Nothing goes anywhere where only the linked app's own translations are shown.
+                    switch on && !rest && !translate.flag("on") ? "" : translate.text("engine") {
                     case "openrouter":
-                        if on { Words("Messages others write here go to OpenRouter and the company behind the model.") }
+                        if rest { Words("If you translate the rest, messages others write here go to OpenRouter and the company behind the model.") }
+                        else if on { Words("Messages others write here go to OpenRouter and the company behind the model.") }
                         else { Words("Messages others write here will go to OpenRouter and the company behind the model.") }
                     case "relay":
-                        if on { Words("Messages others write here are sent to our server, which translates them and doesn’t keep them.") }
+                        if rest { Words("If you translate the rest, messages others write here are sent to our server, which translates them and doesn’t keep them.") }
+                        else if on { Words("Messages others write here are sent to our server, which translates them and doesn’t keep them.") }
                         else { Words("Messages others write here will be sent to our server, which translates them and doesn’t keep them.") }
                     default: EmptyView()
                     }

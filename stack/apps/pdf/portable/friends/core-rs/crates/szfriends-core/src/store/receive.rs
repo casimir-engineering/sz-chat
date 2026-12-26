@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use blake2::digest::{Update, VariableOutput};
 use rusqlite::Connection;
@@ -28,6 +28,72 @@ struct Download {
     durable: u64,
     partial: PathBuf,
     last_commit: Instant,
+    /// Set where the file was already read back from disk and matched: when it was last written then.
+    checked: Option<SystemTime>,
+}
+
+/// A file that is here already, to be checked and copied for an offer of the same one.
+pub struct HeldFile {
+    pub(super) size: u64,
+    pub(super) digest: [u8; 32],
+    pub(super) sources: Vec<PathBuf>,
+    pub(super) folder: PathBuf,
+}
+
+/// Its copy in the staging folder, read whole and matching the offer. Deleted unless the offer is taken with it.
+pub struct HeldCopy {
+    download: Option<Download>,
+}
+
+impl HeldFile {
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Copies the first source that still has the offered bytes; it is the copy that is read. `None` when none has.
+    pub fn run(self) -> Option<HeldCopy> {
+        super::transfer_files::ensure_private_directory(&self.folder).ok()?;
+        self.sources.iter().find_map(|source| {
+            let partial = self.folder.join(format!("{}.part", super::new_identifier()));
+            let copied = self.copy(source, &partial);
+            if copied.is_none() {
+                let _ = fs::remove_file(&partial);
+            }
+            copied.map(|download| HeldCopy { download: Some(download) })
+        })
+    }
+
+    fn copy(&self, source: &Path, partial: &Path) -> Option<Download> {
+        super::disk::clone_snapshot(source, partial).ok()?;
+        let mut file = open_rw(partial).ok()?;
+        let _ = file.set_modified(SystemTime::now()); // a clone has the time of its source
+        let mut hasher = blake2::Blake2bVar::new(32).expect("32-byte output");
+        let read = std::io::copy(&mut file, &mut HashWriter(&mut hasher)).ok()?;
+        let mut digest = [0u8; 32];
+        hasher.clone().finalize_variable(&mut digest).expect("length matches");
+        if read != self.size || digest != self.digest {
+            return None;
+        }
+        super::disk::make_durable(&file).ok()?;
+        let checked = Some(file.metadata().ok()?.modified().ok()?);
+        let (written, partial) = (self.size, partial.to_owned());
+        Some(Download { file, hasher, written, durable: written, partial, last_commit: Instant::now(), checked })
+    }
+}
+
+impl HeldCopy {
+    pub(super) fn path(&self) -> Option<&Path> {
+        self.download.as_ref().map(|download| download.partial.as_path())
+    }
+}
+
+impl Drop for HeldCopy {
+    fn drop(&mut self) {
+        if let Some(Download { file, partial, .. }) = self.download.take() {
+            drop(file);
+            let _ = fs::remove_file(&partial);
+        }
+    }
 }
 
 /// The store's in-memory state for transfers: open downloads, and snapshots already verified this run.
@@ -40,6 +106,13 @@ pub(crate) struct Receiving {
 }
 
 impl Receiving {
+    pub(super) fn take_held(&mut self, transfer_id: &str, mut held: HeldCopy) {
+        self.forget(transfer_id);
+        if let Some(download) = held.download.take() {
+            self.open.insert(transfer_id.to_owned(), download);
+        }
+    }
+
     pub(super) fn forget(&mut self, transfer_id: &str) {
         self.open.remove(transfer_id);
         self.blocks.remove(transfer_id);
@@ -75,7 +148,7 @@ fn reopen(conn: &Connection, record: &TransferRecord) -> Result<Download> {
     let mut hasher = blake2::Blake2bVar::new(32).expect("32-byte output");
     let mut reader = std::io::Read::take(&mut file, durable);
     std::io::copy(&mut reader, &mut HashWriter(&mut hasher))?;
-    Ok(Download { file, hasher, written: durable, durable, partial, last_commit: Instant::now() })
+    Ok(Download { file, hasher, written: durable, durable, partial, last_commit: Instant::now(), checked: None })
 }
 
 struct HashWriter<'a>(&'a mut blake2::Blake2bVar);
@@ -92,7 +165,7 @@ impl Write for HashWriter<'_> {
 
 /// The file about to be published, read back: still the file the staging path names, a regular file of the offered
 /// size, hashing to the offered digest. The streamed digest covers bytes as they arrived; this covers what is on disk.
-fn staged_file_matches(file: &mut File, path: &Path, record: &TransferRecord) -> bool {
+fn staged_file_matches(file: &mut File, path: &Path, record: &TransferRecord, checked: Option<SystemTime>) -> bool {
     let (Ok(opened), Ok(named)) = (file.metadata(), fs::symlink_metadata(path)) else { return false };
     if !named.is_file() || opened.len() != record.size {
         return false;
@@ -103,6 +176,10 @@ fn staged_file_matches(file: &mut File, path: &Path, record: &TransferRecord) ->
         if opened.dev() != named.dev() || opened.ino() != named.ino() {
             return false;
         }
+    }
+    // Read back a moment ago, and not written since.
+    if checked.is_some() && opened.modified().ok() == checked {
+        return true;
     }
     file.seek(SeekFrom::Start(0)).is_ok() && digest_prefix(file, record.size).ok() == Some(record.digest)
 }
@@ -211,7 +288,7 @@ impl Store {
         download.hasher.clone().finalize_variable(&mut computed).expect("length matches");
         let matches = final_digest == record.digest
             && computed == record.digest
-            && staged_file_matches(&mut download.file, &download.partial, &record);
+            && staged_file_matches(&mut download.file, &download.partial, &record, download.checked);
         drop(download.file);
         if matches {
             return self.publish_or_defer(&record, &download.partial);
@@ -314,7 +391,7 @@ impl Store {
             }
         }
         if let Some(partial) = staged {
-            let ok = File::open(partial).is_ok_and(|mut f| staged_file_matches(&mut f, partial, record));
+            let ok = File::open(partial).is_ok_and(|mut f| staged_file_matches(&mut f, partial, record, None));
             if !ok {
                 let _ = fs::remove_file(partial);
                 self.write(|conn| fail_mismatched(conn, &record.transfer_id))?;
@@ -327,7 +404,7 @@ impl Store {
             }
             let target = final_path.as_ref().map(Path::new).filter(|p| fs::symlink_metadata(p).is_ok());
             if let Some(target) = target {
-                let whole = File::open(target).is_ok_and(|mut f| staged_file_matches(&mut f, target, record));
+                let whole = File::open(target).is_ok_and(|mut f| staged_file_matches(&mut f, target, record, None));
                 if whole && record.size > 0 {
                     // Copied to another volume and renamed before the crash; only the staged file was left.
                     let text = target.to_string_lossy().into_owned();

@@ -48,9 +48,14 @@ struct HistoryRow: Identifiable {
         return rows
     }
 
+    /// Whether a photo didn’t come. What the library says about it has no place in an album.
+    private static func missing(_ item: JSON) -> Bool {
+        item.text("direction") == "in" && ["failed","cancelled"].contains(item.text("state"))
+    }
+
     private static func fits(_ item: JSON, first: Bool = false) -> Bool {
         guard item.text("kind") == "transfer", !item.flag("sticker"), first || item.object("quote").isEmpty,
-              item.object("done").isEmpty, item.object("feedback").isEmpty else { return false }
+              item.object("done").isEmpty, item.object("feedback").isEmpty, !missing(item) else { return false }
         let message = MessageContent(item)
         return ["photo","video"].contains(message.media) && AlbumPhoto.size(message,item) != nil
     }

@@ -136,7 +136,56 @@ extension Friends {
         return "It is \(format.string(from:Date())), time zone \(TimeZone.current.identifier). The phone’s language is \(language)."
             + (attached.isEmpty || once.all ? "" : " The person attached these chats to this request, and you may read them: " + attached.prefix(200).map(refs.chat).joined(separator:", ") + ".")
             + (!mayRead ? "" : apart ? " You may read all chats except those with a tab." : own ? " You may read all chats." : "")
-            + rights.situation
+            + lastingWords() + rights.situation
+    }
+
+    /// The lasting access that the model knows of. It is kept with its answer.
+    private(set) var told = Lasting()
+
+    /// What may be read until that is changed, as it is now.
+    private func lasting() -> Lasting {
+        let whole = rights.whole(scope)
+        guard mayRead, rights.kept.reads, whole.titles, whole.excerpts else { return Lasting() }
+        let tabs = rights.kept.linked == .yes, open = Set(order.filter(always))
+        if whole.all { return Lasting(all:true,tabs:tabs,chats:tabs ? [] : open.filter(LinkedChat.isRef)) }
+        return Lasting(tabs:tabs,folders:Set(folders.filter { whole.folderIDs.contains($0.id) && !$0.ids.isDisjoint(with:open) }.map(\.id)),chats:open)
+    }
+
+    /// The lasting access in words for the model, and what changed in it since its last answer.
+    private func lastingWords() -> String {
+        let now = lasting()
+        told = now
+        guard mayRead else { return "" }
+        var left = 200
+        func names(_ chats: Set<String>) -> String? {
+            let some = order.filter(chats.contains).prefix(left)
+            left -= some.count
+            return some.isEmpty ? nil : some.map(refs.chat).joined(separator:", ")
+        }
+        let shared = folders.filter { now.folders.contains($0.id) }
+        let single = now.chats.subtracting(shared.flatMap(\.ids))
+        let count = shared.reduce(single.count) { $0 + $1.ids.intersection(now.chats).count }
+        let parts = shared.compactMap { folder in names(folder.ids.intersection(now.chats)).map { "the folder “\(folder.name)” (\($0))" } } + [names(single)].compactMap { $0 }
+        // While all chats are open for this request anyway, only those with a tab are worth naming.
+        let list = parts.isEmpty || own && !apart ? ""
+            : " Until the person takes it back, you may \(now.all ? "also " : "")read: \(parts.joined(separator:"; "))\(count > 200 ? "; and more, which find_chats lists" : "")."
+        guard session.turns.contains(where:{ !$0.outgoing }) else { return list }
+        guard let before = refs.lasting else { return now.nothing ? list : list + " This is what counts now, whatever earlier answers said about it." }
+
+        left = 200
+        var given = [String](), taken = [String]()
+        if now.all && !before.all { given.append(hasLinked && !now.tabs ? "all chats except those with a tab" : "all chats") }
+        if hasLinked && now.all && before.all && now.tabs && !before.tabs { given.append("the chats with a tab") }
+        let new = before.all ? [] : shared.filter { !before.folders.contains($0.id) }
+        given += new.map { "the folder “\($0.name)”" }
+        if let more = names(now.chats.filter { !before.covers($0) }.subtracting(new.flatMap(\.ids))) { given.append(more) }
+        // What is open for this request alone may still be read.
+        if before.all && !now.all && !everything { taken.append("all chats") }
+        if hasLinked && now.all && before.all && before.tabs && !now.tabs && (!everything || apart) { taken.append("all chats with a tab") }
+        if let less = names(before.chats.filter { !blocked.contains($0) && !now.covers($0) && !reads($0) }) { taken.append(less) }
+        let still = " Earlier answers that said otherwise no longer hold."
+        return list + (given.isEmpty ? "" : " The person has since allowed you to read \(given.joined(separator:"; ")).\(still)")
+            + (taken.isEmpty ? "" : " You may no longer read \(taken.joined(separator:"; ")).\(still)")
     }
 
     // What may be read
@@ -186,7 +235,10 @@ extension Friends {
     }
     /// All chats may be read but those of linked apps.
     var apart: Bool { hasLinked && rights.kept.linked != .yes && (everything ? without : own) }
-    func include(_ linked: Bool) { rights.change { $0.linked = linked ? .yes : .no } }
+    func include(_ linked: Bool) {
+        rights.change { $0.linked = linked ? .yes : .no }
+        told = lasting()
+    }
 
     /// Nil: all chats. `lasting`: also after this task. `linked`: all chats also means those of linked apps.
     /// A yes for a blocked person counts for this request alone.
@@ -212,6 +264,8 @@ extension Friends {
         let problem = await session.allow(agent,next,wider:chat == nil && linked,core:core)
         rights = AgentRights(core,agent.id)
         if problem == nil && chat == nil && !linked { rights.change { $0.linked = .no } }
+        // The model learns of this right away.
+        told = self.lasting()
     }
 
     /// Chats that the agent could read for good once they are in the folder, and can't now.

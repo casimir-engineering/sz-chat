@@ -4,6 +4,8 @@ import SwiftUI
 enum TranslateUse: Equatable {
     case messages([String])
     case chat(next: Bool)
+    /// What the linked app left without a translation.
+    case rest
     /// All chats of the linked app this one is from.
     case all
 }
@@ -27,14 +29,19 @@ struct TranslateBar: View {
 
     var body: some View {
         let on = Translation.shown(translate)
+        // Who didn’t want the language on this device isn’t offered it again here.
+        let rest = own.leaves(translate) && !(own.state.text("engine") == "device" && DeclinedLanguages.has(translate.text("language")))
         let to = own.state.text("to").nonempty ?? "en"
         HStack(spacing:0) {
-            Button { if on { Translation.shared.turn(id,on:false) } else { start(.chat(next:false)) } } label: {
-                Label {
-                    Text(verbatim:on ? "Show original messages" : "Translate to \(Translation.name(to))").shown().lineLimit(1)
-                } icon: { Image(systemName:"character.bubble").shown() }
-                    .font(.subheadline).foregroundStyle(.tint).frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            if rest {
+                // One below the other where the text is too large for both in a line.
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:0) { first("Translate the rest") { start(.rest) }; original.padding(.horizontal,8) }
+                    VStack(alignment:.leading,spacing:0) { first("Translate the rest") { start(.rest) }; original }
+                }
+            } else {
+                first(on ? "Show original messages" : "Translate to \(Translation.name(to))") { if on { own.turn(id,on:false) } else { start(.chat(next:false)) } }
+            }
             Menu {
                 if own.takesApps, let app = Translation.app(of:id) {
                     let all = own.covers(app)
@@ -61,6 +68,19 @@ struct TranslateBar: View {
                     .toolbar { ToolbarItem(placement:.cancellationAction) { Button(words:"Cancel") { others = false } } }
             }
         }
+    }
+
+    private func first(_ words: String, action: @escaping () -> Void) -> some View {
+        Button(action:action) {
+            Label { Text(verbatim:words).shown().lineLimit(2) } icon: { Image(systemName:"character.bubble").shown() }
+                .font(.subheadline).foregroundStyle(.tint).multilineTextAlignment(.leading).frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private var original: some View {
+        Button { own.turn(id,on:false) } label: {
+            Words("Show original").lineLimit(2).font(.subheadline).foregroundStyle(.tint).multilineTextAlignment(.leading).frame(minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel("Show original messages")
     }
 }
 
@@ -137,7 +157,7 @@ private struct Translates: ViewModifier {
                     core.notice = items.count == 1 ? "There’s nothing to translate in this message." : "There’s nothing to translate in these messages."
                 } else { Task { await check(next,languages) } }
             }
-        case .chat, .all:
+        case .chat, .rest, .all:
             let language = core.visibleChat(chat).object("translate").text("language")
             Task {
                 guard await check(next,language.isEmpty ? [] : [language]) else { return }

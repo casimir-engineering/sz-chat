@@ -4,6 +4,8 @@ struct ZoomedPhoto: UIViewRepresentable {
     let image: UIImage
     /// How far it is pulled down while it isn’t zoomed; with a speed once it is let go.
     var pull: ((CGFloat, CGFloat?) -> Void)?
+    /// Its text can be selected and its QR codes tapped.
+    var reading: PhotoReading?
     let toggle: () -> Void
 
     func makeUIView(context: Context) -> Viewer {
@@ -18,8 +20,9 @@ struct ZoomedPhoto: UIViewRepresentable {
         view.photo.contentMode = .scaleAspectFit
         let double = UITapGestureRecognizer(target:view,action:#selector(Viewer.toggleZoom(_:)))
         double.numberOfTapsRequired = 2
-        let single = UITapGestureRecognizer(target:view,action:#selector(Viewer.toggleControls))
+        let single = UITapGestureRecognizer(target:view,action:#selector(Viewer.toggleControls(_:)))
         single.require(toFail:double)
+        view.double = double
         view.addGestureRecognizer(single)
         view.addGestureRecognizer(double)
         if pull != nil {
@@ -31,13 +34,18 @@ struct ZoomedPhoto: UIViewRepresentable {
     func updateUIView(_ view: Viewer, context: Context) {
         view.toggle = toggle
         view.pull = pull
-        if view.photo.image !== image {
+        // The same picture turned the same way is made anew with each update.
+        if view.photo.image?.cgImage !== image.cgImage || view.photo.image?.imageOrientation != image.imageOrientation {
+            view.close()
             view.photo.image = image
             view.photo.isAccessibilityElement = true
             view.photo.accessibilityLabel = "Photo"
             view.reset()
         }
+        if let reading { view.open(reading) } else { view.close() }
     }
+
+    static func dismantleUIView(_ view: Viewer, coordinator: ()) { view.close() }
 
     final class Viewer: UIScrollView, UIScrollViewDelegate {
         let photo = UIImageView()
@@ -45,6 +53,30 @@ struct ZoomedPhoto: UIViewRepresentable {
         var pull: ((CGFloat, CGFloat?) -> Void)?
         lazy var pulling = UIPanGestureRecognizer(target:self,action:#selector(pulled(_:)))
         private var last = CGSize.zero
+        fileprivate weak var double: UITapGestureRecognizer?
+        private var words: PhotoLayer?
+
+        fileprivate func open(_ reading: PhotoReading) {
+            if words == nil, let image = photo.image {
+                words = PhotoLayer(photo,image,reading)
+                // Two taps select a word.
+                double?.isEnabled = false
+            }
+            words?.show(reading)
+        }
+
+        fileprivate func close() {
+            guard let words else { return }
+            words.remove()
+            self.words = nil
+            double?.isEnabled = true
+        }
+
+        /// Beside the text and the codes a swipe still turns to the next photo.
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            guard let hit = super.hitTest(point,with:event), hit !== self, let words else { return super.hitTest(point,with:event) }
+            return words.takes(convert(point,to:photo)) ? hit : self
+        }
 
         override func layoutSubviews() {
             super.layoutSubviews()
@@ -61,6 +93,7 @@ struct ZoomedPhoto: UIViewRepresentable {
             let factor = min(bounds.width/image.size.width,bounds.height/image.size.height)
             photo.frame = CGRect(origin:.zero,size:CGSize(width:image.size.width * factor,height:image.size.height * factor))
             contentSize = photo.bounds.size
+            words?.place()
             if previous > 1 { setZoomScale(previous,animated:false) }
             centerPhoto()
             func offset(_ fraction: CGFloat, _ extent: CGFloat, _ viewport: CGFloat) -> CGFloat {
@@ -83,7 +116,7 @@ struct ZoomedPhoto: UIViewRepresentable {
         override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
             guard gesture === pulling else { return super.gestureRecognizerShouldBegin(gesture) }
             let way = pulling.velocity(in:window)
-            return zoomScale <= 1.01 && way.y > abs(way.x)
+            return zoomScale <= 1.01 && way.y > abs(way.x) && words?.selecting != true
         }
         @objc func pulled(_ gesture: UIPanGestureRecognizer) {
             let way = max(0,gesture.translation(in:window).y)
@@ -94,7 +127,10 @@ struct ZoomedPhoto: UIViewRepresentable {
             default: break
             }
         }
-        @objc func toggleControls() { toggle?() }
+        @objc func toggleControls(_ tap: UITapGestureRecognizer) {
+            if let words, words.takes(tap.location(in:photo)) { return }
+            toggle?()
+        }
         @objc func toggleZoom(_ tap: UITapGestureRecognizer) {
             if zoomScale > 1 {
                 setZoomScale(1,animated:!UIAccessibility.isReduceMotionEnabled)

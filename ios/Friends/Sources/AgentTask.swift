@@ -100,6 +100,20 @@ struct Prepared {
     let run: () async throws -> Outcome
 }
 
+/// What the Assistant may read until that is changed, as it was when it answered.
+struct Lasting: Codable, Equatable {
+    /// Every chat, those with a tab only with `tabs`.
+    var all = false
+    var tabs = false
+    /// Those chosen, by ID.
+    var folders = Set<String>()
+    /// Each one that is open. Next to `all` only those with a tab.
+    var chats = Set<String>()
+
+    var nothing: Bool { !all && chats.isEmpty }
+    func covers(_ chat: String) -> Bool { chats.contains(chat) || all && (tabs || !LinkedChat.isRef(chat)) }
+}
+
 /// Short names for chats and messages. The model never sees a real one.
 final class ChatRefs: Codable {
     /// In the order they were given out.
@@ -109,7 +123,9 @@ final class ChatRefs: Codable {
     var personal = false
     /// It holds something from the web. What the model asks for from then on may be a website's idea.
     var foreign = false
-    private enum CodingKeys: String, CodingKey { case chats, personal = "secret", foreign }
+    /// What it could read for good when it last answered here. Nil: it hasn’t yet, or that was before version 68.
+    var lasting: Lasting?
+    private enum CodingKeys: String, CodingKey { case chats, personal = "secret", foreign, lasting }
 
     init() {}
     init(from decoder: Decoder) throws {
@@ -118,6 +134,7 @@ final class ChatRefs: Codable {
         // Up to version 55 nobody wrote it down.
         personal = try row.decodeIfPresent(Bool.self,forKey:.personal) ?? true
         foreign = try row.decodeIfPresent(Bool.self,forKey:.foreign) ?? true
+        lasting = (try? row.decodeIfPresent(Lasting.self,forKey:.lasting)) ?? nil
     }
 
     func chat(_ id: String) -> String {

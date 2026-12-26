@@ -532,6 +532,8 @@ pub(crate) struct State {
     pub session_capabilities: u32,
     /// Files received by blocks whose check before saving is running, since when (`blocks.rs`).
     pub finishing: HashMap<String, std::time::Instant>,
+    /// Offers a person took whose file is here already: it is checked and copied first (`transfers.rs`).
+    pub accepting: std::collections::HashSet<String>,
     /// What each route carried for each transfer moving, for its bar, routes, speed and time left (`meter.rs`).
     pub meter: std::cell::RefCell<szfriends_core::transfer::RouteMeter>,
     /// ADR 0027: the route planner's pairs, STATUS in and out, this device's status (`routes/`).
@@ -603,6 +605,8 @@ pub(crate) struct State {
 
 /// How often the views are brought up to date at most (`State::views_at`).
 const VIEWS_EVERY: Duration = Duration::from_millis(100);
+/// Calls of the apps that wait are answered one after the other for this long before anything else has its turn.
+const ASKED_TOGETHER: Duration = Duration::from_millis(100);
 /// The loop's shortest wait after a pass that received nothing: a time left in the past by mistake costs at most 200
 /// passes a second, never a core (`run`).
 const FLOOR: Duration = Duration::from_millis(5);
@@ -664,8 +668,21 @@ fn run(mut state: State, inbox: Receiver<Input>) {
         match next {
             Ok(input) => {
                 let link = matches!(input, Input::Link(_));
+                let asked = matches!(input, Input::Intent(..)).then(std::time::Instant::now);
                 if !state.handle(input) {
                     break;
+                }
+                // What an app asked for meanwhile is answered before the views are made again, which with many chats
+                // takes longer than all the answers together.
+                while asked.is_some_and(|since| since.elapsed() < ASKED_TOGETHER) {
+                    match inbox.try_recv() {
+                        Ok(input @ Input::Intent(..)) => _ = state.handle(input),
+                        Ok(other) => {
+                            later.push_back(other);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
                 }
                 // Bytes already read from the links are handled before the sessions run, so what they carry (a
                 // burst of small files) shares one store batch and one flush per session (ADR 0018 § 9.3).

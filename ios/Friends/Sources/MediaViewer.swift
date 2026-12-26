@@ -19,7 +19,7 @@ private struct FileOpener: View {
     var body: some View {
         Color.clear
             .coveredFull(isPresented:$viewer) {
-                MediaViewer(path:path,gallery:gallery) { still { viewer = false } }.onDisappear(perform:closed)
+                MediaViewer(path:path,gallery:gallery) { still { viewer = false } }.modifier(OpensMessageLinks()).onDisappear(perform:closed)
             }
             .coveredSheet(isPresented:$sheet,onDismiss:closed) { PrivatePreview(path:path,name:name) }
             .onAppear {
@@ -74,9 +74,17 @@ struct MediaViewer: View {
     @State private var controls = true
     @State private var here = false
     @State private var pulled: CGFloat = 0
-    @State private var scanning = false
+    /// The photo whose text and codes can be touched.
+    @State private var touched: String?
+    @State private var codes: [PhotoCode]?
+    @State private var text: Bool?
+    /// Something couldn’t be looked through.
+    @State private var missed = false
+    @State private var content: CodeText?
+    @State private var copied: UUID?
     @State private var forwarding: ForwardBatch?
     @State private var saved = [String:Bool]()
+    @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -144,6 +152,18 @@ struct MediaViewer: View {
         .accessibilityAction(.escape) { leave() }
         .onAppear { withAnimation(reduced ? nil : .easeOut(duration:0.2)) { here = true } }
         .onReceive(core.$chat) { read($0) }
+        .onChange(of:current) { _,_ in touched = nil }
+        .task(id:touched.map { "\(turns[$0] ?? 0) " + $0 }) {
+            look()
+            guard let touched, let image = pictures[touched]?.cgImage else { return }
+            let found = await PhotoCode.find(image,turns:turns[touched] ?? 0)
+            if !Task.isCancelled { codes = found ?? []; if found == nil { missed = true } }
+        }
+        .task(id:copied) {
+            guard copied != nil else { return }
+            do { try await Task.sleep(for:.seconds(2)) } catch { return }
+            copied = nil
+        }
         .task(id:current) {
             film.close()
             if gallery == nil && current == pages.first?.path && core.chat.flag("has_earlier") { core.earlier() }
@@ -164,7 +184,7 @@ struct MediaViewer: View {
         // What the app has to say appears below this page.
         .onChange(of:core.notice) { _,said in if said != nil { leave() } }
         .onDisappear { film.close() }
-        .coveredSheet(isPresented:$scanning) { if let image = pictures[current]?.cgImage { ImageScan(image:image) } }
+        .coveredSheet(item:$content) { CodeContent(text:$0.text) }
         .coveredSheet(item:$forwarding) { ForwardSheet(source:core.chat.text("conversation_id"),batch:$0) }
     }
 
@@ -172,7 +192,7 @@ struct MediaViewer: View {
         if page.video { FilmPage(file:page.file,film:page.path == current ? film : nil,pull:pull,tapped:tapped) }
         else {
             ZStack {
-                if let image = pictures[page.path] { ZoomedPhoto(image:turned(image,turns[page.path] ?? 0),pull:pull,toggle:tapped) }
+                if let image = pictures[page.path] { ZoomedPhoto(image:turned(image,turns[page.path] ?? 0),pull:pull,reading:reading(page.path),toggle:tapped) }
                 else if failed.contains(page.path) { Words("This photo can’t be shown.").foregroundStyle(.white).padding(24) }
                 else { ProgressView().tint(.white) }
             }
@@ -185,6 +205,65 @@ struct MediaViewer: View {
                 if let image { pictures[page.path] = image } else { failed.insert(page.path) }
             }
             .onDisappear { pictures[page.path] = nil }
+        }
+    }
+
+    private struct CodeText: Identifiable { let id = UUID(); let text: String }
+
+    /// Nothing is known of the photo yet, or not of the way it is turned now.
+    private func look() {
+        codes = nil
+        text = nil
+        missed = false
+        copied = nil
+    }
+
+    private func reading(_ path: String) -> PhotoReading? {
+        guard path == touched else { return nil }
+        return PhotoReading(codes:codes ?? [],menu:menu) { text = $0 ?? false; if $0 == nil { missed = true } }
+    }
+
+    /// What a tap on a QR code offers.
+    private func menu(_ code: PhotoCode) -> UIMenu? {
+        func row(_ name: StaticString, _ icon: String, _ action: @escaping () -> Void) -> UIAction {
+            UIAction(title:"\(name)",image:UIImage(systemName:icon)) { _ in action() }
+        }
+        let copy = row("Copy","doc.on.doc") { ScanClipboard.copy(code.value); copied = UUID() }
+        switch code.value {
+        case .unreadable: return nil
+        case .binary: return UIMenu(children:[copy])
+        case .text(let value):
+            var rows = [copy,row("Show content","text.alignleft") { content = CodeText(text:value) }]
+            switch ScanCode(value) {
+            // Their questions are asked by the app itself, below this page.
+            case .app, .channel: rows.append(row("Open link","link") { leave(); after { core.openedLink = OpenedLink(text:value) } })
+            case .friend(let id): rows.append(row("Add friend","person.badge.plus") { leave(); after { core.openedTarget = .friend(id) } })
+            case .link, .unknown:
+                let words = value.trimmingCharacters(in:.whitespacesAndNewlines)
+                if !words.contains(where:\.isWhitespace), ["http","https","mailto","tel"].contains(URL(string:words)?.scheme?.lowercased() ?? ""),
+                   let link = MessageLink(start:0,end:0,address:words).tap { rows.append(row("Open link","link") { openURL(link) }) }
+            }
+            return UIMenu(title:String(value.prefix(160)),children:rows)
+        }
+    }
+
+    private func after(_ action: @escaping () -> Void) {
+        Task { try? await Task.sleep(for:.seconds(0.5)); action() }
+    }
+
+    /// What can be done with the text and the codes of this photo.
+    private var hint: StaticString? {
+        guard touched == current else { return nil }
+        if copied != nil { return "Copied for 1 minute" }
+        guard let codes, let text else { return "Looking for text and QR codes…" }
+        let readable = codes.filter { if case .unreadable = $0.value { false } else { true } }.count
+        switch (text,readable) {
+        case (true,0): return "Hold text to select it."
+        case (true,1): return "Hold text to select it, or tap the QR code."
+        case (true,_): return "Hold text to select it, or tap a QR code."
+        case (false,0): return missed ? "Couldn’t look for text and QR codes." : "No text or QR codes found."
+        case (false,1): return "Tap the QR code."
+        default: return "Tap a QR code."
         }
     }
 
@@ -201,7 +280,7 @@ struct MediaViewer: View {
                 Text(verbatim:"\(place + 1) of \(pages.count)").shown().font(.headline.monospacedDigit())
             }
             Spacer()
-            if page?.video == false { sign("rotate.right","Rotate") { turns[current] = ((turns[current] ?? 0) + 1) % 4 } }
+            if page?.video == false { sign("rotate.right","Rotate") { look(); turns[current] = ((turns[current] ?? 0) + 1) % 4 } }
             else { Color.clear.frame(width:44,height:44) }
         }
         .foregroundStyle(.white).padding(.horizontal,8)
@@ -215,6 +294,7 @@ struct MediaViewer: View {
                 Words("Couldn’t save. Allow SZ Chat to add photos in iPhone Settings → Privacy & Security → Photos.")
                     .font(.footnote).multilineTextAlignment(.center).padding(.horizontal,16)
             }
+            if let hint { Words(hint).font(.footnote).multilineTextAlignment(.center).padding(.horizontal,16) }
             if page?.video == true, film.player != nil { FilmBar(film:film) }
             HStack(alignment:.top,spacing:0) {
                 control(saved[current] == true ? "Saved to Photos" : "Save",saved[current] == true ? "checkmark" : "square.and.arrow.down") {
@@ -225,7 +305,11 @@ struct MediaViewer: View {
                 if let item = page?.item, !core.chat.text("conversation_id").isEmpty {
                     control("Forward","arrowshape.turn.up.right") { film.pause(); forwarding = ForwardBatch([item]) }
                 }
-                if page?.video == false { control("Text & QR","text.viewfinder") { scanning = true }.disabled(pictures[current] == nil) }
+                if page?.video == false { 
+                    control("Text & QR","text.viewfinder") { touched = touched == current ? nil : current }.disabled(pictures[current] == nil)
+                        .foregroundStyle(touched == current ? AnyShapeStyle(.yellow) : AnyShapeStyle(.white))
+                        .accessibilityAddTraits(touched == current ? .isSelected : [])
+                }
             }.padding(.horizontal,8)
         }
         .foregroundStyle(.white).padding(.bottom,8)

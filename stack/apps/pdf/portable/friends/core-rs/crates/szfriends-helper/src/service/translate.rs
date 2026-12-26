@@ -622,12 +622,20 @@ impl State {
                 }
             }
         }
+        // Where `||` is ordinary text nothing is hidden.
+        let has = |f: &str| data["features"].as_array().is_some_and(|all| all.iter().any(|x| x == f));
+        let typed = chats::is_linked(chat) && has("format") && !has("hide");
+        let hides = |said: &str, text: String| if typed { text } else { text::covered(said, text) };
+        let hidden_again = |said: &str, mut shown: Value| {
+            shown["text"] = json!(hides(said, shown["text"].as_str().unwrap_or_default().to_owned()));
+            shown
+        };
         let mut given = false;
         for row in data[name].as_array_mut().into_iter().flatten() {
             let Some((item, text)) = words(row, second) else { continue };
             if !asked.contains(item) && !(words(row, false).is_some() && covered.has(&self.store, chat, item)) {
                 if let Some(shown) = self.translate_given_shown(&covered, chat, row, false).filter(|_| second) {
-                    row["translation"] = shown;
+                    row["translation"] = hidden_again(text, shown);
                     given = true;
                 }
                 continue;
@@ -635,7 +643,7 @@ impl State {
             let (key, source) = ((chat.to_owned(), item.to_owned()), digest(text));
             let ready = done
                 .query_row(params![chat, item, source, settings.to], |r| {
-                    let mut ready = json!({"state":"ready","text":quoted_again(text, r.get(0)?),"from":r.get::<_, String>(1)?,
+                    let mut ready = json!({"state":"ready","text":hides(text, quoted_again(text, r.get(0)?)),"from":r.get::<_, String>(1)?,
                         "to":settings.to});
                     if r.get(2)? {
                         ready["uncertain"] = json!(true);
@@ -654,7 +662,7 @@ impl State {
                     false => json!({"state":"waiting"}),
                 })
             };
-            let of_app = || self.translate_given_shown(&covered, chat, row, asked.contains(item));
+            let of_app = || self.translate_given_shown(&covered, chat, row, asked.contains(item)).map(|s| hidden_again(text, s));
             if let Some(shown) = ready.or_else(of_app).or_else(waiting).or_else(failed) {
                 row["translation"] = shown;
             }

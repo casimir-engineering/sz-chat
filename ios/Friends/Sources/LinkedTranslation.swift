@@ -14,6 +14,12 @@ extension Translation {
     /// Also where only the linked app's own translations are shown.
     static func shown(_ translate: JSON) -> Bool { translate.flag("on") || translate.flag("given") }
 
+    /// The linked app translated only some of the messages here, and somebody can do the others.
+    func leaves(_ translate: JSON) -> Bool {
+        guard translate.flag("rest"), translate.flag("given"), !translate.flag("on") else { return false }
+        return state.text("engine").isEmpty ? offers("device") || offers("relay") : state.flag("on")
+    }
+
     static func app(of chat: String) -> LinkedApp? {
         guard LinkedChat.isRef(chat) else { return nil }
         return Friends.shared.apps.first { $0.linked && LinkedChat.inApp(chat,$0.id) }

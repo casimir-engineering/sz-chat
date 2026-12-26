@@ -140,7 +140,7 @@ struct AlbumPhoto: View {
             guard let path = message.path else { return }
             picture = video ? await FilmPicture.load(path) : await BubblePictures.load(path)
         }
-        .coveredSheet(isPresented:$preview) { if let path = message.path { PrivatePreview(path:path,name:message.name) } }
+        .opensFile($preview,path:message.path,name:message.name)
     }
 
     private func tap() {

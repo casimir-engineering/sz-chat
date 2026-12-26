@@ -252,6 +252,7 @@ final class AssistantSession: ObservableObject {
                 guard revision == token else { return }
                 drop()
                 forget(going.left)
+                refs.lasting = hands.told
                 add(AssistantTurn(outgoing:false,text:refs.shown(answer,hands.title),told:answer,apart:rights.can(.read) ? nil : true))
                 halt()
                 if shown {
