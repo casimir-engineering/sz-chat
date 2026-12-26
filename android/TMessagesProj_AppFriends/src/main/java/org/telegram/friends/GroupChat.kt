@@ -211,7 +211,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                             AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE, Modifier.animateItem(null, tween(160), null),
                                 { showPerson(PersonRef("group:$id", it.string("sender_id"), it.string("sender"), null)) }, jump) { item, inAlbum ->
                             MessageBubble(item, info, true, send, inAlbum = inAlbum,
-                                onFile = if (hasFile(item)) ({ files.open(item, messages.asReversed()) }) else null,
+                                onFile = files.tap(item) { messages.asReversed() },
                                 onQuote = jump,
                                 found = found,
                                 onInfo = messageInfoAction(HistoryScope(group = id), item),

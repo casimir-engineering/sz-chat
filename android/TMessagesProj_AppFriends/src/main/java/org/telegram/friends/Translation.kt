@@ -172,11 +172,12 @@ internal object Translation {
     /** Whether a move to our server would leave no other chat behind. */
     private val moves get() = free && state?.optBoolean("keeps") == true
 
-    /** Translates [chat]. In a linked app it asks once whether all chats there are meant, and with [every] always unless that was answered. */
-    fun start(chat: String, every: Boolean = false): Unit = act {
+    /** Translates [chat]. In a linked app it asks once whether all chats there are meant, and with [every] always unless that was answered.
+     *  [rest]: its app's own translations are shown, and what it left out is wanted too. */
+    fun start(chat: String, every: Boolean = false, rest: Boolean = false): Unit = act {
         load()
         // A linked app's own translations need nobody.
-        if (!chosen && !every && isAppRef(chat)) try { turnOn(chat); return@act }
+        if (!chosen && !every && !rest && isAppRef(chat)) try { turnOn(chat); return@act }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { /* It has none here. */ }
         if (!chosen) check(free)
@@ -187,7 +188,7 @@ internal object Translation {
             from != null && !all(from.id) && (every || !chosen || !known("asked/$engine/${from.id}")) ->
                 if (chosen && every && known("told/$engine")) everywhere(from.id, chat)
                 else question = Question(chat, from, engine, if (engine == "openrouter" && moves) listOf("relay", engine) else listOf(engine), chosen && known("told/$engine"))
-            !chosen -> first { start(chat) }
+            !chosen -> first { start(chat, rest = rest) }
             else -> turnOn(chat)
         }
     }

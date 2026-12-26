@@ -170,6 +170,7 @@ pub struct Online {
     /// Joining: whether this device holds an approval, so answers a new computer's code.
     pub holds_approval: Arc<std::sync::atomic::AtomicBool>,
     nat: Arc<Mutex<NatFacts>>,
+    host_refuses: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Online {
@@ -179,14 +180,20 @@ impl Online {
         let world = World::new(config, sender.clone(), events);
         let holds_approval = world.join.holds_approval.clone();
         let nat = world.nat.clone();
+        let host_refuses = world.host_refuses.clone();
         // Without the thread nothing happens online; the helper carries on nearby.
         let thread = std::thread::Builder::new().name("szfriends-online".into()).spawn(move || world.run(inbox)).ok();
-        (Self { inbox: Mutex::new(sender), thread: Mutex::new(thread), holds_approval, nat }, receiver)
+        (Self { inbox: Mutex::new(sender), thread: Mutex::new(thread), holds_approval, nat, host_refuses }, receiver)
     }
 
     /// This device's NAT as last measured on the current network (unknown until measured).
     pub fn nat(&self) -> NatFacts {
         *self.nat.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether the Friends host takes no more connections from here for now: it is left in peace until its pause is over.
+    pub fn host_refuses(&self) -> bool {
+        self.host_refuses.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn send(&self, input: Input) {
@@ -349,6 +356,7 @@ struct World {
     loopback_only: bool,
     start: Instant,
     nat: Arc<Mutex<NatFacts>>,
+    host_refuses: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl World {
@@ -412,6 +420,7 @@ impl World {
             loopback_only: config.loopback_only,
             start,
             nat: Arc::default(),
+            host_refuses: Arc::default(),
         }
     }
 
@@ -465,6 +474,7 @@ impl World {
             self.join.tick(&mut self.host, now);
             self.settle();
             self.share_nat();
+            self.host_refuses.store(self.host.refused(), std::sync::atomic::Ordering::Relaxed);
         }
     }
 

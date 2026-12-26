@@ -48,7 +48,7 @@ internal fun AgentPicker(session: AssistantSession, edit: Agent? = null, close: 
                 val shown = session.agents.filter { found(query, it.name, it.model) }
                 if (shown.isEmpty() && session.agents.isNotEmpty()) item { NothingFound() }
                 items(shown, key = { it.id }) { agent ->
-                    Row(Modifier.fillMaxWidth().clickable(enabled = !session.saving) { session.choose(agent); close() }
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !session.saving) { session.use(agent); session.choose(agent); close() }
                         .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(agent.name, fontWeight = FontWeight.SemiBold,

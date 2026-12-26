@@ -74,6 +74,11 @@ const RELAY_INACTIVE_CLEANUP_TIME: Duration = Duration::from_secs(60);
 /// chance of recovering.
 const PING_INTERVAL: Duration = Duration::from_secs(15);
 
+/// szf: on a Mac, whose VPN may hold a dead connection open, a silent relay is asked after this and given up
+/// [`MAC_PING_TIMEOUT`] later (or 3 round trips, where that is longer).
+const MAC_PING_INTERVAL: Duration = Duration::from_secs(5);
+const MAC_PING_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Number of datagrams which can be sent to the relay server in one batch.
 ///
 /// This means while this batch is sending to the server no other relay protocol frames can
@@ -612,7 +617,11 @@ impl ActiveRelayActor {
 
         // Regularly send pings so we know the connection is healthy.
         // The first ping will be sent immediately.
-        let mut ping_interval = time::interval(PING_INTERVAL);
+        let mut ping_interval = time::interval(if cfg!(target_os = "macos") {
+            MAC_PING_INTERVAL
+        } else {
+            PING_INTERVAL
+        });
         ping_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
         let res = loop {
@@ -643,7 +652,12 @@ impl ActiveRelayActor {
                     break Err(e!(RunError::PingTimeout));
                 }
                 _ = ping_interval.tick() => {
-                    let data = state.ping_tracker.new_ping();
+                    let data = if cfg!(target_os = "macos") {
+                        let timeout = state.ping_tracker.ping_timeout().max(MAC_PING_TIMEOUT);
+                        state.ping_tracker.new_ping_with_timeout(timeout)
+                    } else {
+                        state.ping_tracker.new_ping()
+                    };
                     let fut = client_sink.send(ClientToRelayMsg::Ping(data));
                     self.run_sending(fut, &mut state, &mut client_stream).await?;
                 }

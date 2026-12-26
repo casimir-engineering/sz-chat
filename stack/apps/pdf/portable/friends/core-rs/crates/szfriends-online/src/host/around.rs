@@ -3,7 +3,8 @@
 //! no connection for [`THROUGH_FIRST`], a second one is opened on the physical interface beside it, and the first that
 //! is up carries. Only on a computer, and only where its
 //! VPN lets apps use that interface: the helper names it then for the relay too, whose operator is the host's. On a
-//! phone nothing is tried. A connection that went around goes back through the VPN once that way gives a connection again, slow or not.
+//! phone nothing is tried. A host that refuses for now is not asked again on the way it refused on, only once around.
+//! A connection that went around goes back through the VPN once that way gives a connection again, slow or not.
 
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -81,7 +82,7 @@ pub(super) fn connect(
     let may_go_around = may_go_around && super::websocket::can_go_around();
     let began = Instant::now();
     start(Way::System);
-    let (mut running, mut around, mut error) = (1, false, None);
+    let (mut running, mut around, mut error, mut refused) = (1, false, None, false);
     while running > 0 {
         let next = if around || !may_go_around {
             tried.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -103,6 +104,7 @@ pub(super) fn connect(
             }
             Ok((Err(why), _, _)) => {
                 running -= 1;
+                refused |= super::websocket::refused(&why);
                 error = Some(why);
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -113,7 +115,7 @@ pub(super) fn connect(
         }
         let left = THROUGH_FIRST.saturating_sub(began.elapsed());
         if running == 0 && !left.is_zero() {
-            std::thread::sleep(left.min(THROUGH_AGAIN));
+            std::thread::sleep(if refused { left } else { left.min(THROUGH_AGAIN) });
         }
         around = began.elapsed() >= THROUGH_FIRST;
         if around || running == 0 {
@@ -121,7 +123,7 @@ pub(super) fn connect(
             running += 1;
         }
     }
-    sink(HostInput::Connected(generation, None));
+    sink(if refused { HostInput::Refused(generation) } else { HostInput::Connected(generation, None) });
     error
 }
 

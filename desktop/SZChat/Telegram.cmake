@@ -48,7 +48,7 @@ foreach(pair
     call:top_bar_call hangup:calls/call_discard microphone:calls/video_mini_mute
     muted:calls/call_record_muted camera:calls/call_camera_active cameraOff:calls/call_camera_muted
     screen:calls/calls_present pinned:dialogs/dialogs_pinned mute:dialogs/dialogs_mute file:menu/file voice:chat/input_record folder:folders/folders_custom archive:archive_userpic viewer:media_fullscreen_to
-    sticker:menu/stickers link:menu/link translate:menu/translate app:chat/input_bot_keyboard record:menu/saved_messages download:history_file_download play:player/player_play pause:player/player_pause delete:menu/delete
+    sticker:menu/stickers link:menu/link translate:menu/translate bot:menu/bot app:chat/input_bot_keyboard record:menu/saved_messages download:history_file_download play:player/player_play pause:player/player_pause delete:menu/delete
     unread:menu/unread unreadFirst:folders/folders_unread waiting:dialogs/dialogs_sending tick:dialogs/dialogs_sent ticks:dialogs/dialogs_received
 )
     string(REPLACE ":" ";" item "${pair}")

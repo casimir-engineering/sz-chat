@@ -9,6 +9,7 @@ use chacha20poly1305::{
     ChaCha20Poly1305, KeyInit, Nonce,
 };
 use std::{
+    collections::VecDeque,
     net::{SocketAddr, UdpSocket},
     time::{Duration, Instant},
 };
@@ -52,8 +53,13 @@ pub(super) struct Path {
     counter: u64,
     top: u64,
     seen: u64,
-    probe: Option<(Instant, u64)>,
+    /// Probes still without an echo, the oldest first: on a long line several are under way at once.
+    probes: VecDeque<(Instant, u64)>,
+    probed: Option<Instant>,
     confirmed: Option<Instant>,
+    /// The newest probe was answered before the next one left: only on such a line do pictures leave the stream, which
+    /// repairs a lost piece by itself. Beside it a lost piece costs a whole new picture, on a long line for seconds.
+    near: Option<Instant>,
     degraded: Option<Instant>,
     stream_until: Option<Instant>,
 }
@@ -77,8 +83,10 @@ impl Path {
             counter: 0,
             top: 0,
             seen: 0,
-            probe: None,
+            probes: VecDeque::new(),
+            probed: None,
             confirmed: None,
+            near: None,
             degraded: None,
             stream_until: None,
         }
@@ -112,15 +120,37 @@ impl Path {
             self.rx = Some(Zeroizing::new(offer[2..].try_into().unwrap()));
         }
     }
-    pub fn ready(&self) -> bool {
-        self.confirmed.is_some_and(|t| t.elapsed() < Duration::from_millis(650))
-            && self.stream_until.is_none_or(|t| Instant::now() >= t)
+    /// How long an echo may take, and how long one stands for the path. Over iroh the stream takes the same way as
+    /// the datagrams and holds back everything behind a lost packet, so sound stays off it unless datagrams stop.
+    fn patience(&self) -> (Duration, Duration) {
+        match self.carrier {
+            Carrier::Socket(_) => (Duration::from_millis(400), Duration::from_millis(650)),
+            Carrier::Iroh(_) => (Duration::from_millis(1500), Duration::from_millis(2000)),
+        }
+    }
+    fn echoed(&self) -> bool {
+        self.confirmed.is_some_and(|t| t.elapsed() < self.patience().1)
+    }
+    fn ready(&self) -> bool {
+        self.echoed() && self.stream_until.is_none_or(|t| Instant::now() >= t)
+    }
+    /// Whether pictures go beside the stream too.
+    pub fn pictures(&self) -> bool {
+        self.ready() && self.near.is_some_and(|t| t.elapsed() < Duration::from_millis(650))
+    }
+    fn sound(&self) -> bool {
+        self.ready() || matches!(self.carrier, Carrier::Iroh(_)) && self.echoed()
+    }
+    /// Whether sound goes beside the stream while pictures stay in it: then its losses say nothing about them.
+    pub fn sound_alone(&self) -> bool {
+        self.sound() && !self.pictures()
     }
     // A tiny echo can succeed while actual media bursts are lost. Switch
     // just this sending direction to the existing authenticated stream.
     // Continue reading datagrams and answering probes throughout.
     pub fn degraded(&mut self, loss: u8) -> bool {
-        if !(15..=100).contains(&loss) || !self.ready() {
+        let stays = matches!(self.carrier, Carrier::Iroh(_)) && self.sound_alone();
+        if !(15..=100).contains(&loss) || !self.ready() || stays {
             return false;
         }
         let now = Instant::now();
@@ -174,13 +204,13 @@ impl Path {
         data.len() <= MTU - 25 && self.seal(kind, data).is_some_and(|b| self.carrier.send(&b))
     }
     pub fn audio(&mut self, p: &[u8]) -> bool {
-        self.ready() && self.send(AUDIO, p)
+        self.sound() && self.send(AUDIO, p)
     }
     pub fn video(&mut self, p: &[u8], v2: bool) -> bool {
-        self.ready() && self.send(if v2 { VIDEO2 } else { VIDEO }, p)
+        self.pictures() && self.send(if v2 { VIDEO2 } else { VIDEO }, p)
     }
     pub fn tile(&mut self, data: &[u8]) -> bool {
-        self.ready() && self.send(TILE, data)
+        self.pictures() && self.send(TILE, data)
     }
     pub fn pump(&mut self, media: &mut Media, pictures: &mut video::Video) {
         if self.rx.is_none() {
@@ -196,12 +226,17 @@ impl Path {
                 PROBE if p.len() == 1 => {
                     self.send(ECHO, &n.to_be_bytes());
                 }
-                ECHO if p.len() == 9
-                    && self.probe.is_some_and(|(t, q)| {
-                        q.to_be_bytes() == p[1..] && t.elapsed() < Duration::from_millis(400)
-                    }) =>
-                {
-                    self.confirmed = Some(Instant::now());
+                ECHO if p.len() == 9 => {
+                    let of = self.probes.iter().position(|(_, q)| q.to_be_bytes() == p[1..]);
+                    let newest = of.is_some_and(|i| i + 1 == self.probes.len());
+                    if let Some((sent, _)) = of.and_then(|i| self.probes.drain(..=i).next_back()) {
+                        if sent.elapsed() < self.patience().0 {
+                            self.confirmed = Some(Instant::now());
+                        }
+                        if newest && sent.elapsed() < Duration::from_millis(400) {
+                            self.near = Some(Instant::now());
+                        }
+                    }
                 }
                 AUDIO => media.receive(&p[1..]),
                 TILE => pictures.receive(video::TILE, &p[1..], true),
@@ -210,9 +245,13 @@ impl Path {
                 _ => {}
             }
         }
-        if self.probe.is_none_or(|(t, _)| t.elapsed() >= Duration::from_millis(240)) {
+        if self.probed.is_none_or(|t| t.elapsed() >= Duration::from_millis(240)) {
             self.send(PROBE, &[]);
-            self.probe = Some((Instant::now(), self.counter));
+            self.probed = Some(Instant::now());
+            self.probes.push_back((Instant::now(), self.counter));
+            if self.probes.len() > 8 {
+                self.probes.pop_front();
+            }
         }
     }
 }

@@ -3,6 +3,7 @@
 #include "ChatSecret.h"
 
 #include <QtCore/QCryptographicHash>
+#include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonDocument>
@@ -90,6 +91,27 @@ QList<AssistantTurn> ChatUi::turnsGoing(const QList<AssistantTurn> &turns, const
 
 QString ChatWindow::State::talkFile() const {
 	return account.isEmpty() || assistantAgentId.isEmpty() ? QString() : talkFolder(account) + u'/' + digest(assistantAgentId);
+}
+
+// The one the person chose or wrote to last, also after a restart.
+void ChatWindow::State::rememberAgent() const {
+	if (account.isEmpty() || assistantAgentId.isEmpty()) return;
+	ChatAgent::Rights::setLast(account, assistantAgentId);
+}
+
+QString ChatWindow::State::lastAgent() const {
+	auto result = QString();
+	auto newest = QDateTime();
+	for (const auto value : assistantAgents) {
+		const auto agent = str(value.toObject(), "id");
+		if (ChatAgent::Rights::isLast(account, agent)) return agent;
+		// Before this was kept: the one with the newest conversation.
+		const auto when = QFileInfo(talkFolder(account) + u'/' + digest(agent)).lastModified();
+		if (!result.isEmpty() && (!when.isValid() || (newest.isValid() && when <= newest))) continue;
+		result = agent;
+		newest = when;
+	}
+	return result;
 }
 
 // Brings back what was said before. What was said meanwhile stays below it.
@@ -357,6 +379,7 @@ void ChatWindow::State::submitAssistantPrompt() {
 		assistantComposer->clear();
 	}
 	QSettings().setValue(u"assistant/toldAll"_q, true);
+	rememberAgent();
 	if (first) showTalk();
 	else {
 		appendAdded(talk.turns.last());

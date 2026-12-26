@@ -115,7 +115,9 @@ QString Refs::shown(const QString &text, const std::function<QString(const QStri
 }
 
 QJsonObject Refs::save() const {
-	return { { u"chats"_q, QJsonArray::fromStringList(_chats) }, { u"personal"_q, personal }, { u"foreign"_q, foreign } };
+	auto result = QJsonObject{ { u"chats"_q, QJsonArray::fromStringList(_chats) }, { u"personal"_q, personal }, { u"foreign"_q, foreign } };
+	if (lasting) result.insert(u"lasting"_q, lasting->encode());
+	return result;
 }
 
 void Refs::load(const QJsonObject &data) {
@@ -127,6 +129,7 @@ void Refs::load(const QJsonObject &data) {
 	// One from before this was kept may well hold some.
 	personal = personal || data[u"personal"].toBool(!chats.isEmpty());
 	foreign = foreign || data[u"foreign"].toBool(!chats.isEmpty());
+	if (!lasting && data.contains(u"lasting"_q)) lasting = Lasting::read(data[u"lasting"].toObject());
 }
 
 QString Refs::renumbered(const QString &text, const Refs &before) const {
@@ -293,6 +296,7 @@ ChatAgent::Detached ChatWindow::State::Agent::work(Run run, QString prompt, QStr
 			turn = sent;
 		}
 		s->talk.turns.append({ false, shown, answer, !rights().can(u"read"_q) });
+		refs.lasting = aware;
 		if (left) s->showTalk();
 		else s->appendAssistantTurn(u"assistant"_q, shown);
 	} catch (const Gone &) {
@@ -342,6 +346,7 @@ QString ChatWindow::State::Agent::situation() {
 	}
 	if (apart()) result += u" You may read all chats except those with a tab."_q;
 	else if (own()) result += u" You may read all chats."_q;
+	result += lastingWords();
 	auto off = QStringList();
 	for (const auto &one : abilities()) if (!rights().can(one.key)) off.append(one.told);
 	if (!off.isEmpty()) {
@@ -607,7 +612,7 @@ void ChatWindow::State::Agent::know(const QString &address) {
 
 ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::searchWeb(Run run, QString words) {
 	// Then the first page of it is asked about, as its links could spell out something from the chats.
-	const auto open = !(unseen && refs.personal);
+	const auto open = !(unseen && (refs.personal || !aware.folders.isEmpty()));
 	const auto hits = co_await web.search(run, words);
 	auto list = QJsonArray();
 	for (const auto &hit : hits) {
@@ -691,6 +696,7 @@ ChatAgent::Task<> ChatWindow::State::Agent::askLinked(Run run) {
 	const auto reply = co_await hold(run, question);
 	const auto yes = reply.choice == Pause::kYes;
 	rights().setLinked(yes ? Linked::Yes : Linked::No);
+	aware = lasting();
 	s->showAccess();
 	if (!yes) declined = saidNo = true;
 }

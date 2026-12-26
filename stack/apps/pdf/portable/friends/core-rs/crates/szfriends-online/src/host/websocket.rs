@@ -245,6 +245,13 @@ fn frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The error of a connection the host answered with "too many" or "not now": the next one must wait ([`refused`]).
+const REFUSED: std::io::ErrorKind = std::io::ErrorKind::ResourceBusy;
+
+pub(super) fn refused(error: &std::io::Error) -> bool {
+    error.kind() == REFUSED
+}
+
 impl Socket {
     /// Connects, upgrades, and starts the reader (events to `events`) and the writer. Blocks for the handshake; call
     /// it off the owner's thread.
@@ -279,6 +286,9 @@ impl Socket {
         let mut reader = BufReader::new(reader);
         let mut status = String::new();
         reader.read_line(&mut status)?;
+        if ["HTTP/1.1 429", "HTTP/1.1 503"].iter().any(|refused| status.starts_with(refused)) {
+            return Err(std::io::Error::new(REFUSED, "the host takes no more connections from here for now"));
+        }
         if !status.starts_with("HTTP/1.1 101") {
             return Err(std::io::Error::other("the host refused the upgrade"));
         }

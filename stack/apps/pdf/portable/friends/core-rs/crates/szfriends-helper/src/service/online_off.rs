@@ -25,6 +25,10 @@ impl OnlineRoutes {
         |_| {}
     }
 
+    pub(super) fn host_refuses(&self) -> bool {
+        match *self {}
+    }
+
     pub(super) fn check_host(&self) {}
 
     pub fn network_changed(&self) {

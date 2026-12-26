@@ -275,7 +275,7 @@ impl Room {
             let mut result = json!({});
             state.leg_video(call, &input, &mut result);
             let mut extras = call.video.tiles();
-            let udp = call.udp.as_ref().is_some_and(udp::Path::ready);
+            let udp = call.udp.as_ref().is_some_and(udp::Path::pictures);
             let rate = call.video.tile_rate(udp, &mut extras);
             if let Some(s) = selected {
                 watch(s, if extras.is_empty() { u32::MAX } else { rate });

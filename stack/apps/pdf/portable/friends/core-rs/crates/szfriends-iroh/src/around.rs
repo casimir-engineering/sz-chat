@@ -2,31 +2,39 @@
 //! route toward the Internet and the physical interface beneath it keeps a route of its own (the helper names it,
 //! [`crate::set_around_interface`]), the endpoint's UDP sockets and its relay connection leave on that interface
 //! (`IP_BOUND_IF` / `IPV6_BOUND_IF`, Apple platforms only), so direct paths, address discovery and the relay skip the
-//! tunnel. Each goes through the VPN again after two failures around since the planner's inputs last changed: direct
-//! Internet tries for the UDP sockets ([`note_failure`], [`failures`], [`forget_failures`]), relay connections for
-//! the relay.
+//! tunnel. The UDP sockets go through the VPN again after direct Internet tries around failed since the planner's
+//! inputs last changed ([`note_try`], [`failures`], [`forget_failures`]). A relay connection has both ways each time it
+//! opens: the second starts a second after the first, and the relay's own answer decides ([`open`]).
 //!
 //! iroh 1.6 has no hook on its sockets. Its relay connection (and the relay's HTTPS probes) go through a CONNECT proxy
 //! of ours on 127.0.0.1 (iroh's `proxy_url`), which dials the relay from a bound socket, and only the relay. Its UDP
 //! sockets ([`crate::udp_ports`]) are bound by the helper after the fact, again at each status pass (iroh rebinds them
 //! on a network change; the option is read at every send).
 
+use std::collections::VecDeque;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 /// The interface to go around on, by index; 0 for none.
 static INTERFACE: AtomicU32 = AtomicU32::new(0);
 /// Direct Internet tries kept around that failed since going around last worked or was forgotten.
 static FAILURES: AtomicU32 = AtomicU32::new(0);
-/// Relay connections around that failed since one last worked or the failures were forgotten.
+/// Relay connections that began around and were answered through the VPN, since one last worked around or the failures
+/// were forgotten; and when the last one was.
 static RELAY_FAILURES: AtomicU32 = AtomicU32::new(0);
+static LAST_RELAY_FAILURE: Mutex<Option<Instant>> = Mutex::new(None);
+/// After this, a relay connection that has to open begins around again, however often that failed.
+const FAILURE_COUNTS_FOR: Duration = Duration::from_secs(60);
 /// Failures around after which the path goes through the VPN (ADR 0027 rule 6): relay connections after two; direct
 /// paths after one, since only a try on a session the relay already carries counts (the helper's `update_tracks`).
 const FAILURES_MAX: u32 = 2;
@@ -37,6 +45,19 @@ static RELAY_PATH: AtomicU8 = AtomicU8::new(0);
 static RELAY_TOLD: AtomicU8 = AtomicU8::new(0);
 /// A TCP connection to the relay within this.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// A way to the relay that said nothing for this long gets the next one beside it.
+const NEXT_AFTER: Duration = Duration::from_secs(1);
+/// All ways together have this long: iroh gives up on a relay connection then, and asks again.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+/// A relay connection that lasted this long was the relay's.
+const PROVEN_AFTER: Duration = Duration::from_secs(10);
+/// Addresses of one name that are tried.
+const ADDRESSES_MAX: usize = 4;
+/// The relays' last good addresses ([`keep_relay_addresses`]), and how many are kept.
+static KEPT: Mutex<Option<PathBuf>> = Mutex::new(None);
+const KEPT_MAX: usize = 8;
+/// The first byte of a TLS handshake record.
+const TLS_HANDSHAKE: u8 = 0x16;
 /// A CONNECT request's head is no longer than this.
 const HEAD_MAX: usize = 4096;
 /// The proxy's address, once it listens (one per run: the runtime outlives endpoints).
@@ -82,7 +103,7 @@ pub fn index() -> Option<NonZeroU32> {
     interface().filter(|_| failures() < DIRECT_FAILURES_MAX)
 }
 
-/// The interface a relay connection opens on now: the same, judged on relay connections' own failures.
+/// The interface the relay connection belongs on now: the same, judged on relay connections' own failures.
 fn relay_index() -> Option<NonZeroU32> {
     interface().filter(|_| RELAY_FAILURES.load(Ordering::SeqCst) < FAILURES_MAX)
 }
@@ -154,8 +175,8 @@ pub(crate) async fn proxy() -> io::Result<url::Url> {
     format!("http://{address}").parse().map_err(|_| io::Error::other("proxy address"))
 }
 
-/// One CONNECT to the relay's host: dialled around the VPN while going around (through it when that fails), then the
-/// bytes go both ways untouched (TLS runs end to end through it).
+/// One CONNECT to the relay's host: opened over the way the relay answers on ([`open`]), then the bytes go both ways
+/// untouched (TLS runs end to end through it).
 async fn serve(mut client: TcpStream) {
     let mut head = Vec::with_capacity(512);
     let mut piece = [0u8; 512];
@@ -188,48 +209,195 @@ async fn serve(mut client: TcpStream) {
         let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n").await;
         return;
     }
-    let Some((mut upstream, around)) = dial(host, port).await else {
-        let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n").await;
-        return;
-    };
-    RELAY_PATH.store(if around { 1 } else { 2 }, Ordering::SeqCst);
+    // The relay's own answer decides which way it is reached, so what iroh says first is needed before any way is
+    // tried.
     if client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await.is_err() {
         return;
     }
-    if head.len() > end && upstream.write_all(&head[end..]).await.is_err() {
+    let opened = tokio::time::timeout(OPEN_TIMEOUT, async {
+        let hello = first_words(&mut client, head[end..].to_vec()).await?;
+        open(host, port, &hello).await
+    });
+    let Ok(Some(mut way)) = opened.await else { return };
+    RELAY_PATH.store(if way.around { 1 } else { 2 }, Ordering::SeqCst);
+    if client.write_all(&way.answer).await.is_err() {
         return;
     }
-    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+    let mut both = std::pin::pin!(tokio::io::copy_bidirectional(&mut client, &mut way.stream));
+    // An address is worth keeping once iroh stayed with it: it ends a connection whose certificate is not the relay's.
+    tokio::select! {
+        _ = &mut both => return,
+        () = tokio::time::sleep(PROVEN_AFTER) => keep(host, way.address),
+    }
+    let _ = both.await;
 }
 
-/// The relay's host, dialled around the VPN while relay connections go around; through it when that failed (counted)
-/// or cannot work (a TUN proxy's fake address). Whether it went around.
-async fn dial(host: &str, port: u16) -> Option<(TcpStream, bool)> {
-    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await.ok()?.collect();
-    if let Some(index) = relay_index() {
-        let mut tried = false;
-        for address in addresses.iter().filter(|a| !fake(a)) {
-            tried = true;
-            if let Ok(stream) = connect(*address, Some(index)).await {
-                RELAY_FAILURES.store(0, Ordering::SeqCst);
-                return Some((stream, true));
+/// What iroh's client says first: its whole TLS hello, or what came first where the relay speaks no TLS (a test's).
+async fn first_words(client: &mut TcpStream, mut said: Vec<u8>) -> Option<Vec<u8>> {
+    let mut piece = [0u8; 2048];
+    loop {
+        let whole = match said[..] {
+            [TLS_HANDSHAKE, _, _, high, low, ..] => said.len() >= 5 + usize::from(u16::from_be_bytes([high, low])),
+            [TLS_HANDSHAKE, ..] | [] => false,
+            _ => true,
+        };
+        if whole {
+            return Some(said);
+        }
+        match client.read(&mut piece).await {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => said.extend_from_slice(&piece[..n]),
+        }
+    }
+}
+
+/// A way the relay answered on.
+struct Way {
+    stream: TcpStream,
+    address: SocketAddr,
+    around: bool,
+    /// What the relay said first.
+    answer: Vec<u8>,
+}
+
+/// The relay's host, over whichever way the relay itself answers `hello` on first. A VPN's app may accept every
+/// connection itself, also while it leads nowhere, so a connection alone says nothing. The next way or address starts
+/// when the one before failed, or said nothing for [`NEXT_AFTER`]: around the VPN and through it in turn for every
+/// address ([`around_first`] says which begins), only the system's way where there is no VPN to go around.
+async fn open(host: &str, port: u16, hello: &[u8]) -> Option<Way> {
+    let hello: Arc<[u8]> = hello.into();
+    let index = interface();
+    let first = index.is_some() && around_first();
+    let kept = kept(host).map(|ip| SocketAddr::new(ip, port));
+    let mut waiting: VecDeque<(SocketAddr, bool)> = VecDeque::new();
+    let mut tries: JoinSet<Option<Way>> = JoinSet::new();
+    let mut lookup = std::pin::pin!(tokio::net::lookup_host((host, port)));
+    let (mut looking, mut kept_waits, mut went_around) = (true, kept.is_some(), false);
+    // When the next way starts; until an address is known, when the kept one is taken.
+    let mut next = Instant::now() + NEXT_AFTER;
+    loop {
+        if !waiting.is_empty() && (tries.is_empty() || Instant::now() >= next) {
+            if let Some((address, around)) = waiting.pop_front() {
+                went_around |= around;
+                tries.spawn(try_way(address, index.filter(|_| around), hello.clone()));
+                next = Instant::now() + NEXT_AFTER;
+            }
+            continue;
+        }
+        if waiting.is_empty() && tries.is_empty() && !looking && !kept_waits {
+            return None;
+        }
+        let mut found = Vec::new();
+        tokio::select! {
+            Some(ended) = tries.join_next(), if !tries.is_empty() => {
+                if let Ok(Some(way)) = ended {
+                    if way.around {
+                        RELAY_FAILURES.store(0, Ordering::SeqCst);
+                    } else if first && went_around {
+                        note_relay_failure();
+                    }
+                    return Some(way);
+                }
+                next = Instant::now();
+            }
+            names = &mut lookup, if looking => {
+                looking = false;
+                found.extend(names.into_iter().flatten().take(ADDRESSES_MAX));
+                // The kept address comes last: also a name that is found may lead nowhere (a TUN proxy's fake one).
+                found.extend(kept.filter(|k| std::mem::take(&mut kept_waits) && !found.contains(k)));
+            }
+            () = tokio::time::sleep_until(next), if !waiting.is_empty() || kept_waits => {
+                if waiting.is_empty() {
+                    kept_waits = false;
+                    found.extend(kept);
+                }
             }
         }
-        if tried {
-            RELAY_FAILURES.fetch_add(1, Ordering::SeqCst);
+        for address in found {
+            for around in [first, !first] {
+                if !around || (index.is_some() && !fake(&address)) {
+                    waiting.push_back((address, around));
+                }
+            }
         }
     }
-    for address in &addresses {
-        if let Ok(stream) = connect(*address, None).await {
-            return Some((stream, false));
-        }
+}
+
+/// One way to the relay: a connection, `hello` on it, and the relay's answer.
+async fn try_way(address: SocketAddr, index: Option<NonZeroU32>, hello: Arc<[u8]>) -> Option<Way> {
+    let mut stream = connect(address, index).await.ok()?;
+    stream.write_all(&hello).await.ok()?;
+    let mut answer = vec![0; 4096];
+    let n = stream.read(&mut answer).await.ok()?;
+    answer.truncate(n);
+    // A TLS hello is answered by one; whatever else comes back (an alert, a login page) is not the relay's.
+    let theirs = *answer.first()?;
+    (hello.first() != Some(&TLS_HANDSHAKE) || theirs == TLS_HANDSHAKE).then_some(Way {
+        stream,
+        address,
+        around: index.is_some(),
+        answer,
+    })
+}
+
+/// Whether a relay connection opened now begins around the VPN: until that failed twice, and again once the last
+/// failure is [`FAILURE_COUNTS_FOR`] old.
+fn around_first() -> bool {
+    relay_index().is_some()
+        || LAST_RELAY_FAILURE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none_or(|at| at.elapsed() > FAILURE_COUNTS_FOR)
+}
+
+/// Around the VPN began and the relay answered through it.
+fn note_relay_failure() {
+    RELAY_FAILURES.fetch_add(1, Ordering::SeqCst);
+    *LAST_RELAY_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+/// The file the relays' last good addresses are kept in, for when a name cannot be looked up.
+pub fn keep_relay_addresses(file: PathBuf) {
+    *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+}
+
+fn kept_file() -> Option<PathBuf> {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The address `host` was last reached at (one `host address` a line).
+fn kept(host: &str) -> Option<IpAddr> {
+    let text = std::fs::read_to_string(kept_file()?).ok()?;
+    text.lines().filter_map(|l| l.split_once(' ')).find(|(h, _)| h.eq_ignore_ascii_case(host))?.1.trim().parse().ok()
+}
+
+fn keep(host: &str, address: SocketAddr) {
+    if !public(&address) || kept(host) == Some(address.ip()) {
+        return;
     }
-    None
+    let Some(file) = kept_file() else { return };
+    let before = std::fs::read_to_string(&file).unwrap_or_default();
+    let others = before.lines().filter(|l| l.split_once(' ').is_some_and(|(h, _)| !h.eq_ignore_ascii_case(host)));
+    let mut text = format!("{host} {}\n", address.ip());
+    others.take(KEPT_MAX - 1).for_each(|l| text.extend([l, "\n"]));
+    let _ = std::fs::write(file, text);
 }
 
 /// A TUN proxy's fake addresses (198.18.0.0/15) mean something only inside it.
 fn fake(address: &SocketAddr) -> bool {
     matches!(address.ip(), IpAddr::V4(v4) if v4.octets()[0] == 198 && v4.octets()[1] & 0xfe == 18)
+}
+
+/// An address of the Internet's own: a VPN's app may hand out others for every name, IPv6 ones too.
+fn public(address: &SocketAddr) -> bool {
+    match address.ip().to_canonical() {
+        IpAddr::V4(v4) => {
+            // 100.64.0.0/10: a carrier's or an overlay network's own.
+            let shared = v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64;
+            !(fake(address) || shared || v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified())
+        }
+        IpAddr::V6(v6) => v6.segments()[0] & 0xe000 == 0x2000,
+    }
 }
 
 /// Whether [`connect_around`] has an interface to use.

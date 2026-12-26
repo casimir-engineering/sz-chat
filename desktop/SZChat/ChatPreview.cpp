@@ -231,8 +231,9 @@ QImage decode(QByteArray &bytes) {
 
 class Canvas final : public QGraphicsView {
 public:
-	Canvas(QWidget *parent, const QImage &image, QWidget *controls)
-	: QGraphicsView(parent), _controls(controls) {
+	// `most`: how far a small picture grows to fill the window.
+	Canvas(QWidget *parent, const QImage &image, QWidget *controls, double most)
+	: QGraphicsView(parent), _controls(controls), _most(most) {
 		_toggle.callOnTimeout(this, [this] {
 			const auto visible = !_controls->isVisible();
 			_controls->setVisible(visible);
@@ -272,7 +273,7 @@ public:
 	void fit() {
 		_fit = true;
 		fitInView(sceneRect(), Qt::KeepAspectRatio);
-		if (transform().m11() > 1.) resetTransform();
+		if (transform().m11() > _most) setTransform(QTransform::fromScale(_most, _most));
 	}
 	void zoom(double factor) {
 		_fit = false;
@@ -327,6 +328,7 @@ private:
 	QTimer _toggle;
 	QPoint _down, _moved;
 	bool _fit = true;
+	double _most = 1.;
 };
 
 #ifdef Q_OS_MACOS
@@ -472,7 +474,7 @@ void addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const Q
 	layout->setSpacing(0);
 	layout->addLayout(body, 1);
 	body->setSpacing(0);
-	auto *view = new Canvas(dialog, image, controls);
+	auto *view = new Canvas(dialog, image, controls, QDir::fromNativeSeparators(path).contains("/thumbnails/") ? 4. : 1.);
 	body->addWidget(view, 1);
 	layout->addWidget(controls);
 	dialog->setStyleSheet(
@@ -698,7 +700,7 @@ bool show(QWidget *parent, const QString &path, const QString &title, const QStr
 		addPhoto(dialog, layout, image, bytes, path, all, choices);
 		dialog->resize(940, 680);
 	}
-	if (title.isEmpty()) {
+	if (title.isEmpty() || !all.isEmpty()) {
 		// A message that disappears or was deleted takes its picture along.
 		dialog->setProperty("path", path);
 		const auto gone = new QTimer(dialog);

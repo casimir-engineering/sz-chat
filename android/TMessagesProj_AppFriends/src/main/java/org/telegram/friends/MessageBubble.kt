@@ -229,9 +229,12 @@ internal fun MessageBubble(
     val links = remember(read, shown) { messageParts(read).flatMap { part -> part.links.filter { shown || !part.hides(it) } } }
     val context = androidx.compose.ui.platform.LocalContext.current
     val opening = actions.firstOrNull { canRunInline(it) && (it.string("action") in setOf("open", "open_file") || it.string("action") in downloads) }
+    // A picture opens, or comes first. Its menu is for a long press.
+    val seen = pictured || sticker
+    val tap: (() -> Unit)? = if (voice || sticker) null else if (picture == null) onFile else opening?.let { { onAction(it) } } ?: onFile
     if (inAlbum) {
         Box {
-            AlbumPhoto(item, selected, onSelect, opening?.let { { onAction(it) } } ?: onFile) { menu = hasMenu }
+            AlbumPhoto(item, selected, onSelect, tap) { menu = hasMenu }
             ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect, extra, choices)
         }
         return
@@ -286,10 +289,10 @@ internal fun MessageBubble(
                             forwardAction?.let { CustomAccessibilityAction("Forward") { it(); true } },
                         ) + links.map { CustomAccessibilityAction(if (it.address.startsWith("tel:")) "Call ${it.address.drop(4)}" else "Open ${doubtful(it.address) ?: it.address}") { openLink(context, it.address); true } }
                     }
-                    .combinedClickable(touch, LocalIndication.current, enabled = hasMenu, onClickLabel = if (onFile != null && !voice && !sticker) "Open" else "Message options",
+                    .combinedClickable(touch, LocalIndication.current, enabled = hasMenu, onClickLabel = if (tap != null) "Open" else if (seen) null else "Message options",
                         onLongClickLabel = "Message options", onLongClick = { menu = true },
                         onDoubleClick = firstReaction(item, choices, onReact)?.let { { haptic.performHapticFeedback(HapticFeedbackType.LongPress); it() } },
-                        onClick = { if (onFile != null && !voice && !sticker) onFile() else menu = true })
+                        onClick = { if (tap != null) tap() else if (!seen) menu = true })
                     .padding(bubblePadding(outgoing, sticker))) {
                     val last = remember(read, ending, reacted) { LastLine() }
                     val timed = (ending || reacted) && !bare && large == null
@@ -313,7 +316,7 @@ internal fun MessageBubble(
                     if (file) {
                         if (sticker) Unit
                         else if (picture != null) Box {
-                            PictureContent(item, picture, opening?.let { { onAction(it) } } ?: onFile) { menu = hasMenu }
+                            PictureContent(item, picture, tap) { menu = hasMenu }
                         } else if (waits && !voice && opening != null) PlaceToGet(item) { onAction(opening) }
                         if (voice) opening?.takeIf { it.string("action") in downloads }.let { get ->
                             VoiceContent(item, outgoing, waits || oneTap || get != null && get.string("action") != "accept_offer", get?.let { { onAction(it) } })

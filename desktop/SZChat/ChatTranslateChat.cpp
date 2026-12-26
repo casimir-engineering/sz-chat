@@ -42,6 +42,18 @@ bool ChatWindow::State::translatedHere() const {
 	return flag(here, "on") || flag(here, "given");
 }
 
+// Whether somebody is there to translate, or can be offered. An own OpenRouter key is nothing to push people to.
+bool ChatWindow::State::canTranslate() const {
+	const auto engines = translation.state[u"engines"].toArray();
+	return !str(translation.state, "engine").isEmpty() || engines.contains(u"device"_q) || engines.contains(u"relay"_q);
+}
+
+// Whether the linked app translated only some of what the open chat shows.
+bool ChatWindow::State::restHere() const {
+	const auto here = obj(conversation, "translate");
+	return flag(here, "given") && flag(here, "rest") && !flag(here, "on") && canTranslate();
+}
+
 // The language messages are translated to.
 QString ChatWindow::State::readingLanguage() const {
 	auto known = QStringList();
@@ -55,11 +67,15 @@ void ChatWindow::State::buildTranslateBar(QVBoxLayout *chat) {
 	const auto across = new QHBoxLayout(translation.bar);
 	across->setContentsMargins(st::inset, 0, st::inset, 0);
 	translation.turn = control(u"translateTurn"_q, {}, [this] {
-		if (translatedHere()) translateChat(id, false);
+		if (restHere()) startTranslation(id, false, true);
+		else if (translatedHere()) translateChat(id, false);
 		else startTranslation(id);
 	});
+	translation.back = control(u"translateOriginal"_q, tr("Show original"), [this] { translateChat(id, false); });
+	translation.back->setAccessibleName(tr("Show original messages"));
 	across->addStretch();
 	across->addWidget(translation.turn);
+	across->addWidget(translation.back);
 	across->addStretch();
 	const auto more = iconButton(u"translateMore"_q, tr("More about translating this chat"), u"menu"_q);
 	connect(more, &QPushButton::clicked, this, [=, this] {
@@ -111,12 +127,16 @@ void ChatWindow::State::showTranslation() {
 	const auto off = !translation.state.isEmpty() && !flag(translation.state, "on") && !nobody;
 	const auto on = translatedHere();
 	const auto refused = str(here, "engine") == u"device" && translation.notNow.contains(str(here, "language"));
-	// Where only an own OpenRouter key would do, nobody is pushed to one. The button at the top still offers it.
-	const auto engines = translation.state[u"engines"].toArray();
-	const auto way = !nobody || on || engines.contains(u"device"_q) || engines.contains(u"relay"_q);
+	// Without a way to translate, the button at the top still leads to the settings.
+	const auto way = !nobody || on || canTranslate();
+	const auto rest = restHere();
 	const auto bar = translation.single && way && !off && !str(here, "language").isEmpty() && !flag(here, "hidden") && !refused;
 	translation.bar->setVisible(bar);
-	if (bar) translation.turn->setText(on ? tr("Show original messages") : tr("Translate to %1").arg(fullLanguage(readingLanguage())));
+	if (bar) {
+		translation.turn->setText(rest ? tr("Translate the rest") : on ? tr("Show original messages")
+			: tr("Translate to %1").arg(fullLanguage(readingLanguage())));
+		translation.back->setVisible(rest);
+	}
 	translateButton->setVisible(translation.supported && !here.isEmpty() && !off && !bar && (!nobody || on || !str(here, "language").isEmpty()));
 	translateButton->setCheckable(true);
 	translateButton->setChecked(on);
@@ -174,7 +194,7 @@ void ChatWindow::State::rememberAgreed(const QStringList &what) {
 
 // A click on “Translate”. In a linked app it asks once whether all its chats are meant, and with `every` only if the
 // person never heard who gets the words.
-void ChatWindow::State::startTranslation(const QString &chat, bool every) {
+void ChatWindow::State::startTranslation(const QString &chat, bool every, bool rest) {
 	loadTranslation([=, this](bool ok) {
 		if (!ok) return notify(tr("Couldn’t complete that action. Try again."));
 		const auto engine = str(translation.state, "engine");
@@ -182,7 +202,7 @@ void ChatWindow::State::startTranslation(const QString &chat, bool every) {
 		const auto key = str(app, "app_id");
 		if (engine.isEmpty() || str(translation.state, "to").isEmpty()) {
 			if (app.isEmpty()) return firstTranslation([=, this] { translateChat(chat, true); });
-			if (every) return askTranslation(app, chat);
+			if (every || rest) return askTranslation(app, chat);
 			// The linked app may send translations itself. Then nobody has to be chosen.
 			return askQuietly(u"translate_chat"_q, { { u"conversation_id"_q, chat }, { u"on"_q, true } }, [=, this](bool done, QJsonObject error) {
 				if (done) {

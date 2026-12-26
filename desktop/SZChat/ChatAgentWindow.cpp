@@ -190,6 +190,7 @@ void ChatWindow::State::Agent::settings() {
 		const auto done = [=, this, off = turnedOff(), owner = s->account, id = s->assistantAgentId](bool ok) {
 			if (ok) {
 				// A new one is chosen as soon as it is there.
+				if (fresh && owner == s->account) s->rememberAgent();
 				Rights(owner, fresh ? s->assistantAgentId : id).setOff(off);
 				if (off.contains(u"read"_q)) once = {};
 			}

@@ -128,6 +128,11 @@ private object Conversations {
             data.string("draft"), data.optJSONObject("refs"))
     }.await()
 
+    /** Which of [agents] has the conversation that was saved last. */
+    suspend fun newest(context: Context, account: String, agents: List<String>): String? = scope.async {
+        agents.map { it to file(context, account, it).path.lastModified() }.filter { it.second > 0 }.maxByOrNull { it.second }?.first
+    }.await()
+
     fun write(context: Context, account: String, agent: String, turns: List<Turn>, draft: String, refs: JSONObject? = null) = scope.launch {
         runCatching {
             val file = file(context, account, agent)
@@ -225,8 +230,15 @@ internal class AssistantSession(val account: String, private val context: Contex
         val agent = active?.id ?: return
         if (ready && context != null) Conversations.write(context, account, agent, turns.toList(), draft.value.body, refs.save())
     }
-    /** Which one was used last. */
-    private val last get() = context?.getSharedPreferences("assistant", Context.MODE_PRIVATE)
+    /** The one the person picked or wrote to last. Version 94 also kept the first one under "last" when nobody had picked any. */
+    private val used get() = context?.getSharedPreferences("assistant", Context.MODE_PRIVATE)
+    private val usedKey = noticeTag(account, "used")
+    fun use(agent: Agent) { used?.edit { putString(usedKey, agent.id) } }
+    /** The one to begin with. */
+    private suspend fun usual(): Agent {
+        fun named(id: String?) = agents.find { it.id == id }
+        return named(used?.getString(usedKey, null)) ?: named(context?.let { Conversations.newest(it, account, agents.map(Agent::id)) }) ?: agents.first()
+    }
     fun choose(agent: Agent) {
         val same = active?.id == agent.id
         if (active != null && !same) {
@@ -237,7 +249,6 @@ internal class AssistantSession(val account: String, private val context: Contex
             once = given
         }
         active = agent
-        last?.edit { putString(noticeTag(account, "last"), agent.id) }
         failure = null
         Models.assistant = agent.model
         if (!same) open(agent)
@@ -288,7 +299,7 @@ internal class AssistantSession(val account: String, private val context: Contex
     suspend fun load(): Boolean {
         val result = request("assistant_agents", JSONObject()) ?: return false
         agents = result.entries("agents").map(Agent::read)
-        choose(agents.find { it.id == active?.id } ?: last?.getString(noticeTag(account, "last"), null)?.let { id -> agents.find { it.id == id } } ?: agents.first())
+        choose(agents.find { it.id == active?.id } ?: usual())
         return true
     }
     /** [off]: what it can't do from now on, or null to leave that as it is. */
@@ -299,6 +310,7 @@ internal class AssistantSession(val account: String, private val context: Contex
         val next = Agent.read(result.getJSONObject("agent"))
         if (off != null && context != null) Allowed(context, account, next.id).off = off
         agents = if (before == null) agents + next else agents.map { if (it.id == next.id) next else it }
+        use(next)
         choose(next)
         return true
     }
@@ -309,7 +321,7 @@ internal class AssistantSession(val account: String, private val context: Contex
             Conversations.write(context, account, agent.id, emptyList(), "")
         }
         agents = result.entries("agents").map(Agent::read)
-        choose(agents.find { it.id == active?.id } ?: agents.first())
+        choose(agents.find { it.id == active?.id } ?: usual())
         return true
     }
 }

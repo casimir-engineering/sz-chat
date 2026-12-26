@@ -75,8 +75,8 @@ internal fun StickerContent(item: JSONObject, shown: MessagePicture, size: DpSiz
         }
     }
     val again = if (coming(item) == null) null else loadAgain(item)
-    val taps = Modifier.combinedClickable(onClickLabel = again?.string("label") ?: "Message options", onLongClickLabel = "Message options",
-        onLongClick = menu, onClick = if (again == null) menu else load)
+    val taps = Modifier.combinedClickable(onClickLabel = again?.string("label"), onLongClickLabel = "Message options",
+        onLongClick = menu, onClick = if (again == null) ({}) else load)
     if (shown.path.isBlank()) return EmptyPlace("Sticker", onItsWay(item), coming(item)?.string("label").orEmpty(), again?.string("label").orEmpty(),
         Modifier.size(size).clip(corners).then(taps), color = MaterialTheme.colorScheme.onSurface)
     val picture = sticker?.picture

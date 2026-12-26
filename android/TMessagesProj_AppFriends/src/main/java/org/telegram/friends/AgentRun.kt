@@ -6,6 +6,7 @@ import kotlinx.coroutines.*
 internal fun AssistantSession.ask(prompt: String, words: String = prompt, files: List<java.io.File> = emptyList(), pictures: List<ByteArray> = emptyList(), attachments: List<Attachment> = emptyList()) {
     val context = app?.context ?: return
     val agent = active ?: return
+    use(agent)
     val account = account
     val rights = Allowed(context, account, agent.id)
     // Without reading, nothing goes along with the message.

@@ -192,6 +192,9 @@ void ChatWindow::State::translationMenu() {
 	const auto chat = id;
 	const auto on = translatedHere();
 	if (translation.single) {
+		if (restHere()) {
+			menu->addAction(tr("Translate the rest"), this, [=, this] { startTranslation(chat, false, true); })->setObjectName(u"translateRest"_q);
+		}
 		menu->addAction(on ? tr("Show original messages") : tr("Translate this chat"), this, [=, this] {
 			if (on) translateChat(chat, false);
 			else startTranslation(chat);

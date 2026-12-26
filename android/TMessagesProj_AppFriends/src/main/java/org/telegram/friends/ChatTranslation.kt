@@ -49,6 +49,9 @@ internal fun TranslateChosen(chat: String, chosen: List<JSONObject>, translate: 
 /** The chat is translated, or shows what its app itself has translated. */
 internal fun shownTranslated(translate: JSONObject?) = translate?.optBoolean("on") == true || translate?.optBoolean("given") == true
 
+/** Its app left some messages untranslated, and the chat isn't on, so that nobody else translates them. */
+internal fun someLeft(translate: JSONObject?) = translate?.optBoolean("on") != true && translate?.optBoolean("rest") == true && (Translation.chosen || Translation.free)
+
 internal fun translateOffered(translate: JSONObject?) =
     Translation.single && translate?.string("language").orEmpty().isNotEmpty() && translate?.optBoolean("hidden") == true
 
@@ -57,7 +60,8 @@ internal fun translateOffered(translate: JSONObject?) =
 internal fun TranslateButton(chat: String, translate: JSONObject?) {
     if (translate == null || !translateOffered(translate)) return
     val on = shownTranslated(translate)
-    TelegramButton(R.drawable.msg_translate, if (on) "Show original messages" else "Translate this chat") {
+    if (someLeft(translate)) TelegramButton(R.drawable.msg_translate, "Translate the rest") { Translation.start(chat, rest = true) }
+    else TelegramButton(R.drawable.msg_translate, if (on) "Show original messages" else "Translate this chat") {
         if (on) Translation.turn(chat, false) else Translation.start(chat)
     }
 }
@@ -81,11 +85,17 @@ internal fun TranslateBar(chat: String, translate: JSONObject?) {
     var other by remember(chat) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = Sizes.capsuleGap, end = Sizes.capsuleGap, bottom = 4.dp).floating(RoundedCornerShape(20.dp), Tones.topPanel.now)
         .heightIn(min = 40.dp).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).clickable(role = Role.Button) { if (on) Translation.turn(chat, false) else Translation.start(chat) }.heightIn(min = 40.dp),
-            Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        val left = someLeft(translate)
+        Row(Modifier.weight(1f).clickable(role = Role.Button) {
+            if (left) Translation.start(chat, rest = true) else if (on) Translation.turn(chat, false) else Translation.start(chat)
+        }.heightIn(min = 40.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.msg_translate), null, Modifier.size(20.dp), tint = colors.primary)
-            Text(if (on) "Show original messages" else "Translate to ${languageName(toLanguage())}", color = colors.primary, fontSize = 15.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (left) "Translate the rest" else if (on) "Show original messages" else "Translate to ${languageName(toLanguage())}", color = colors.primary,
+                fontSize = 15.sp, maxLines = if (left) 2 else 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (left) Box(Modifier.clickable(role = Role.Button, onClickLabel = "Show original messages") { Translation.turn(chat, false) }
+            .heightIn(min = 40.dp).padding(horizontal = 10.dp), Alignment.Center) {
+            Text("Show original", color = colors.primary, fontSize = 15.sp, maxLines = 1)
         }
         Box {
             IconButton({ menu = true }, Modifier.size(40.dp)) {

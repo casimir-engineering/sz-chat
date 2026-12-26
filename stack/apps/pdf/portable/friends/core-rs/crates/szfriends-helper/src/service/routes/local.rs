@@ -96,7 +96,8 @@ impl State {
             || bare(status.vpn) != bare(self.routes.local.vpn)
             || status.vpn_interfaces != self.routes.local.vpn_interfaces;
         // Reachability probes: after a network move, and every second while the host is out of reach.
-        let offline = self.online.is_some() && !checked_in;
+        // A host that refuses for now is not asked by these either.
+        let offline = !checked_in && self.online.as_ref().is_some_and(|online| !online.host_refuses());
         let probe_due = self.routes.probed_at.is_none_or(|at| now.saturating_duration_since(at) >= PROBE_EVERY);
         if (network_moved && !first) || (offline && probe_due) {
             if let Some(online) = &self.online {

@@ -86,6 +86,10 @@ pub(crate) enum Line {
 impl State {
     /// After every input, before notifications: what came in since is put in the queue.
     pub(crate) fn translate_pass(&mut self) {
+        if self.translate.rest_at.get().is_some_and(|at| at <= unix_now()) {
+            self.translate.rest_at.set(None);
+            self.changed();
+        }
         let before = self.translate.arrivals.at.len();
         self.translate.arrivals.at.retain(|_, came| came.holds());
         if before != self.translate.arrivals.at.len() {

@@ -291,6 +291,11 @@ impl OnlineRoutes {
         self.online.host_probed()
     }
 
+    /// Whether the host takes no more connections from here for now.
+    pub(super) fn host_refuses(&self) -> bool {
+        self.online.host_refuses()
+    }
+
     /// Whether the host's connection is still there is asked now.
     pub(super) fn check_host(&self) {
         self.online.check_host();

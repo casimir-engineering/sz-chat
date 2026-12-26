@@ -1,5 +1,6 @@
 //! 20 ms mono PCM at the app boundary, 20/40/60 ms Opus on adaptive links. Congestion
 //! feedback applies to the *sender* and is independent of local microphone use.
+use super::playout::Playout;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use opus::{Application, Bitrate, Channels, Decoder, Encoder};
 use std::{
@@ -12,7 +13,6 @@ const RATES: [i32; 7] = [6000, 8000, 10000, 12000, 20000, 32000, 56000];
 const TICKS: [usize; 7] = [3, 3, 2, 1, 1, 1, 1];
 const LEGACY_MIN: usize = 3;
 const MAX_LEVEL: usize = RATES.len() - 1;
-const IP_REORDER: Duration = Duration::from_millis(40);
 const PLAYBACK_WINDOW: Duration = Duration::from_millis(100);
 pub(super) struct Media {
     encoder: Encoder,
@@ -35,6 +35,7 @@ pub(super) struct Media {
     last_sent: Option<Instant>,
     expected: Option<u64>,
     pending: BTreeMap<u64, (Instant, Vec<u8>)>,
+    playout: Playout,
     received: u32,
     missing: u32,
 }
@@ -67,6 +68,7 @@ impl Media {
             last_sent: None,
             expected: None,
             pending: BTreeMap::new(),
+            playout: Playout::default(),
             received: 0,
             missing: 0,
         };
@@ -134,8 +136,11 @@ impl Media {
                 || self.queued_at.is_some_and(|at| at.elapsed() >= Duration::from_millis(120));
         }
         let recovering = self.clean_reports >= 2;
-        (self.level < LEGACY_MIN && !recovering && (recent_pressure || recent_audio))
-            || self.queued_at.is_some_and(|at| at.elapsed() >= Duration::from_millis(80))
+        (self.level < LEGACY_MIN && !recovering && (recent_pressure || recent_audio)) || self.stream_waits()
+    }
+    /// The stream has not got rid of its bytes for a while.
+    pub fn stream_waits(&self) -> bool {
+        self.queued_at.is_some_and(|at| at.elapsed() >= Duration::from_millis(80))
     }
     pub fn link_feedback(&mut self, backlog: usize) {
         if self.bluetooth {
@@ -277,18 +282,32 @@ impl Media {
         } else {
             u64::from_be_bytes(packet[..8].try_into().unwrap())
         };
+        let now = Instant::now();
+        if self.ip() && self.expected.is_some_and(|e| seq < e) {
+            if self.playout.late(now, seq, u32::from_be_bytes(packet[4..8].try_into().unwrap())) {
+                self.received += 1;
+                self.missing = self.missing.saturating_sub(1);
+            }
+            return;
+        }
         if seq == u64::MAX || self.expected.is_some_and(|e| seq < e) || self.pending.contains_key(&seq) {
             return;
         }
-        let now = Instant::now();
         if self.adaptive {
-            self.delay.observe(now, seq, u32::from_be_bytes(packet[4..8].try_into().unwrap()));
+            let sent = u32::from_be_bytes(packet[4..8].try_into().unwrap());
+            self.delay.observe(now, seq, sent);
+            if self.ip() {
+                self.playout.arrived(now, seq, sent, &self.decoder, &self.pending);
+            }
         }
         self.pending.insert(seq, (now, packet[8..].to_vec()));
-        if self.pending.len() > 4 {
+        if self.pending.len() > if self.ip() { 50 } else { 4 } {
             let (oldest, _) = self.pending.pop_first().unwrap();
             self.account(oldest);
         }
+    }
+    fn ip(&self) -> bool {
+        self.adaptive && !self.bluetooth
     }
     fn account(&mut self, seq: u64) {
         let gap = seq.saturating_sub(self.expected.unwrap_or(seq));
@@ -301,28 +320,24 @@ impl Media {
         let size = if packet.is_empty() || fec { SAMPLES } else { pcm.len() };
         let Ok(written) = self.decoder.decode(packet, &mut pcm[..size], fec) else { return };
         for tick in pcm[..written].chunks_exact(SAMPLES) {
-            let mut bytes = [0; SAMPLES * 2];
-            for (p, s) in bytes.chunks_exact_mut(2).zip(tick) {
-                p.copy_from_slice(&s.to_le_bytes());
-            }
-            out.push(STANDARD.encode(bytes));
+            out.push(base64(tick));
         }
     }
     pub fn drain(&mut self) -> Vec<String> {
         let mut out = Vec::new();
-        let ip = self.adaptive && !self.bluetooth;
-        let (wait, packets) = if ip { (IP_REORDER, 2) } else { (Duration::from_millis(14), 1) };
-        while let Some((&seq, (at, p))) = self.pending.first_key_value() {
+        if self.ip() {
+            let (ticks, taken) =
+                self.playout.due(Instant::now(), &mut self.decoder, &mut self.pending, &mut self.expected);
+            self.received += taken.received;
+            self.missing += taken.missing;
+            return ticks.iter().map(|t| base64(t)).collect();
+        }
+        let (wait, packets) = (Duration::from_millis(14), 1);
+        while let Some((&seq, (at, _))) = self.pending.first_key_value() {
             let gap = seq.saturating_sub(self.expected.unwrap_or(seq));
             let age = at.elapsed();
             // Wait for a gap without adding latency to in-order audio.
             if gap > 0 && self.pending.len() <= packets && age < wait {
-                break;
-            }
-            // Keep fresh coalesced packets for the next poll if their PCM
-            // won't fit in this response's playback buffer.
-            let ticks = self.decoder.get_nb_samples(p).unwrap_or(SAMPLES) / SAMPLES;
-            if ip && !out.is_empty() && out.len() + ticks > 3 && age <= PLAYBACK_WINDOW {
                 break;
             }
             let (_, (_, p)) = self.pending.pop_first().unwrap();
@@ -347,6 +362,10 @@ impl Media {
         }
         out
     }
+}
+
+fn base64(tick: &[i16]) -> String {
+    STANDARD.encode(tick.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<_>>())
 }
 
 /// Compare changes in transit delay. No wall clock, synchronization or remote
@@ -441,69 +460,6 @@ mod tests {
         }
         assert!(rx.pending.len() <= 4);
         assert_eq!(rx.drain().len(), 3);
-        assert_eq!(rx.report(), Some(0));
-    }
-
-    #[test]
-    fn coalesced_opus_bounds_latency_without_false_loss() {
-        let mut tx = Media::new().unwrap();
-        let mut rx = Media::new().unwrap();
-        tx.set_link(true, true);
-        rx.set_link(true, false);
-        let pcm = STANDARD.encode([0u8; SAMPLES * 2]);
-        let packets: Vec<_> = (0..36)
-            .filter_map(|_| {
-                tx.last_sent = None;
-                tx.encode(&pcm)
-            })
-            .collect();
-        for burst in [&packets[..2], &packets[2..8]] {
-            for p in burst {
-                rx.receive(p);
-            }
-            assert_eq!(rx.drain().len(), 3);
-            while !rx.pending.is_empty() {
-                assert_eq!(rx.drain().len(), 3);
-            }
-            assert_eq!(rx.report(), Some(0));
-        }
-        rx.receive(&packets[8]);
-        rx.pending.get_mut(&8).unwrap().0 -= Duration::from_millis(110);
-        assert!(rx.drain().is_empty());
-        assert_eq!(rx.report(), Some(0));
-        // Sender skipped one packet. Playback is still capped, but the
-        // actual sequence gap must reach the bitrate controller.
-        rx.receive(&packets[10]);
-        rx.receive(&packets[11]);
-        rx.pending.get_mut(&10).unwrap().0 -= IP_REORDER;
-        assert_eq!(rx.drain().len(), 3);
-        assert_eq!(rx.report(), Some(50));
-    }
-
-    #[test]
-    fn adaptive_ip_preserves_bundled_speech_through_capture_and_arrival_jitter() {
-        let mut tx = Media::new().unwrap();
-        let mut rx = Media::new().unwrap();
-        tx.set_link(true, false);
-        tx.change_level(1);
-        rx.set_link(true, false);
-        let pcm = STANDARD.encode([0u8; SAMPLES * 2]);
-        let packets: Vec<_> = (0..12)
-            .filter_map(|_| {
-                tx.last_sent = Some(Instant::now() - Duration::from_millis(55));
-                tx.encode(&pcm)
-            })
-            .collect();
-        assert_eq!(packets.len(), 4);
-        rx.receive(&packets[0]);
-        assert_eq!(rx.drain().len(), 3);
-        rx.receive(&packets[2]);
-        rx.receive(&packets[3]);
-        assert!(rx.drain().is_empty());
-        rx.receive(&packets[1]);
-        for _ in 0..3 {
-            assert_eq!(rx.drain().len(), 3);
-        }
         assert_eq!(rx.report(), Some(0));
     }
 

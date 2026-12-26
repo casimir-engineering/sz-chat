@@ -106,6 +106,19 @@ internal class FileActions(private val context: Context, private val scope: Coro
         viewing = if (at < 0) listOf(page(item, found)) to 0 else pages to at
     }
 
+    /** What a tap on a message with a file does. Null: nothing, as for a sticker, or nothing of it can be shown yet. */
+    fun tap(item: JSONObject, among: () -> List<JSONObject>): (() -> Unit)? {
+        if (isSticker(item)) return null
+        if (hasFile(item)) return { open(item, among()) }
+        // The file isn't here, only the small picture that came with it.
+        val small = messagePicture(item)?.path?.takeIf { it.isNotBlank() } ?: return null
+        return {
+            val file = runCatching { privateFile(small) }.getOrNull()
+            if (file == null) failed("This picture is no longer on this phone.")
+            else viewing = listOf(item to ViewerPage(file, mediaName(item).ifBlank { file.name })) to 0
+        }
+    }
+
     fun save(item: JSONObject) { find(item)?.let(::save) }
     fun share(item: JSONObject) { find(item)?.let(::share) }
     fun saveAs(item: JSONObject) {
@@ -202,7 +215,7 @@ internal class FileActions(private val context: Context, private val scope: Coro
     fun Shown() {
         shown?.let { found -> PrivatePreview(found.path, found.name, { shown = null; elsewhere(found) }) { shown = null } }
         viewing?.let { (pages, first) ->
-            MediaViewer(pages.map { it.second }, first, forward = forward?.let { send -> { at ->
+            MediaViewer(pages.map { it.second }, first, forward = forward?.takeIf { pages.all { (item, _) -> hasFile(item) } }?.let { send -> { at ->
                 forwarded(pages[at].first)?.let { viewing = null; send(it) }
             } }, elsewhere = { at -> pages[at].second.let { elsewhere(ChatFile(it.file, it.name)) } }) { viewing = null }
         }

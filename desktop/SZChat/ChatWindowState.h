@@ -499,6 +499,7 @@ private:
 		QJsonObject state; // What was chosen for all chats.
 		QWidget *bar = nullptr;
 		QPushButton *turn = nullptr;
+		QPushButton *back = nullptr; // Beside it, where a linked app translated only some messages.
 		QPointer<QDialog> question; // All chats of a linked app, or one.
 		QSet<QString> notNow; // Languages the person didn’t want to download.
 		QTimer timer;
@@ -535,7 +536,9 @@ private:
 	void translateChat(const QString &chat, bool on, bool next = false, std::function<void()> then = {});
 	[[nodiscard]] bool agreedTo(const QString &what) const;
 	void rememberAgreed(const QStringList &what);
-	void startTranslation(const QString &chat, bool every = false);
+	void startTranslation(const QString &chat, bool every = false, bool rest = false);
+	[[nodiscard]] bool canTranslate() const;
+	[[nodiscard]] bool restHere() const;
 	void askTranslation(const QJsonObject &app, const QString &chat);
 	void settleTranslation(const QJsonObject &app, const QString &chat, const QString &engine, bool every);
 	void glance(const QString &view, const QJsonObject &params, std::function<void(QJsonObject)> done);
@@ -634,6 +637,9 @@ private:
 	void listFolders(QListWidget *list, const std::function<bool(const QString&)> &fits);
 	ChatUi::Avatar *folderPicture(const QString &folder, int size) const;
 	void assistant();
+	void assistantHere();
+	void rememberAgent() const;
+	[[nodiscard]] QString lastAgent() const;
 	void buildAssistantPage();
 	void assistantSettings();
 	void assistantContext();
@@ -781,6 +787,7 @@ private:
 	QLineEdit *search = nullptr;
 	QStackedWidget *sidebar = nullptr;
 	QPushButton *findButton = nullptr;
+	QPushButton *askButton = nullptr;
 	QAbstractButton *latest = nullptr;
 	// Where the new messages of the open chat begin.
 	struct {

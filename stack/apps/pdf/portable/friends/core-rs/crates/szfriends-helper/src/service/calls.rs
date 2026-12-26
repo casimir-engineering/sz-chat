@@ -6,6 +6,7 @@ pub(super) mod early;
 pub(super) mod history;
 mod links;
 mod media;
+mod playout;
 mod udp;
 mod video;
 use super::{hex, intents::Answer, State};
@@ -472,7 +473,12 @@ impl State {
                 c.heard = Instant::now();
                 if let (Some(m), [loss]) = (&mut c.media, data) {
                     m.feedback(*loss);
-                    if c.udp.as_mut().is_some_and(|path| path.degraded(*loss)) {
+                    let alone = c.udp.as_ref().is_some_and(udp::Path::sound_alone);
+                    let switched = c.udp.as_mut().is_some_and(|path| path.degraded(*loss));
+                    if alone {
+                        // The pictures' own line, the stream, repairs what it loses.
+                        c.video.audio_pressure(0);
+                    } else if switched {
                         c.video.switch_to_stream();
                     } else {
                         c.video.audio_pressure(*loss);
@@ -647,7 +653,7 @@ impl State {
             response["audio_frame_ms"] = json!(media.frame_ms());
             response["transport"] = json!(if c.route == "bluetooth" {
                 "bluetooth"
-            } else if c.udp.as_ref().is_some_and(udp::Path::ready) {
+            } else if c.udp.as_ref().is_some_and(udp::Path::pictures) {
                 "udp"
             } else if self.calls.pipes.contains_key(&link)
                 || self.sessions.map[&link].meta.native_tcp
@@ -667,6 +673,9 @@ impl State {
                             media.feedback(18);
                             c.video.audio_pressure(18);
                         }
+                    } else if queued >= 4 && c.udp.as_ref().is_some_and(udp::Path::sound_alone) {
+                        // Pictures wait in the stream, where sound would have waited with them.
+                        c.video.audio_pressure(18);
                     }
                 }
                 response["audio"] = json!(media.drain());

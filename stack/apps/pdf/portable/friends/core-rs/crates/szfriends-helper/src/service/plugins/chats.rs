@@ -275,10 +275,11 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
         });
         facts.failure_reason = None;
     }
-    let file = &extra["media"];
+    let (file, sent_here) = media::way(state, row.reply, &row.twin, row.rev, extra);
     if file.is_object() {
-        media::show(state, app, thread, &row.event, &mut facts, file, row.reply, look);
-        if row.reply {
+        let event = if sent_here { &row.event } else { row.name() };
+        media::show(state, app, thread, event, &mut facts, file, sent_here, look);
+        if sent_here {
             use szfriends_core::presentation::TransferState as Shown;
             facts.transfer_state = Some(match facts.outbox_state {
                 Some(OutboxState::Delivered) => Shown::Delivered,
@@ -499,7 +500,7 @@ pub(super) fn kept_media(state: &State) -> Result<Vec<[String; 6]>> {
     for row in rows {
         let ([app, thread, id, path], extra) = row.map_err(internal)?;
         let extra: Value = serde_json::from_str(&extra).unwrap_or_default();
-        let media = &extra["media"];
+        let media = if extra["copy"]["id"] == id.as_str() { &extra["copy"] } else { &extra["media"] };
         if media["id"] == id.as_str() && media["sticker"] != true {
             let word = |key: &str| media[key].as_str().unwrap_or("").to_owned();
             found.push([app, thread, id, path, word("name"), word("kind")]);
@@ -1324,21 +1325,21 @@ pub(in crate::service) fn person_hush(state: &State, person: &szfriends_core::st
 }
 
 fn on_item(state: &mut State, kind: &str, app: &App, thread: &str, row: &Row, item: &str) -> Answer {
-    let media = &row.extra["media"];
+    let (media, sent_here) = media::way(state, row.reply, &row.twin, row.rev, &row.extra);
     match kind {
         "accept_offer" if media["too_big"] == true => return Err(IntentError::new("unavailable")),
         "accept_offer" => {
-            let media = media["id"].as_str().filter(|_| !row.reply).ok_or_else(|| IntentError::new("stale"))?;
+            let media = media["id"].as_str().filter(|_| !sent_here).ok_or_else(|| IntentError::new("stale"))?;
             let want = media::Want {
                 app: app.facts.id.clone(),
                 media: media.to_owned(),
                 part: "original",
                 thread: thread.to_owned(),
-                event: row.event.clone(),
+                event: row.name().to_owned(),
             };
             media::get(state, &want)?;
         }
-        "cancel_transfer" if !row.reply => {
+        "cancel_transfer" if media.is_object() && !sent_here => {
             let media = media["id"].as_str().ok_or_else(|| IntentError::new("stale"))?.to_owned();
             media::stop(state, &app.facts.id, &media)?;
         }

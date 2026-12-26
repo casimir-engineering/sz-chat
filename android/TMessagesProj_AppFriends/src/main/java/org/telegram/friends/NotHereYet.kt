@@ -57,8 +57,8 @@ internal fun ComingPicture(coming: JSONObject, again: JSONObject?, load: () -> U
     val shown = MessagePicture("", coming.optInt("width"), coming.optInt("height")).let { if (it.width > 0 && it.height > 0) it else MessagePicture("", 320, 320) }
     EmptyPlace(if (video) "Video" else "Photo", coming.string("state") == "waiting", coming.string("label"), again?.string("label").orEmpty(),
         Modifier.padding(top = 2.dp, bottom = 3.dp).then(pictureSize(shown)).clip(RoundedCornerShape(10.dp))
-            .combinedClickable(onClickLabel = again?.string("label") ?: "Message options", onLongClickLabel = "Message options",
-                onLongClick = menu, onClick = if (again == null) menu else load), video)
+            .combinedClickable(onClickLabel = again?.string("label"), onLongClickLabel = "Message options",
+                onLongClick = menu, onClick = if (again == null) ({}) else load), video)
 }
 
 /** Below the beginning of a long text: whether the rest still comes. */

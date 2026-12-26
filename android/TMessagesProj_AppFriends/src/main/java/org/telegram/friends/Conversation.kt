@@ -270,7 +270,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 extra = translateChoices(id, item, data?.optJSONObject("translate")) + if (data == null) emptyList() else pins.choices(item) + stickers.choices(item) + files.choices(item) + channel?.choices(item).orEmpty(),
                                 footer = channel?.footer(item, answer),
                                 place = places[item.string("item_id")] ?: Place.ALONE,
-                                onFile = if (data == null || !hasFile(item)) null else ({ files.open(item, data.entries("items")) }),
+                                onFile = if (data == null) null else files.tap(item) { data.entries("items") },
                                 chat = if (linked) "" else id,
                                 oneTap = linked,
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
