@@ -58,6 +58,7 @@ internal class Appearance(context: Context) {
         private set
     var pattern by mutableStateOf(prefs.getBoolean("pattern", true))
         private set
+    val own = OwnBackground(context, prefs)
     var local by mutableStateOf(Sky.cityFor(TimeZone.getDefault()))
     var systemNight by mutableStateOf(false)
     var now by mutableLongStateOf(System.currentTimeMillis())
@@ -151,6 +152,7 @@ private fun Color.apartFrom(bubble: Color, clear: Color): Color {
 @Composable
 internal fun chatBackdrop(): Brush {
     val style = LocalAppearance.current
+    style.own.tone?.let { return it.brush(style.dark) }
     val sky = if (style.mode == DisplayMode.SUNSET) style.sky else null
     val bubble = Tones.bubbleIn.now
     val clear = if (style.dark) Color.Black else Tones.chatPage.day
@@ -168,12 +170,15 @@ internal fun bubbleShape(outgoing: Boolean): RoundedCornerShape {
 
 private fun patternRequest(context: Context) = ImageRequest.Builder(context).data(R.raw.default_pattern).decoderFactory(SvgDecoder.Factory())
 
-/** Draws the pattern once ahead, in the size of the window, so that the first chat opens with it. */
+/** Draws the pattern once ahead, in the size of the window, so that the first chat opens with it. Reads the person's photo, too. */
 @Composable
 internal fun PatternAhead() {
     val context = LocalContext.current
     val window = LocalWindowInfo.current.containerSize
     val on = LocalAppearance.current.pattern
+    val own = LocalAppearance.current.own
+    remember(own) { own.apply { ahead() } }
+    LaunchedEffect(own.key) { own.refresh() }
     LaunchedEffect(window, on) {
         if (on && window.width > 0 && window.height > 0)
             context.imageLoader.execute(patternRequest(context).size(window.width, window.height).scale(Scale.FILL).build())
@@ -184,13 +189,13 @@ internal fun PatternAhead() {
 internal fun BoxScope.ChatPattern() {
     val context = LocalContext.current
     val alpha by androidx.compose.animation.core.animateFloatAsState(
-        if (!LocalAppearance.current.pattern) 0f else if (LocalAppearance.current.dark) .045f else .085f, tween(180), label = "Pattern")
+        if (!LocalAppearance.current.pattern || LocalAppearance.current.own.isPhoto) 0f else if (LocalAppearance.current.dark) .045f else .085f, tween(180), label = "Pattern")
     if (alpha > 0f) AsyncImage(model = remember(context) { patternRequest(context).build() }, contentDescription = null, modifier = Modifier.matchParentSize(), alpha = alpha,
         colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onSurface), contentScale = ContentScale.Crop)
 }
 
 @Composable
-private fun BubbleSample(body: String, outgoing: Boolean) {
+internal fun BubbleSample(body: String, outgoing: Boolean) {
     val size = LocalAppearance.current.textSize
     val colors = MaterialTheme.colorScheme
     val ink = if (outgoing) colors.onPrimaryContainer else colors.onSurface
@@ -236,13 +241,13 @@ private fun ModeChoice(choice: DisplayMode, style: Appearance, modifier: Modifie
 }
 
 @Composable
-internal fun AppearanceScreen(back: () -> Unit, cities: () -> Unit) {
+internal fun AppearanceScreen(back: () -> Unit, background: () -> Unit, cities: () -> Unit) {
     val style = LocalAppearance.current
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().background(colors.surface)) {
         Header("Appearance", back = back)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            Box(Modifier.fillMaxWidth().background(chatBackdrop())) {
+            Box(Modifier.fillMaxWidth().chatBackground()) {
                 ChatPattern()
                 Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 28.dp)) {
                     BubbleSample("Meet by the water at six?", false)
@@ -281,10 +286,10 @@ internal fun AppearanceScreen(back: () -> Unit, cities: () -> Unit) {
             Slider(value = style.radius.toFloat(), onValueChange = { style.corners(it.roundToInt()) },
                 valueRange = 4f..22f, steps = 17, modifier = Modifier.padding(horizontal = 20.dp))
             HorizontalDivider(thickness = 0.5.dp, modifier = Modifier.padding(top = 12.dp, start = 20.dp))
-            Row(Modifier.fillMaxWidth().clickable { style.wallpaper(!style.pattern) }
-                .padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Wallpaper pattern", Modifier.weight(1f), fontSize = 16.sp)
-                Switch(checked = style.pattern, onCheckedChange = style::wallpaper)
+            Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = background)
+                .padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Chat background", Modifier.weight(1f), fontSize = 16.sp)
+                Text(style.own.title, color = colors.primary, fontSize = 16.sp)
             }
         }
     }

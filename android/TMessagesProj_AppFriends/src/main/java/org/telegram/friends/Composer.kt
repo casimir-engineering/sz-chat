@@ -28,11 +28,16 @@ import org.telegram.ui.Components.EditTextSuggestionsFix
 
 @Composable
 internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONObject, onSent: () -> Unit, group: GroupSession? = null,
-                      features: Set<String>? = null, most: Int = 20, page: List<JSONObject> = emptyList(), deliver: (suspend (Draft) -> Unit)? = null, report: (String?) -> Unit) {
+                      features: Set<String>? = null, most: Int = 20, page: List<JSONObject> = emptyList(), deliver: (suspend (Draft) -> Unit)? = null,
+                      change: Changing? = null, show: (String) -> Unit = {}, report: (String?) -> Unit) {
     var draft by draftState
+    val fieldState = fieldDraft(draftState, change)
+    var field by fieldState
     var sending by remember(id) { mutableStateOf(false) }
     var attaching by remember(id) { mutableStateOf(false) }
     val enabled by rememberUpdatedState(state.optBoolean("enabled"))
+    // A message can be changed also where nothing new can be written.
+    val writes = enabled || change != null
     val submitted by rememberUpdatedState(onSent)
     val paused = !sending && draft.pending.isNotEmpty()
     val scope = rememberCoroutineScope()
@@ -40,7 +45,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     fun tooLong(draft: Draft) = if (state.has("max_characters"))
         draft.body.codePointCount(0, draft.body.length) > state.optInt("max_characters")
         else draft.text.toByteArray().size > state.optInt("max_text_bytes", 32768)
-    val overLimit = remember(draft.text) { tooLong(draft) }
+    val overLimit = remember(field.text) { tooLong(field) }
     var editor by remember { mutableStateOf<EditText?>(null) }
     // Where the cursor is, or -1 while text is selected.
     var cursor by remember(id) { mutableIntStateOf(-1) }
@@ -52,13 +57,15 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     var looking by remember(id) { mutableStateOf<java.io.File?>(null) }
     val edits = remember(id) { Edits() }
     val emoji = remember(id) { EmojiPanelState() }
-    LaunchedEffect(draft.reply?.quote) {
-        if (draft.reply != null) {
-            editor?.let { field ->
-                field.requestFocus()
-                field.context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-                    ?.showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
-            }
+    LaunchedEffect(draft.reply?.quote, change) {
+        if (draft.reply == null && change == null) return@LaunchedEffect
+        val field = editor ?: return@LaunchedEffect
+        // Chosen in the message's menu: that is still closing, and the keyboard only comes to the window in front.
+        kotlinx.coroutines.withTimeoutOrNull(1000) { while (!field.hasWindowFocus()) kotlinx.coroutines.delay(16) }
+        if (emoji.open) emoji.toggle(field) else {
+            field.requestFocus()
+            field.context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                ?.showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
         }
     }
     fun failure(e: Exception) {
@@ -95,8 +102,12 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         draft = draft.submit()
         // Clear synchronously: text typed before the next composition belongs
         // to the next message, even on a slow send.
-        editor?.replaceBody("")
+        if (change == null) editor?.replaceBody("")
         drain()
+    }
+    fun save(change: Changing) {
+        report(null)
+        scope.launch { change.save(id, group)?.let(report) }
     }
     val context = androidx.compose.ui.platform.LocalContext.current
     fun take(given: GivenPictures, look: Boolean = false) {
@@ -136,8 +147,10 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         if (features == null || "file" in features) ::takeFiles else null, report, state.string("files_note")) { take(GivenPictures(it, Unit), look = true) }
     if (looking != null) SendPreview(draftState, looking, edits, overLimit, formats, { looking = null },
         if (enabled && reading == 0 && !paused) ({ looking = null; submit() }) else null)
-    val voice = rememberVoiceInput(id, draftState, features == null || "voice" in features, enabled && reading == 0 && !paused,
+    val voice = rememberVoiceInput(id, draftState, change == null && (features == null || "voice" in features), change == null && enabled && reading == 0 && !paused,
         report, ::submit)
+    // One thing at a time: a recording ends, and waits like the draft.
+    LaunchedEffect(change) { if (change != null) voice.keep() }
     if (group == null && features == null && deliver == null) TellTyping(id, draftState, voice)
     // Everything that belongs to the message is in one floating part, with the round button beside its last row.
     Box(Modifier.fillMaxWidth().keepClear().padding(bottom = Sizes.fieldBottom)) {
@@ -146,7 +159,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         .floating(androidx.compose.foundation.shape.RoundedCornerShape(Sizes.fieldCorner)))
     Column {
     Column(Modifier.fillMaxWidth().padding(start = Sizes.fieldSide, end = end)) {
-    if (paused) {
+    if (paused && change == null) {
         val first = draft.pending.first()
         Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(first.body.ifBlank { first.files.firstOrNull()?.let(::fileLabel) ?: "Pending message" },
@@ -159,7 +172,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         }
     }
     state.string("note").takeIf { it.isNotBlank() }?.let { Text(it, Modifier.padding(10.dp), fontSize = 13.sp) }
-    draft.reply?.let { reply ->
+    if (change != null) ChangingRow(change, show) else draft.reply?.let { reply ->
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 5.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.input_reply), "Replying to", Modifier.size(26.dp), tint = colors.primary)
@@ -173,9 +186,9 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
             }
         }
     }
-    if (group != null || features != null && "mention" in features) MentionChoices(id, group, draft.body, cursor, editor) { draft = draft.mentioning(it) }
+    if (group != null || change == null && features != null && "mention" in features) MentionChoices(id, group, field.body, cursor, editor) { field = field.mentioning(it) }
     if (overLimit) Text("Message is too long.", Modifier.padding(8.dp), color = colors.error)
-    if ((draft.files.isNotEmpty() || reading > 0) && !voice.holds) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (change == null && (draft.files.isNotEmpty() || reading > 0) && !voice.holds) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         draft.files.forEach { file ->
             val shown = if (isSeen(file)) rememberStill(file, 256) else null
             val remove = { draft = draft.withFiles(draft.files - file) }
@@ -199,13 +212,13 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     // A recording is drawn 28 from the end of its row to the middle of the button.
     Box(Modifier.padding(end = 1.dp)) { VoiceRow(voice) { Row(Modifier.fillMaxWidth().padding(start = Sizes.fieldSide, end = Sizes.fieldSide - 1.dp), verticalAlignment = Alignment.Bottom) {
         Row(Modifier.weight(1f).underVoice(voice).padding(start = 2.dp, end = 6.dp), verticalAlignment = Alignment.Bottom) {
-        Box(Modifier.size(Sizes.field)) { TelegramButton(if (emoji.open) R.drawable.input_keyboard else R.drawable.input_smile, if (emoji.open) "Keyboard" else "Emoji", Tones.fieldIcon.now, enabled) { emoji.toggle(editor) } }
+        Box(Modifier.size(Sizes.field)) { TelegramButton(if (emoji.open) R.drawable.input_keyboard else R.drawable.input_smile, if (emoji.open) "Keyboard" else "Emoji", Tones.fieldIcon.now, writes) { emoji.toggle(editor) } }
         Spacer(Modifier.width(6.dp))
-        MessageEditor(draftState, state.string("placeholder"), enabled, least = Sizes.field, formats = formats, take = { take(it) }) { field ->
-            editor = field
-            (field as? MessageField)?.moved = { cursor = it }
+        MessageEditor(fieldState, state.string("placeholder"), writes, least = Sizes.field, formats = formats, take = if (change != null) null else ({ take(it) })) {
+            editor = it
+            (it as? MessageField)?.moved = { cursor = it }
         }
-        if (!attaches) Spacer(Modifier.width(12.dp)) else Box(Modifier.size(Sizes.field)) { TelegramButton(R.drawable.input_attach, "Attach files", Tones.fieldIcon.now,
+        if (!attaches || change != null) Spacer(Modifier.width(12.dp)) else Box(Modifier.size(Sizes.field)) { TelegramButton(R.drawable.input_attach, "Attach files", Tones.fieldIcon.now,
             enabled) {
             report(null)
             editor?.let { it.context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(it.windowToken, 0) }
@@ -214,13 +227,15 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         } }
         }
         val sends = enabled && reading == 0 && !paused && !overLimit && !draft.empty && !voice.busy
-        Box(Modifier.size(Sizes.field)) { VoiceOrSend(voice, draft.empty, sends) {
-            TelegramButton(R.drawable.send_plane_24, state.string("send_label").ifBlank { "Send" }, androidx.compose.ui.graphics.Color.White, sends, sendOnRelease = true, onClick = voice::sendDraft)
+        val saves = change != null && !change.saving && !overLimit && !field.empty
+        Box(Modifier.size(Sizes.field)) { VoiceOrSend(voice, change == null && draft.empty, if (change != null) saves else sends) {
+            if (change != null) TelegramButton(R.drawable.input_done, "Save", androidx.compose.ui.graphics.Color.White, saves) { save(change) }
+            else TelegramButton(R.drawable.send_plane_24, state.string("send_label").ifBlank { "Send" }, androidx.compose.ui.graphics.Color.White, sends, sendOnRelease = true, onClick = voice::sendDraft)
         } }
     } } }
     }
     }
-    EmojiPanel(emoji, editor, enabled, report, stickerSender(id, group != null, features, enabled && deliver == null, report) { submitted() })
+    EmojiPanel(emoji, editor, writes, report, stickerSender(id, group != null, features, enabled && deliver == null, report) { submitted() }.takeIf { change == null })
 }
 
 internal fun isPicture(file: java.io.File) = file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic", "gif")

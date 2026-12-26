@@ -295,7 +295,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
                 if (canUndo) TelegramButton(R.drawable.chats_undo, "Undo earlier assistant changes", enabled = enabled) { undo = true }
                 TelegramButton(R.drawable.msg_settings, "Assistant settings", enabled = !thinking && !busy) { settings = true }
             }
-            Box(Modifier.fillMaxWidth().weight(1f).background(chatBackdrop())) {
+            Box(Modifier.fillMaxWidth().weight(1f).chatBackground(window = true)) {
                 ChatPattern()
                 val list = rememberLazyListState()
                 LaunchedEffect(session.turns.size, session.lines.size, status, session.notice) { list.scrollToItem(0) }

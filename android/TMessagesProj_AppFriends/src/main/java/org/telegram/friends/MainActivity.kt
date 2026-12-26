@@ -162,6 +162,7 @@ private sealed interface Page {
     data object Updates : Page
     data object Appearance : Page
     data object Cities : Page
+    data object ChatBackground : Page
     data class NewGroup(val account: String) : Page
     data class Group(val account: String, val id: String, val highlight: String? = null) : Page
     data class Chat(val id: String, val highlight: String? = null) : Page
@@ -194,6 +195,7 @@ private sealed interface Page {
         Updates -> "App updates"
         Appearance -> "Appearance"
         Cities -> "City"
+        ChatBackground -> "Chat background"
         is NewGroup -> "New group"
         is Group -> "Group chat"
         is Chat -> if (isChannelRef(id)) "Feedback channel" else "Chat"
@@ -520,7 +522,7 @@ private fun MessengerScreens() {
             is Page.Folders -> { dismissInput(); page = current.from }
             is Page.LinkedApps -> { dismissInput(); page = current.from }
             Page.Appearance, Page.Updates, Page.Notifications, Page.Storage, Page.Privacy, Page.Lock, Page.Calls, Page.Mesh, Page.PhoneAssistant -> page = Page.Settings
-            Page.Cities -> page = Page.Appearance
+            Page.Cities, Page.ChatBackground -> page = Page.Appearance
             Page.AddFriends, is Page.NewGroup -> leave()
             else -> home()
         }
@@ -570,7 +572,7 @@ private fun MessengerScreens() {
                 val to = after.page
                 if (from == Page.Chats && to == Page.Chats) after.over == null ||
                     folders.state?.let { now -> now.named(before.over)?.let { inner -> now.above(inner).any { it.id == after.over } } } == true
-                    else to == Page.Chats || from == Page.Cities || to == Page.Contacts && from != Page.Chats ||
+                    else to == Page.Chats || from == Page.Cities || from == Page.ChatBackground || to == Page.Contacts && from != Page.Chats ||
                     (to == (from as? Page.Details)?.from) ||
                     (to == (from as? Page.GroupInfo)?.from) ||
                     (to == (from as? Page.Person)?.from) ||
@@ -648,7 +650,8 @@ private fun MessengerScreens() {
                     Page.PhoneAssistant -> key(account) { PhoneAssistantSettings(account, back) }
                     Page.Storage -> key(account) { StorageSettings(settingsData, back) }
                     Page.Updates -> UpdateScreen(back)
-                    Page.Appearance -> AppearanceScreen(back) { page = Page.Cities }
+                    Page.Appearance -> AppearanceScreen(back, { page = Page.ChatBackground }) { page = Page.Cities }
+                    Page.ChatBackground -> ChatBackgroundScreen(back)
                     Page.Cities -> CityScreen(back)
                     is Page.ShareTo -> key(current.given) {
                         ShareTo(current.given, library, home) {

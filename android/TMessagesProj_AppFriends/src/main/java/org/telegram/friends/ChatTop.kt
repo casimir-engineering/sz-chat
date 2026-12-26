@@ -1,6 +1,5 @@
 package org.telegram.friends
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,8 +32,9 @@ internal fun ChatPage(over: OverChat, content: @Composable ColumnScope.() -> Uni
     val density = LocalDensity.current
     over.clock = with(density) { WindowInsets.safeDrawing.getTop(density).toDp() }
     over.edge = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
-    Box(Modifier.fillMaxSize().background(chatBackdrop())) {
+    Box(Modifier.fillMaxSize().chatBackground()) {
         ChatPattern()
+        ClockOnPhoto(over)
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), content = content)
     }
 }

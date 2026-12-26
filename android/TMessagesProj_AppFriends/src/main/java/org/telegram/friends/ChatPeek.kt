@@ -206,7 +206,7 @@ private fun ColumnScope.PeekMessages(row: JSONObject, ready: Boolean, account: S
         }
     }
     HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-    Box(Modifier.fillMaxWidth().weight(1f).background(chatBackdrop())) {
+    Box(Modifier.fillMaxWidth().weight(1f).chatBackground()) {
         ChatPattern()
         val rows = remember(data) {
             withAlbums(if (data == null) emptyList() else if (group != null) groupBubbles(data) else data.entries("items").asReversed())

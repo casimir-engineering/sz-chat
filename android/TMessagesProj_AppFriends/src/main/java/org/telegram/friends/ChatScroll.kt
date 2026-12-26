@@ -312,8 +312,8 @@ internal fun unmarked(items: List<JSONObject>, quiet: String?) = if (quiet == nu
 @Composable
 internal fun EarlierRow(earlier: Earlier) {
     Box(Modifier.fillMaxWidth().height(48.dp), Alignment.Center) {
-        if (earlier.failed) TextButton({ earlier.failed = false }) { Text("Show earlier messages") }
-        else CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+        if (earlier.failed) TextButton({ earlier.failed = false }, Modifier.onPhoto()) { Text("Show earlier messages") }
+        else CircularProgressIndicator(Modifier.onPhoto().size(22.dp), strokeWidth = 2.dp)
     }
 }
 

@@ -50,7 +50,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     var pending by remember(id, ownerId, ready) { mutableStateOf<PendingAction?>(null) }
     var advancedItem by remember(id, ownerId, ready) { mutableStateOf<String?>(null) }
     var forward by remember(id, ownerId, ready) { mutableStateOf<List<Forwarded>?>(null) }
-    var editing by remember(id, ownerId, ready) { mutableStateOf<JSONObject?>(null) }
+    val change = Changes.of(ownerId, id)
     var deleting by remember(id, ownerId, ready) { mutableStateOf<Set<String>?>(null) }
     var picked by remember(id, ownerId, ready) { mutableStateOf(emptySet<String>()) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -135,12 +135,6 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
             try { FriendsHost.call(kind, fields.put("conversation_id", id)) }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { error = failure }
-        }
-    }
-    editing?.let { item ->
-        EditMessage(copyText(item), composer?.optInt("max_text_bytes", 32768) ?: 32768,
-            if (channel == null) Int.MAX_VALUE else CHANNEL_CHARACTERS, { editing = null }) { text ->
-            FriendsHost.call("edit_message", JSONObject().put("conversation_id", id).put("item_id", item.string("item_id")).put("text", text))
         }
     }
     deleting?.let { items ->
@@ -261,7 +255,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                             Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
                             if (isAppRef(id)) ({ showPerson(PersonRef(id, it.string("sender_id"), it.string("sender"), it.optJSONObject("sender_avatar"))) }) else null, jump) { item, inAlbum ->
                             MessageBubble(
-                                item, { advancedItem = item.string("item_id") }, data != null, composer?.optBoolean("enabled") == true && can("quote"),
+                                item, { advancedItem = item.string("item_id") }, data != null, change == null && composer?.optBoolean("enabled") == true && can("quote"),
                                 modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
                                 inAlbum = inAlbum,
                                 onInfo = if (data != null && !linked) messageInfoAction(HistoryScope(direct = id), item) else null,
@@ -295,7 +289,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 onAction = { action ->
                                     val command = messageCommand(item, action)
                                     when {
-                                        action.string("action") == "edit_message" -> editing = item
+                                        action.string("action") == "edit_message" -> { search.edit(null); Changes.begin(ownerId, id, item) }
                                         action.string("action") == "load_item" -> scope.launch {
                                             try { FriendsHost.call("load_item", JSONObject().put("conversation_id", id).put("item_id", item.string("item_id"))) }
                                             catch (cancel: CancellationException) { throw cancel }
@@ -343,15 +337,15 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
         OverChatColumn(over) {
             error?.let { Text(it, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(12.dp), color = MaterialTheme.colorScheme.error) }
             Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
-                if (!search.visible) channel?.AnswerNote(remember(data, draft.value.quoted) {
+                if (!search.visible && change == null) channel?.AnswerNote(remember(data, draft.value.quoted) {
                     draft.value.quoted?.let { quoted -> data?.entries("items")?.firstOrNull { it.string("item_id") == quoted } }
                 }, answer)
                 if (!search.visible) NeedsYouLine(id)
             }
-            if (!search.visible && composer?.optBoolean("visible") == true) Composer(id, draft, composer, {
+            if (!search.visible && composer != null && (change != null || composer.optBoolean("visible"))) Composer(id, draft, composer, {
                 anchor = null
                 sent++
-            }, features = features.takeIf { linked }, page = data?.entries("items").orEmpty()) { error = it }
+            }, features = features.takeIf { linked }, page = data?.entries("items").orEmpty(), change = change, show = jump) { error = it }
             if (search.visible) SearchControls(search)
         }
     }

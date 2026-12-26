@@ -23,10 +23,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.PopupProperties
@@ -249,42 +245,6 @@ internal fun ForwardDialog(messages: List<Forwarded>, close: () -> Unit, success
             }) { Text(if (sending) "Sending…" else "Forward") }
         },
     )
-}
-
-@Composable
-internal fun EditMessage(text: String, limit: Int, characters: Int = Int.MAX_VALUE, close: () -> Unit, save: suspend (String) -> Unit) {
-    var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
-    val next = field.text
-    val focus = remember { FocusRequester() }
-    var busy by remember { mutableStateOf(false) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    val tooLong = next.toByteArray().size > limit || next.codePointCount(0, next.length) > characters
-    AlertDialog(onDismissRequest = { if (!busy) close() },
-        title = { Text("Edit message") },
-        text = {
-            Column {
-                OutlinedTextField(field, { field = it }, enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).focusRequester(focus))
-                LaunchedEffect(Unit) { focus.requestFocus() }
-                (if (tooLong) "Message is too long." else failure)?.let {
-                    Text(it, Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error)
-                }
-            }
-        },
-        dismissButton = { TextButton(enabled = !busy, onClick = close) { Text("Cancel") } },
-        confirmButton = {
-            TextButton(enabled = !busy && !tooLong && next.isNotBlank() && next.trim() != text.trim(), onClick = {
-                busy = true
-                failure = null
-                scope.launch {
-                    try { save(next.trim()); close() }
-                    catch (cancel: CancellationException) { throw cancel }
-                    catch (e: Exception) { failure = e.message ?: "Couldn’t change this message. Try again." }
-                    finally { busy = false }
-                }
-            }) { Text("Save") }
-        })
 }
 
 @Composable

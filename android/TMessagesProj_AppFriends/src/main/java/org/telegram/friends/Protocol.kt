@@ -36,18 +36,20 @@ class Draft(
     internal val quoted: String? = null,
     // Whom the person chose after an @, where in the body.
     internal val mentions: List<Mention> = emptyList(),
+    // The words of a sent message: nothing in them is taken for a quote.
+    private val plain: Boolean = false,
 ) {
     // Persist the exact wire text including the quote, so a restored retry never
     // changes either its payload or its idempotency token.
-    internal val reply = splitReply(text)
+    internal val reply = if (plain) null else splitReply(text)
     val body get() = reply?.body ?: text
     val empty get() = body.isBlank() && files.isEmpty()
 
     internal val blank get() = text.isEmpty() && files.isEmpty()
     fun withBody(value: String) = if (value == body) this else Draft(replyText(reply?.quote, value), files, pending = pending, quoted = quoted,
-        mentions = moved(mentions, body, value))
+        mentions = moved(mentions, body, value), plain = plain)
     fun replyingTo(value: String?, item: String? = null) = Draft(replyText(value, body), files, pending = pending, quoted = item, mentions = mentions)
-    internal fun mentioning(who: Mention) = Draft(text, files, pending = pending, quoted = quoted, mentions = mentions.filter { it.at != who.at } + who)
+    internal fun mentioning(who: Mention) = Draft(text, files, pending = pending, quoted = quoted, mentions = mentions.filter { it.at != who.at } + who, plain = plain)
     internal fun withFiles(next: List<File>) = Draft(text, next, pending = pending, quoted = quoted, mentions = mentions)
 
     internal fun submit(): Draft {

@@ -58,7 +58,8 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
             notice = null
         }
     }
-    var editing by remember { mutableStateOf<JSONObject?>(null) }
+    val account = (feed as? GroupFeed)?.account.orEmpty()
+    val change = Changes.of(account, id)
     var pending by remember { mutableStateOf<PendingAction?>(null) }
     var picked by remember(id) { mutableStateOf(emptySet<String>()) }
     val context = LocalContext.current
@@ -190,7 +191,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when {
-                feed == null -> Text("Group unavailable", Modifier.align(Alignment.Center))
+                feed == null -> Text("Group unavailable", Modifier.align(Alignment.Center).onPhoto())
                 feed.failure -> Button(onClick = { feed.revision++ }, Modifier.align(Alignment.Center)) { Text("Retry") }
                 data == null -> Unit
                 !place.ready -> Unit
@@ -210,7 +211,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                             if (isNewLine(row)) { NewMessagesLine(); return@items }
                             AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE, Modifier.animateItem(null, tween(160), null),
                                 { showPerson(PersonRef("group:$id", it.string("sender_id"), it.string("sender"), null)) }, jump) { item, inAlbum ->
-                            MessageBubble(item, info, true, send, inAlbum = inAlbum,
+                            MessageBubble(item, info, true, send && change == null, inAlbum = inAlbum,
                                 onFile = files.tap(item) { messages.asReversed() },
                                 onQuote = jump,
                                 found = found,
@@ -234,7 +235,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                 selected = if (chosen.isEmpty()) null else item.string("item_id") in picked,
                                 onAction = { action ->
                                     val command = messageCommand(item, action)
-                                    if (action.string("action") == "edit_message") editing = item
+                                    if (action.string("action") == "edit_message") { search.edit(null); Changes.begin(account, id, item) }
                                     else if (action.string("action") in setOf("open", "open_file")) files.open(item, messages.asReversed())
                                     // Only gets what the person tapped.
                                     else if (command?.name == "accept_offer") transfer(command, "Couldn’t download this. Try again.")
@@ -262,7 +263,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
         }
         OverChatColumn(over) {
             error?.let { Text(it, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(12.dp), color = MaterialTheme.colorScheme.error) }
-            if (!search.visible && send && feed != null) Composer(id, draft, composer, { sent++ }, feed, sendable, page = history) { error = it }
+            if (!search.visible && send && feed != null) Composer(id, draft, composer, { sent++ }, feed, sendable, page = history, change = change, show = jump) { error = it }
             else if (!search.visible) ended?.let { ChatNote(it, Modifier.keepClear()) }
         if (invited) Row(Modifier.fillMaxWidth().keepClear().padding(Sizes.fieldSide).floating(RoundedCornerShape(Sizes.capsuleCorner)).padding(horizontal = 10.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -275,11 +276,6 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     if (decline && invited) AlertDialog(onDismissRequest = { decline = false }, title = { Text("Decline group invitation?") }, text = { Text(if (distributed(data)) "You won’t join this group." else "The group can’t start unless everyone joins.") },
         confirmButton = { TextButton(onClick = { decline = false; perform { feed.answer(false) } }) { Text("Decline") } },
         dismissButton = { TextButton(onClick = { decline = false }) { Text("Cancel") } })
-    editing?.let { item ->
-        EditMessage(copyText(item), GROUP_BYTES, close = { editing = null }) { text ->
-            checkNotNull(feed).change("edit_message", item.string("item_id"), JSONObject().put("text", text))
-        }
-    }
     pending?.let { operation ->
         ActionConfirmation(operation, { pending = null }) {
             pending = null
