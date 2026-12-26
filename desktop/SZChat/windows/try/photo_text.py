@@ -121,6 +121,16 @@ def _():
     keyboard.send_keys("{ESC}")
 
 
+
+@step("after a pause")
+def _():
+    time.sleep(1)
+    keyboard.send_keys("{ESC}")
+    time.sleep(150)
+    look(picture("later.jpg", ["The last bus goes at eleven"]))
+    keyboard.send_keys("{ESC}")
+
+
 bo.stop()
 say("FAILED: " + ", ".join(failed) if failed else "all steps done")
 os._exit(0)
