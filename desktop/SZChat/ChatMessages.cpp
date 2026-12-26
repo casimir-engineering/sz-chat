@@ -88,20 +88,21 @@ void ChatWindow::State::copyItems(const QStringList &keys) {
 	if (!picked.keys.isEmpty()) stopPicking();
 }
 
-void ChatWindow::State::openFile(const QString &path) {
-	if (path.isEmpty()) return notify(tr("This file is no longer on this Mac."));
-	auto photos = QStringList();
-	auto items = QHash<QString, QJsonObject>();
+// The photos of the open chat that are here. The one with this key counts too while only its small copy is.
+ChatWindow::State::Photos ChatWindow::State::photosHere(const QString &key, const QString &little) {
+	auto result = Photos();
 	for (const auto value : shownItems()) {
-		const auto item = itemWith(itemKey(value.toObject()));
-		const auto each = filePath(item);
-		if (!ChatPreview::isPicture(QFileInfo(each).suffix())) continue;
-		photos.append(each);
-		items.insert(each, item);
+		const auto one = itemKey(value.toObject());
+		const auto item = itemWith(one);
+		const auto each = !key.isEmpty() && one == key ? little : filePath(item);
+		if (!ChatPreview::isPicture(QFileInfo(each).suffix()) && each != little) continue;
+		if (each.isEmpty()) continue;
+		result.paths.append(each);
+		result.items->insert(each, item);
 	}
-	auto choices = QList<ChatPreview::Choice>();
-	if (items.contains(path)) choices = {
-		{ u"savePhoto"_q, tr("Save as…"), [=, this](QDialog *over, const QString &shown) { saveFile(items.value(shown), over); } },
+	const auto items = result.items;
+	result.choices = {
+		{ u"savePhoto"_q, tr("Save as…"), [=, this](QDialog *over, const QString &shown) { saveFile(items->value(shown), over); } },
 		{ u"sharePhoto"_q, tr("Share…"), [=, this](QDialog *over, const QString &shown) {
 			if (!ChatPreview::share(over, shown)) notify(tr("This file is no longer on this Mac."));
 		} },
@@ -109,12 +110,51 @@ void ChatWindow::State::openFile(const QString &path) {
 			// The photo can stay open while the person goes on to another chat.
 			if (chat != id) return notify(tr("Open the photo’s chat again to forward it."));
 			over->close();
-			forward({ itemKey(items.value(shown)) });
+			forward({ itemKey(items->value(shown)) });
 		} },
 	};
-	if (ChatPreview::show(w, path, {}, photos, choices) || ChatPreview::open(path)) return;
+	return result;
+}
+
+void ChatWindow::State::openFile(const QString &path) {
+	if (path.isEmpty()) return notify(tr("This file is no longer on this Mac."));
+	const auto photos = photosHere();
+	const auto choices = photos.items->contains(path) ? photos.choices : QList<ChatPreview::Choice>();
+	if (ChatPreview::show(w, path, {}, photos.paths, choices) || ChatPreview::open(path)) return;
 	notify(QFileInfo::exists(path) ? tr("SZ Chat can’t open this kind of file. Use Save as… to keep a copy.")
 		: tr("This file is no longer on this Mac."));
+}
+
+// Whoever clicks a picture wants to see it: its small copy at once, and the picture itself there as soon as it is here.
+void ChatWindow::State::openComing(const QJsonObject &item) {
+	const auto little = str(obj(item, "thumbnail"), "path");
+	const auto media = str(item, "media");
+	if (little.isEmpty() || !filePath(item).isEmpty() || flag(item, "sticker") || media == u"video" || media == u"voice") return;
+	const auto key = itemKey(item);
+	const auto name = str(obj(item, "file"), "name");
+	const auto photos = photosHere(key, little);
+	auto window = ChatPreview::coming(w, little, name.isEmpty() ? tr("Picture") : name, tr("Loading the full picture…"), photos.paths, photos.choices);
+	if (window.arrived) comingPhotos.insert(key, { std::move(window), photos.items });
+}
+
+void ChatWindow::State::bringPhoto(const QString &key, const QJsonObject &item) {
+	const auto photo = comingPhotos.constFind(key);
+	if (photo == comingPhotos.cend()) return;
+	const auto path = filePath(item);
+	if (!path.isEmpty()) {
+		photo->items->insert(path, item);
+		const auto arrived = photo->window.arrived;
+		comingPhotos.erase(photo);
+		return arrived(path);
+	}
+	// Offered again, so it isn’t on its way any more. A second click in the chat opens it anew.
+	for (const auto value : item[u"actions"].toArray()) {
+		const auto command = value[u"action"].toString();
+		if (command != u"accept_offer" && command != u"fetch_from_device" && command != u"fetch_from_friend") continue;
+		const auto note = photo->window.note;
+		comingPhotos.erase(photo);
+		return note(tr("Couldn’t load the full picture."));
+	}
 }
 
 void ChatWindow::State::saveFile(const QJsonObject &item, QWidget *over) {
