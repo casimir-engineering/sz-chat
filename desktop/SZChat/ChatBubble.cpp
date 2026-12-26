@@ -631,18 +631,23 @@ private:
 
 class PictureBox final : public QAbstractButton, public ChatHide::Personal {
 public:
-	PictureBox(QPixmap picture, QSize size, const QString &name, bool clear, Place place = {}, bool play = false, const QString &about = {})
-	: _picture(std::move(picture)), _clear(clear), _place(std::move(place)), _play(play), _about(about) {
+	PictureBox(QPixmap picture, QSize size, const QString &name, bool clear, Place place = {}, bool play = false, const QString &about = {}, const QString &small = {})
+	: _picture(std::move(picture)), _clear(clear), _place(std::move(place)), _play(play), _about(about), _small(small) {
 		setObjectName(u"messagePicture"_q);
 		setAccessibleName(name);
 		setFixedSize(size);
-		if (_place.state != Place::State::Here && _place.offer.isEmpty()) return;
+		if (_place.state != Place::State::Here && _place.offer.isEmpty() && _small.isEmpty()) return;
 		setCursor(Qt::PointingHandCursor);
 		setFocusPolicy(Qt::TabFocus);
 	}
 
 	[[nodiscard]] bool here() const {
 		return _place.state == Place::State::Here;
+	}
+
+	// The small copy, while the picture itself isn’t here.
+	[[nodiscard]] QString small() const {
+		return _small;
 	}
 
 	// One of several in a frame, which it fills.
@@ -727,7 +732,7 @@ private:
 	bool _clear = false;
 	Place _place;
 	bool _play = false;
-	QString _about;
+	QString _about, _small;
 	bool _tile = false, _picking = false, _picked = false;
 
 };
@@ -963,7 +968,8 @@ QWidget *picture(const QJsonObject &item, int limit, const Place &place, bool st
 		if (place.state == Place::State::Here && flag(progress, "determinate")) about = QString::number(qRound(100 * progress[u"fraction"].toDouble())) + u'%';
 		for (const auto value : item[u"reactions"].toArray()) about += (about.isEmpty() ? QString() : u" "_q) + str(value.toObject(), "emoji");
 	}
-	const auto result = new PictureBox(empty ? QPixmap() : image, size, spoken, clear, place, video && !flag(item, "too_big"), about);
+	const auto result = new PictureBox(empty ? QPixmap() : image, size, spoken, clear, place, video && !flag(item, "too_big"), about,
+		full || empty || video ? QString() : str(small, "path"));
 	if (!tile.isEmpty()) result->setTile(tile);
 	return result;
 }
@@ -1273,10 +1279,14 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		if (box) QObject::connect(box, &QAbstractButton::clicked, card, [=] {
 			if (tile && options.picking) {
 				action(u"pick"_q, {});
-			} else if (box->here()) {
-				if (!sticker) action(u"open_file"_q, {{ u"path"_q, path }});
-			} else if (const auto offer = box->take(); !offer.isEmpty()) {
+			} else if (sticker) {
+				if (const auto offer = box->here() ? QJsonObject() : box->take(); !offer.isEmpty()) action(str(offer, "action"), offer);
+			} else if (box->here() && (!path.isEmpty() || box->small().isEmpty())) {
+				action(u"open_file"_q, {{ u"path"_q, path }});
+			} else if (const auto offer = box->here() ? QJsonObject() : box->take(); !offer.isEmpty()) {
 				action(str(offer, "action"), offer);
+			} else if (!box->small().isEmpty()) {
+				action(u"open_small"_q, {{ u"path"_q, box->small() }});
 			}
 		});
 	} else if (file && ChatVoice::available() && (str(item, "media") == u"voice" || voiceName(str(obj(item, "file"), "name")))) {

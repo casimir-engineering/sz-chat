@@ -637,6 +637,9 @@ private:
 	void listFolders(QListWidget *list, const std::function<bool(const QString&)> &fits);
 	ChatUi::Avatar *folderPicture(const QString &folder, int size) const;
 	void assistant();
+	void assistantHere();
+	void rememberAgent() const;
+	[[nodiscard]] QString lastAgent() const;
 	void buildAssistantPage();
 	void assistantSettings();
 	void assistantContext();
@@ -784,6 +787,7 @@ private:
 	QLineEdit *search = nullptr;
 	QStackedWidget *sidebar = nullptr;
 	QPushButton *findButton = nullptr;
+	QPushButton *askButton = nullptr;
 	QAbstractButton *latest = nullptr;
 	// Where the new messages of the open chat begin.
 	struct {

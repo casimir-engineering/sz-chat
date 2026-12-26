@@ -379,6 +379,10 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	findButton = iconButton(u"findMessages"_q, tr("Search this chat"), u"search"_q);
 	connect(findButton, &QPushButton::clicked, this, [this] { findMessages(); });
 	top->addWidget(findButton);
+	askButton = iconButton(u"assistantHere"_q, tr("Ask the assistant about this chat"), u"bot"_q);
+	askButton->hide();
+	connect(askButton, &QPushButton::clicked, this, &State::assistantHere);
+	top->addWidget(askButton);
 	dial = iconButton(u"call"_q, tr("Call"), u"call"_q);
 	dial->hide();
 	connect(dial, &QPushButton::clicked, this, &State::beginCall);

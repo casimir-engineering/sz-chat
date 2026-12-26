@@ -54,6 +54,9 @@ public:
 	Rights() = default;
 	Rights(const QString &account, const QString &agent);
 	static void forget(const QString &account, const QString &agent = {});
+	// The agent used last. It is there again after a restart.
+	static void setLast(const QString &account, const QString &agent);
+	[[nodiscard]] static bool isLast(const QString &account, const QString &agent);
 
 	// The access was given for names and whole conversations. Earlier it was less.
 	[[nodiscard]] bool reads() const;
@@ -237,6 +240,7 @@ struct ChatWindow::State::Agent final : public QObject {
 	void settings();
 	// Which chats, and for how long. `lasting`: what the person came for. They can change it there.
 	void access(bool lasting, QWidget *over = nullptr, std::function<void()> done = nullptr);
+	void readOnce(const QString &chat);
 	// `wider`: the person chose all chats or a folder, knowing that this includes linked apps.
 	void save(const QString &name, const QString &model, const ChatAgent::Access &next, bool wider, std::function<void(bool)> done);
 

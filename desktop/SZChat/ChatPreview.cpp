@@ -698,7 +698,7 @@ bool show(QWidget *parent, const QString &path, const QString &title, const QStr
 		addPhoto(dialog, layout, image, bytes, path, all, choices);
 		dialog->resize(940, 680);
 	}
-	if (title.isEmpty()) {
+	if (title.isEmpty() || !all.isEmpty()) {
 		// A message that disappears or was deleted takes its picture along.
 		dialog->setProperty("path", path);
 		const auto gone = new QTimer(dialog);

@@ -135,6 +135,7 @@ void ChatWindow::State::showThread(
 	latest->hide();
 	fresh = {};
 	findButton->hide();
+	askButton->hide();
 	stop(profileToken);
 	stop(chatToken);
 	grouped = groupMode;
@@ -192,6 +193,9 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			|| str(conversation, "state") == u"unavailable")
 		: obj(conversation, "request").isEmpty());
 	if (findButton->isHidden() && !finder.global) closeSearch();
+	const auto row = grouped ? QJsonObject() : contact(id);
+	askButton->setVisible(supportsFolders && assistantPage && id != u"you" && !channelChat() && !flag(row, "blocked")
+		&& (grouped ? str(conversation, "state") == u"active" || str(conversation, "state") == u"unavailable" : obj(conversation, "request").isEmpty()));
 	updateDial();
 	const auto header = grouped ? conversation : obj(conversation, "header");
 	if (!str(header, "title").isEmpty()) title->setText(str(header, "title"));
@@ -536,6 +540,12 @@ void ChatWindow::State::onMessageAction(
 	if (command == u"forward") return forward({ handle });
 	if (command == u"pick") return pick(handle);
 	if (command == u"open_file") return openFile(str(offer, "path"));
+	if (command == u"open_small") {
+		const auto name = str(obj(item, "file"), "name");
+		const auto path = str(offer, "path");
+		if (!ChatPreview::show(w, path, name.isEmpty() ? tr("Picture") : name, { path })) openFile({});
+		return;
+	}
 	if (command == u"save_file") return saveFile(item);
 	if (command == u"share_file") {
 		if (!ChatPreview::share(history, str(offer, "path"))) notify(tr("This file is no longer on this Mac."));

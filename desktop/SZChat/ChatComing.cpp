@@ -64,8 +64,8 @@ Place placeOf(const QJsonObject &item, bool inPlace) {
 		if (str(coming, "state") != u"failed") return { Place::State::Coming };
 		return { Place::State::Failed, -1, str(coming, "label"), offerOf(item, u"load_item") };
 	}
-	if (!inPlace || str(item, "kind") != u"transfer" || str(item, "direction") == u"out"
-		|| flag(item, "too_big") || !filePath(item).isEmpty()) return {};
+	// One sent from another device of the person can be fetched here too.
+	if (!inPlace || str(item, "kind") != u"transfer" || flag(item, "too_big") || !filePath(item).isEmpty()) return {};
 	const auto accept = offerOf(item, u"accept_offer");
 	if (!accept.isEmpty()) return { Place::State::Waiting, -1, {}, accept };
 	if (str(item, "state") != u"receiving") return {};

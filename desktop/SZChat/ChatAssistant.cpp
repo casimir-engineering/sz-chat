@@ -61,7 +61,12 @@ void ChatWindow::State::buildAssistantPage() {
 			showTalk();
 			assistantSettings();
 		} else if (!id.isEmpty() && id != assistantAgentId) {
+			// What the next message may read was the person’s choice, not the agent’s.
+			const auto once = agent->once;
 			selectAssistantAgent(id);
+			rememberAgent();
+			agent->once = once;
+			showAccess();
 		}
 	});
 	assistantAgentChooser->setFrame(false);
@@ -118,6 +123,7 @@ void ChatWindow::State::buildAssistantPage() {
 		->addWidget(control(u"assistantChangeAccess"_q, tr("Change…"), [this] { agent->access(true); }));
 	const auto drop = iconButton(u"assistantDropContext"_q, tr("Don’t let it read these"), u"close"_q);
 	const auto next = above(talk.onceLine, assistantContextSummary, u"assistantContextSummary"_q);
+	ChatHide::personal(assistantContextSummary); // It can name a chat.
 	next->addWidget(control(u"assistantChangeContext"_q, tr("Change…"), [this] { agent->access(false); }));
 	next->addWidget(drop);
 	connect(drop, &QPushButton::clicked, this, [this] {
@@ -183,6 +189,13 @@ void ChatWindow::State::assistant() {
 	assistantComposer->setFocus();
 }
 
+// About the open chat: the next message may read all of it.
+void ChatWindow::State::assistantHere() {
+	const auto chat = grouped ? u"group:"_q + id : id;
+	assistant();
+	if (pages->currentWidget() == assistantPage) agent->readOnce(chat);
+}
+
 void ChatWindow::State::appendAssistantTurn(const QString &role, const QString &content, int turn) {
 	if (content.isEmpty()) return;
 	const auto width = std::clamp(assistantHistoryView->viewport()->width() * 3 / 4,
@@ -227,7 +240,7 @@ void ChatWindow::State::loadAssistantAgents(QString select) {
 			}
 		}
 		if (assistantAgentId.isEmpty() && !assistantAgents.isEmpty()) {
-			selectAssistantAgent(str(assistantAgents.first().toObject(), "id"));
+			selectAssistantAgent(lastAgent());
 		} else if (!assistantAgentId.isEmpty()) {
 			selectAssistantAgent(assistantAgentId);
 		}

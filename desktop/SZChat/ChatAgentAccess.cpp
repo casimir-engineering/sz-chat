@@ -89,6 +89,14 @@ void Rights::forget(const QString &account, const QString &agent) {
 	QSettings().remove(u"assistant/"_q + digest(account) + (agent.isEmpty() ? QString() : u'/' + digest(agent)));
 }
 
+void Rights::setLast(const QString &account, const QString &agent) {
+	if (!account.isEmpty() && !agent.isEmpty()) QSettings().setValue(u"assistant/%1/last"_q.arg(digest(account)), digest(agent));
+}
+
+bool Rights::isLast(const QString &account, const QString &agent) {
+	return QSettings().value(u"assistant/%1/last"_q.arg(digest(account))).toString() == digest(agent);
+}
+
 bool Rights::reads() const {
 	return !_key.isEmpty() && QSettings().value(_key + u"reads"_q).toBool();
 }
@@ -612,8 +620,21 @@ QString ChatWindow::State::Agent::reading() {
 
 QString ChatWindow::State::Agent::readingOnce() const {
 	const auto &what = working() ? given : once;
-	if (!what.some()) return {};
+	if (!what.some() || (!working() && !rights().can(u"read"_q))) return {};
+	if (!what.all && what.folders.isEmpty() && what.chats.size() == 1) {
+		if (const auto title = chats.value(*what.chats.cbegin()).title; !title.isEmpty()) {
+			return (working() ? tr("This message only: %1") : tr("Next message only: %1")).arg(legible(title));
+		}
+	}
 	const auto part = working() && what.all && without && hasLinked() && rights().linked() != Linked::Yes;
 	return (working() ? tr("This message only: %1") : tr("Next message only: %1"))
 		.arg(part ? allBut(onlyLinked(what.chats).size()) : what.summary());
+}
+
+// The person came here from this chat.
+void ChatWindow::State::Agent::readOnce(const QString &chat) {
+	refresh();
+	if (!rights().can(u"read"_q) || blocked(chat) || always(chat)) return;
+	once = { .titles = true, .excerpts = true, .chats = { chat } };
+	s->showAccess();
 }
