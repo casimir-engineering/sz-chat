@@ -101,6 +101,7 @@ struct AlbumPhoto: View {
     /// Nil while messages aren’t being selected.
     var picked: Bool?
     @State private var preview = false
+    @State private var glimpse = false
     @State private var picture: UIImage?
 
     /// How large it is, or nil where nothing of it is known.
@@ -141,11 +142,13 @@ struct AlbumPhoto: View {
             picture = video ? await FilmPicture.load(path) : await BubblePictures.load(path)
         }
         .opensFile($preview,path:message.path,name:message.name)
+        .opensGlimpse($glimpse,path:item.object("thumbnail").text("path"),name:message.name)
     }
 
     private func tap() {
         if waits { Friends.shared.call("accept_offer",["transfer_id":item.text("transfer_id")]) }
         else if MessageContent(item).path != nil { preview = true }
+        else { glimpse = true }
     }
 
     @ViewBuilder private func sign(_ sign: PicturePlace.Sign) -> some View {

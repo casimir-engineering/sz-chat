@@ -117,6 +117,16 @@ extension LocalVault {
     }
 }
 
+extension Friends {
+    /// Whether the Assistant can be asked about this chat: one of those in `AssistantSession.chats`.
+    func assistantKnows(_ id: String) -> Bool {
+        guard ready, supportsFolders, !ChannelChat.isRef(id), id != "you", !id.hasPrefix("request:") else { return false }
+        if LinkedChat.isRef(id) { return shows(id) }
+        guard let row = (groupRows + list.rows("rows")).first(where:{ $0.text("conversation_id") == id }), !row.flag("blocked"), !carrierIDs.contains(id) else { return false }
+        return GroupChat.rawID(id) == nil || ["active","invited"].contains(row.text("group_state"))
+    }
+}
+
 extension AssistantSession {
     /// Every chat the Assistant can act on: with friends, groups, and those of linked apps, also the older ones that the
     /// list leaves out. Feedback channels stay outside it.

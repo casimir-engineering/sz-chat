@@ -40,6 +40,8 @@ final class AssistantSession: ObservableObject {
     private var unsent = [String: (text: String, pictures: [PastedPicture], files: [Attachment])]()
     /// The agent whose conversation was read from this device.
     private var restored: String?
+    /// The agent was taken without knowing which one was used last.
+    private var guessed = false
     @Published private(set) var busy = false
     @Published var problem: String?
     /// The key is what stands in the way.
@@ -174,6 +176,7 @@ final class AssistantSession: ObservableObject {
         halt()
         restore(core:core)
         let token = revision
+        remember(agent,core)
         let rights = AgentRights(core,agent.id)
         let box = whole.without(rights.off), given = rights.can(.read) ? once : AssistantContext()
         let shots = pictures, chosen = files, papers = Attachment.fitting(files)
@@ -342,15 +345,52 @@ extension AssistantSession {
     func select(_ agent: AssistantProfile) {
         guard !saving, agents.contains(agent), agent != active else { return }
         // With another model or other access it is still the same conversation.
-        if agent.id != active?.id { close() } else if agent.model != active?.model { settled() }
+        if agent.id != active?.id {
+            // What may be read for the next message counts for whichever agent gets it.
+            let given = once
+            close()
+            once = given
+        } else if agent.model != active?.model { settled() }
         active = agent
     }
 
-    private func install(_ rows: [JSON]) -> Bool {
+    /// The person chose this one.
+    func pick(_ agent: AssistantProfile, core: Friends) {
+        guard !saving, agents.contains(agent) else { return }
+        select(agent)
+        remember(agent,core)
+    }
+
+    private func remember(_ agent: AssistantProfile, _ core: Friends) {
+        guessed = false
+        try? core.vault?.keep(last:agent.id)
+    }
+
+    /// The one that was picked or written to last. Versions before 69 didn't keep that, but the newest conversation tells it.
+    private func usedLast(_ core: Friends) -> AssistantProfile? {
+        guard let vault = core.vault else { return nil }
+        if let id = try? vault.last(), let agent = agents.first(where:{ $0.id == id }) { return agent }
+        func written(_ agent: AssistantProfile) -> Date? {
+            (try? FileManager.default.attributesOfItem(atPath:vault.conversation(agent.id).path))?[.modificationDate] as? Date
+        }
+        return agents.compactMap { agent in written(agent).map { (agent,$0) } }.max { $0.1 < $1.1 }?.0
+    }
+
+    /// The conversations can be looked at now, a moment after the agents came.
+    func settle(core: Friends) {
+        guard guessed, core.vault != nil else { return }
+        guessed = false
+        guard !busy, !saving, !shown, turns.isEmpty, draft.isEmpty, pictures.isEmpty, files.isEmpty, reading.isEmpty, let last = usedLast(core) else { return }
+        select(last)
+    }
+
+    private func install(_ rows: [JSON], _ core: Friends) -> Bool {
         let next = rows.compactMap(AssistantProfile.init)
         guard next.count == rows.count, !next.isEmpty, Set(next.map(\.id)).count == next.count else { return false }
         agents = next
-        select(next.first { $0.id == active?.id } ?? next[0])
+        if let now = next.first(where:{ $0.id == active?.id }) { select(now); return true }
+        guessed = core.vault == nil
+        select(usedLast(core) ?? next[0])
         return true
     }
 
@@ -360,7 +400,7 @@ extension AssistantSession {
         guard !account.isEmpty, core.ready, !saving else { return }
         core.call("assistant_agents",[:],showResultMessage:false, failure:{ _ in }) { [weak self] result in
             guard let self, core.folderAccount == account, self.epoch == existing, !self.saving else { return }
-            _ = self.install(result.rows("agents"))
+            _ = self.install(result.rows("agents"),core)
         }
     }
 
@@ -403,9 +443,9 @@ extension AssistantSession {
             if let profile = AssistantProfile(result.object("agent")) {
                 if let index = self.agents.firstIndex(where:{ $0.id == profile.id }) { self.agents[index] = profile }
                 else { self.agents.append(profile) }
-                self.select(profile)
+                self.pick(profile,core:core)
                 done(nil)
-            } else if self.install(result.rows("agents")) {
+            } else if self.install(result.rows("agents"),core) {
                 done(nil)
             } else {
                 self.disconnect()
@@ -421,6 +461,23 @@ extension LocalVault {
     func conversation(_ agent: String) -> URL {
         let name = SHA256.hash(data:context + Data(agent.utf8)).map { String(format:"%02x",$0) }.joined()
         return url.deletingLastPathComponent().appendingPathComponent("assistant-" + name)
+    }
+
+    /// Which agent was used last, sealed beside the conversations.
+    private var lastFile: URL { conversation("").appendingPathExtension("last") }
+
+    func last() throws -> String {
+        let box = try AES.GCM.SealedBox(combined:Data(contentsOf:lastFile))
+        return String(decoding:try AES.GCM.open(box,using:key,authenticating:context + Data("last".utf8)),as:UTF8.self)
+    }
+
+    func keep(last agent: String) throws {
+        guard let data = try AES.GCM.seal(Data(agent.utf8),using:key,authenticating:context + Data("last".utf8)).combined else { throw VaultError.missingBox }
+        var file = lastFile
+        try data.write(to:file,options:[.atomic,.completeFileProtection])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? file.setResourceValues(values)
     }
 
     struct Talk: Codable {

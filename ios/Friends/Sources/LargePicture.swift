@@ -50,12 +50,52 @@ struct RoundPicture<Small: View>: View {
     }
 }
 
+extension View {
+    /// Shows the small picture of a photo or video as large as the screen, while the file itself isn’t here.
+    func opensGlimpse(_ open: Binding<Bool>, path: String, name: String) -> some View {
+        background { if open.wrappedValue { Glimpse(path:path,name:name) { open.wrappedValue = false } } }
+    }
+}
+
+private struct Glimpse: View {
+    let path: String
+    let name: String
+    let closed: () -> Void
+    private struct Opened: Identifiable { let id = UUID(); let image: UIImage; let place: CGRect }
+    @State private var opened: Opened?
+    @State private var asked = false
+
+    var body: some View {
+        Color.clear
+            .onGeometryChange(for:CGRect.self) { $0.frame(in:.global) } action: { now in
+                guard !asked else { return }
+                asked = true
+                guard let small = ChatPictures.image(path,side:2048) else { closed(); return }
+                still { opened = Opened(image:small,place:now) }
+            }
+            .fullScreenCover(item:$opened) { picture in
+                LargePicture(image:picture.image,path:path,name:name,from:picture.place,change:nil,corner:11,small:true) { _ in still { opened = nil } }
+                    .onDisappear(perform:closed).modifier(FeedbackCover())
+            }
+    }
+
+    private func still(_ change: () -> Void) {
+        var plain = Transaction()
+        plain.disablesAnimations = true
+        withTransaction(plain,change)
+    }
+}
+
 private struct LargePicture: View {
     let image: UIImage
     let path: String
     let name: String
     let from: CGRect
     let change: (() -> Void)?
+    /// How round it is in its small place. Nil: a circle.
+    var corner: CGFloat?
+    /// The photo or video itself isn’t here, so there is nothing to save or share.
+    var small = false
     /// With what is to be done once it is closed.
     let closed: ((() -> Void)?) -> Void
     @State private var open = false
@@ -83,14 +123,14 @@ private struct LargePicture: View {
             let scale = min(space.size.width / max(1,image.size.width),space.size.height / max(1,image.size.height))
             let whole = CGSize(width:image.size.width * scale,height:image.size.height * scale)
             let size = open ? whole : from.size
-            let corner = open ? CGPoint(x:(space.size.width - whole.width) / 2,y:(space.size.height - whole.height) / 2 + pulled) : from.origin
+            let at = open ? CGPoint(x:(space.size.width - whole.width) / 2,y:(space.size.height - whole.height) / 2 + pulled) : from.origin
             ZStack(alignment:.topLeading) {
                 Color.black.opacity(open ? max(0.35,1 - pulled / 500) : 0)
                 if there {
                     ZoomedPhoto(image:image,pull:pull) { close() }.offset(y:pulled)
                 } else {
                     Image(uiImage:image).resizable().scaledToFill().frame(width:size.width,height:size.height)
-                        .clipShape(RoundedRectangle(cornerRadius:open ? 0 : from.width / 2)).offset(x:corner.x,y:corner.y)
+                        .clipShape(RoundedRectangle(cornerRadius:open ? 0 : corner ?? from.width / 2)).offset(x:at.x,y:at.y)
                         .onTapGesture { close() }
                 }
             }
@@ -121,17 +161,18 @@ private struct LargePicture: View {
 
     private var bottom: some View {
         VStack(spacing:10) {
+            if small { Words("Only this small preview is on this device.").font(.footnote).multilineTextAlignment(.center) }
             if saved == false {
                 Words("Couldn’t save. Allow SZ Chat to add photos in iPhone Settings → Privacy & Security → Photos.")
                     .font(.footnote).multilineTextAlignment(.center)
             }
-            HStack(spacing:0) {
+            if !small { HStack(spacing:0) {
                 control(saved == true ? "Saved to Photos" : "Save",saved == true ? "checkmark" : "square.and.arrow.down") {
                     MessageClipboard.save(picture:path) { saved = $0 }
                 }.disabled(saved == true)
                 control("Share","square.and.arrow.up") { MessageShare.open(image) }
                 if let change { control("Change picture","camera") { close(change) } }
-            }
+            } }
         }.buttonStyle(.plain).foregroundStyle(.white).padding(.horizontal,16).padding(.bottom,8).opacity(pulled > 0 ? 0 : 1)
     }
 

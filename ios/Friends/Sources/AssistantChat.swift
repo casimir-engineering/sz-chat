@@ -28,9 +28,12 @@ struct AssistantChat: View {
     private let selected: Set<String>
     /// Opened to write something at once.
     private let writing: Bool
+    /// The chat it was opened from. It may read that one for the next message, and no other that was chosen before.
+    private let from: String?
 
-    init(session: AssistantSession, selected: Set<String> = [], writing: Bool = false) {
+    init(session: AssistantSession, selected: Set<String> = [], writing: Bool = false, from: String? = nil) {
         self.session = session
+        self.from = from
         self.selected = selected
         self.writing = writing
     }
@@ -112,6 +115,7 @@ struct AssistantChat: View {
                 guard !opened else { return }
                 opened = true
                 if session.key.isEmpty { router.readKey() }
+                if let from { session.once = AssistantContext(selected:[from],titles:true,excerpts:true) }
                 if !selected.isEmpty {
                     session.once.selected.formUnion(selected)
                     session.once.titles = true
@@ -207,6 +211,13 @@ struct AssistantChat: View {
 
     private var reads: String { session.active.map { AgentRights.reading(core,$0) } ?? "" }
 
+    /// A single chat goes by its name.
+    private func words(_ access: AssistantContext) -> String {
+        guard !access.all, access.folderIDs.isEmpty, access.selected.count == 1,
+              let chat = session.chats(core).first(where:{ access.selected.contains($0.id) }) else { return access.summary }
+        return chat.title
+    }
+
     private var composer: some View {
         VStack(spacing:7) {
             // What it can read, and for how long. A tap opens the page for exactly that.
@@ -215,10 +226,10 @@ struct AssistantChat: View {
             }
             if session.using.coversChats {
                 let named = session.apart ? session.active.map { AgentRights(core,$0.id).summary(session.using,core) } : nil
-                row("This message only: " + (named ?? session.using.summary),nil)
+                row("This message only: " + (named ?? words(session.using)),nil)
             } else if can(.read), session.once.coversChats {
                 HStack(spacing:10) {
-                    row("Next message only: " + session.once.summary) { pick(false) }
+                    row("Next message only: " + words(session.once)) { pick(false) }
                     Button { session.once = AssistantContext() } label: { Image(systemName:"xmark.circle.fill").shown().foregroundStyle(Color.secondary) }
                         .accessibilityLabel("Don’t let it read these").disabled(!idle)
                 }

@@ -190,6 +190,8 @@ struct MessageBubble: View {
     /// Among those that the same person sent in a row.
     var place = RowPlacing.alone
     @State private var preview = false
+    /// Only its small picture is here, and that is what a tap shows.
+    @State private var glimpse = false
     @AppStorage(ChatLook.size) private var textSize = 17.0
     private var outgoing: Bool { item.text("direction") == "out" }
 
@@ -293,8 +295,9 @@ struct MessageBubble: View {
 
     /// Whether a file that isn’t here waits for a tap or is on its way.
     private var arrival: PicturePlace.Sign? {
-        guard !outgoing, MessageContent(item).path == nil else { return nil }
+        guard MessageContent(item).path == nil else { return nil }
         if item.rows("actions").contains(where:{ $0.text("action") == "accept_offer" }) { return .get }
+        guard !outgoing else { return nil }
         let progress = item.object("progress")
         return progress.isEmpty ? nil : .coming(progress.flag("determinate") ? progress["fraction"] as? Double : nil)
     }
@@ -337,13 +340,14 @@ struct MessageBubble: View {
             // The picture itself isn’t here yet. Its preview takes the same place, also before that has arrived.
             // One that never can be here has nothing to tap.
             let never = item.flag("too_big")
-            let waits = arrival == .get
-            Button(action:get) {
-                PicturePlace(picture:ChatPictures.image(thumbnail.text("path")),icon:message.icon,size:size,
+            let waits = arrival == .get && !never, small = ChatPictures.image(thumbnail.text("path"))
+            Button { if waits { get() } else { glimpse = true } } label: {
+                PicturePlace(picture:small,icon:message.icon,size:size,
                              sign:never ? .none : arrival ?? (outgoing && message.media == "video" ? .play : .none),
-                             note:waits && !never ? fileSize : "",film:message.media == "video")
+                             note:waits ? fileSize : "",film:message.media == "video")
             }
-            .buttonStyle(.plain).allowsHitTesting(waits && !never)
+            .buttonStyle(.plain).allowsHitTesting(waits || small != nil)
+            .opensGlimpse($glimpse,path:thumbnail.text("path"),name:message.name)
             .accessibilityLabel(waits ? item.object("get").text("label").nonempty ?? (message.media == "video" ? "Download video" : "Download photo")
                                 : message.media == "video" ? "Video" : "Photo")
         } else if let path = message.path, message.media == "video", FilmPicture.place(path) != nil {

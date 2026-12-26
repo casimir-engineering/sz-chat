@@ -18,7 +18,7 @@ struct AgentChooser: View {
                     if shown.isEmpty && !query.isEmpty { NothingFound() }
                     ForEach(shown) { agent in
                         Button {
-                            session.select(agent)
+                            session.pick(agent,core:core)
                             dismiss()
                         } label: {
                             HStack {

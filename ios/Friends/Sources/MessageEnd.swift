@@ -15,14 +15,17 @@ struct MessageEnd {
     }
 
     /// Whether an own message didn't arrive and nothing more is tried.
-    static func failed(_ item: JSON) -> Bool { item.text("direction") == "out" && outcome(item) == "failed" }
+    static func failed(_ item: JSON) -> Bool { item.text("direction") == "out" && outcome(item) == "failed" && !left(item) }
 
     private static func left(_ item: JSON) -> Bool { item.flag("sent") || item.object("status").flag("sent") }
 
     static func sign(_ item: JSON) -> Sign? {
         guard item.text("direction") == "out" else { return nil }
         switch outcome(item) {
-        case "delivered": return item.flag("read") ? .read : .sent
+        // The last three: sent from another device, and its file is fetched to this one.
+        case "delivered", "waiting_for_you", "receiving", "received": return item.flag("read") ? .read : .sent
+        // It arrived there. Only its file can't be fetched to this device.
+        case "failed" where left(item): return item.flag("read") ? .read : .sent
         case "queued", "connecting", "offered", "sending", "accepted_by_owner": return left(item) ? .sent : .waiting
         default: return nil
         }
@@ -35,9 +38,13 @@ struct MessageEnd {
 
     /// What a sign stands for, for the menu of a message. Nil where it is said under the message already.
     static func meaning(_ item: JSON) -> String? {
-        guard sign(item) != nil, !waits(item) else { return nil }
+        guard let sign = sign(item), !waits(item) else { return nil }
+        // There the library's words are about fetching the file to this device.
+        if ["waiting_for_you","receiving","received","failed"].contains(outcome(item)) { return words(sign) }
         return item.object("status").text("label").nonempty ?? item.text("status_label").nonempty
     }
+
+    private static func words(_ sign: Sign?) -> String { sign == .read ? "Read" : sign == .sent ? "Sent" : "Not sent yet" }
 
     // The library leaves the time out where one message soon follows another.
     static func time(_ item: JSON) -> String {
@@ -57,7 +64,7 @@ struct MessageEnd {
         sign = Self.sign(item)
         let said = sign == nil || Self.waits(item) ? state : ""
         words = [(item.flag("edited") ? "Edited" : "","Edited"),(said,said),(Self.time(item),"")].filter { !$0.0.isEmpty }
-        meaning = Self.meaning(item) ?? "Not sent yet"
+        meaning = Self.meaning(item) ?? Self.words(sign)
     }
 
     var isEmpty: Bool { sign == nil && words.isEmpty }

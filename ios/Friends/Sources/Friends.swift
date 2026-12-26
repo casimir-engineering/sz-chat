@@ -373,6 +373,7 @@ final class Friends: ObservableObject {
                     self.local = state
                     self.vault = storage
                     if fresh != ChatState() { self.edit { _ in } }
+                    self.assistant.settle(core:self)
                     PrivateNotifications.shared.deliver()
                 case .failure:
                     guard self.vaultProblem != next else { return }

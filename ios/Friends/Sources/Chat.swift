@@ -126,6 +126,10 @@ struct Chat: View {
     @State private var asked: JSON?
     /// Somebody who sent feedback, to be added as a friend.
     @State private var adding: String?
+    /// The Assistant, asked about this chat.
+    @State private var assisting = false
+    /// A page that belongs to this chat is over it.
+    private var under: Bool { about != nil || adding != nil || assisting }
 
     /// The messages with what stands above and below them.
     private func page(_ data: JSON, _ features: ChatFeatures) -> some View {
@@ -154,8 +158,12 @@ struct Chat: View {
         .navigationBarTitleDisplayMode(.inline)
         .modifier(BarOnPhoto())
         .screenMark("Chat")
-        .scanButton()
         .toolbar {
+            if core.assistantKnows(id) {
+                ToolbarItem(placement:.topBarTrailing) {
+                    Button(action:assist) { Label("Ask the Assistant about this chat",systemImage:"sparkles").shown() }
+                }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if features.contact && core.callable(id) {
                     Menu { CallChoices(id:id) } label: { Label("Call", systemImage:"phone").shown() }
@@ -199,6 +207,7 @@ struct Chat: View {
             InfoPage(place,over:true,members:roster,removed:{ removedContact = true }) { about = nil }
         }
         .navigationDestination(item:$adding) { AddFriend(id:$0) }
+        .navigationDestination(isPresented:$assisting) { AssistantChat(session:core.assistant,writing:true,from:id) }
         .onReceive(core.showInChat) { place in
             if place.conversation == id, let message = place.message { about = nil; person = nil; show(message:message) }
         }
@@ -211,7 +220,7 @@ struct Chat: View {
         .onChange(of:languages) { asked,now in
             if #available(iOS 26, *), let asked, now == nil { Task { await LanguagesHere.remember(asked) } }
         }
-        .onChange(of:SeenMessages.Reading(data,id:id,active:phase == .active && core.ready && about == nil,revision:translation.revision),initial:true) { _,now in
+        .onChange(of:SeenMessages.Reading(data,id:id,active:phase == .active && core.ready && !under,revision:translation.revision),initial:true) { _,now in
             seen.reading = now
         }
         .onChange(of:read,initial:true) { _,now in readTo.chat = now }
@@ -257,7 +266,7 @@ struct Chat: View {
             seen.reading = nil
             readTo.chat = nil
             // Below its own page the chat stays as it was left.
-            if about == nil && adding == nil { core.close(id, by: open.screen) }
+            if !under { core.close(id, by: open.screen) }
             voice.keep()
             VoicePlayer.shared.stop()
         }
@@ -265,7 +274,7 @@ struct Chat: View {
 
     /// Messages counted as new while this chat is on screen, such as those written before a request was accepted.
     private var newHere: Int {
-        guard group == nil, about == nil, phase == .active, core.ready, core.chat.text("conversation_id") == id,
+        guard group == nil, !under, phase == .active, core.ready, core.chat.text("conversation_id") == id,
               let row = core.list.rows("rows").first(where: { $0.text("conversation_id") == id }), LinkedChat.quiets(row),
               // It tells a friend that all of it was read.
               LinkedChat.outside(id) || !core.tellsSeen || placed && nearEnd else { return 0 }
@@ -275,7 +284,7 @@ struct Chat: View {
     /// The chat with a friend while it is in front.
     private var read: String? {
         guard core.tellsSeen, core.ready, phase == .active, placed, group == nil, !LinkedChat.outside(id), id != "you",
-              !id.hasPrefix("request:"), core.chat.text("conversation_id") == id, about == nil, adding == nil else { return nil }
+              !id.hasPrefix("request:"), core.chat.text("conversation_id") == id, !under else { return nil }
         return id
     }
 
@@ -293,7 +302,7 @@ struct Chat: View {
 
     private func visibleUnread(_ data: JSON) -> String? {
         guard phase == .active, atBottom, !draggingHistory, core.ready, core.supportsMesh,
-              !searching, about == nil, person == nil, info == nil, forwarding == nil, !confirmGroupCall else { return nil }
+              !searching, !under, person == nil, info == nil, forwarding == nil, !confirmGroupCall else { return nil }
         return GroupChat.readThrough(data, id: id)
     }
 
@@ -301,6 +310,12 @@ struct Chat: View {
         focused = false
         core.cover(id,true,by:open.screen)
         about = ChatDestination(conversation:id,info:true)
+    }
+
+    private func assist() {
+        focused = false
+        core.cover(id,true,by:open.screen)
+        assisting = true
     }
 
     private func show(open: Bool) {
