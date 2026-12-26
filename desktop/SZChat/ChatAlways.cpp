@@ -4,12 +4,13 @@
 #include "ChatWindowState.h"
 
 #include <QtCore/QTimer>
+#include <QtGui/QFontMetrics>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QListWidget>
 #include <QtWidgets/QMenu>
-#include <QtWidgets/QWidgetAction>
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 
@@ -69,17 +70,17 @@ void ChatWindow::State::alwaysMenu(QMenu *menu, const QString &ref) {
 	choice->setObjectName(u"alwaysNotify"_q);
 	choice->setCheckable(true);
 	choice->setChecked(on);
-	const auto note = label(tr("Even when “%1” is muted").arg(name), u"meta"_q);
+	// An entry like the others, so that the menu itself puts it under the words. How far in they stand differs from system to system.
+	auto font = menu->font();
+	font.setPixelSize(st::small);
+	const auto metrics = QFontMetrics(font);
+	const auto room = std::max(st::sideMin / 3, st::sideMin - metrics.horizontalAdvance(tr("Even when “%1” is muted").arg(QString())));
+	const auto shown = metrics.elidedText(name, Qt::ElideRight, room).replace(u'&', u"&&"_q);
+	const auto note = menu->addAction(tr("Even when “%1” is muted").arg(shown));
 	note->setObjectName(u"alwaysNote"_q);
-	note->setContentsMargins(st::inset * 2, 0, st::inset, st::gap); // Under the words, not under the tick.
-	if (note->sizeHint().width() > st::sideMin) {
-		note->setWordWrap(true);
-		note->setFixedWidth(st::sideMin);
-	}
-	const auto line = new QWidgetAction(menu);
-	line->setDefaultWidget(note);
-	line->setText(note->text()); // Not drawn. A picture for feedback covers the name by it.
-	menu->addAction(line);
+	note->setFont(font);
+	note->setEnabled(false);
+	menu->setProperty("noted", true);
 }
 
 // The same on the chat’s page.

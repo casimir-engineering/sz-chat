@@ -184,6 +184,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QMenu { border: $line solid $edge; padding: $pad; }
 		QMenu::item { color: $text; padding: $gap $inset; }
 		QMenu::item:selected { background: $hover; }
+		QMenu[noted="true"]::item:disabled { color: $muted; padding: 0 $inset $gap $inset; }
 		QScrollBar:vertical { background: transparent; width: $gap; }
 		QScrollBar::handle:vertical { background: rgba(118,137,150,115); border-radius: $pad; min-height: $inset; }
 		QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
