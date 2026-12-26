@@ -511,6 +511,7 @@ private:
 		QSet<QString> original; // Messages that were switched back to what was written.
 		QSet<QString> quiet;
 		bool single = false; // One message at a time, and the bar above a chat.
+		bool ahead = false; // The library gets ready while somebody writes.
 		QJsonObject state; // What was chosen for all chats.
 		QWidget *bar = nullptr;
 		QPushButton *turn = nullptr;
@@ -546,8 +547,11 @@ private:
 		QPointer<QObject> turning;
 		QString key, asked;
 		quint64 turn = 0;
+		QString readied, before; // The chat the library got ready for, and what stood in the field then.
+		QElapsedTimer since;
 	} writing;
 	[[nodiscard]] bool canWriteTranslated() const;
+	void prepareWriting(const QString &text);
 	[[nodiscard]] bool writingButton() const;
 	QPushButton *buildWritingButton();
 	QWidget *buildWritingBar();

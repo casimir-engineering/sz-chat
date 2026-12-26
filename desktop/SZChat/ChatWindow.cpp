@@ -557,6 +557,7 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	translation.quiet.clear();
 	translation.state = {};
 	translation.again.stop();
+	writing.readied.clear();
 	translation.again.setInterval(5000);
 	translation.arriving.clear();
 	translation.work = -1;
@@ -660,6 +661,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	presence.here = presence.answering = false;
 	presence.chat.clear();
 	translation.single = translation.supported && capabilities.contains(u"translate.v2"_q);
+	translation.ahead = translation.single && capabilities.contains(u"translate.near"_q);
 	translationSettingsButton->setVisible(translation.supported);
 	voiceText.supported = capabilities.contains(u"voice.text.v1"_q) && ChatListener::offered();
 	languagesButton->setVisible(voiceText.supported || (translation.supported && ChatTranslator::offered()));
