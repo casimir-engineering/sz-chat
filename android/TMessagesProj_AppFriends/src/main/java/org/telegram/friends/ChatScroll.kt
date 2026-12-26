@@ -216,6 +216,11 @@ internal class ChatDepth(private val pages: MutableIntState) {
 
     fun reset() { pages.intValue = 0; waiting = false }
 
+    val loaded get() = pages.intValue
+
+    /** After a jump that led nowhere: as much as before it. */
+    fun back(before: Int) { pages.intValue = before }
+
     fun begin() {
         waiting = pages.intValue > 0
         until = android.os.SystemClock.uptimeMillis() + 2500
@@ -275,6 +280,9 @@ internal fun LoadLater(list: LazyListState, rows: List<JSONObject>, more: Boolea
     val newest = rows.firstOrNull()?.string("item_id")
     LaunchedEffect(near, more, newest) { if (near && more && newest != null) show(newest) }
 }
+
+/** On the way to the message [to], until its part of the chat is there: where the person was, with as many [pages] loaded. */
+internal class Jump(val to: String, val from: String?, val pages: Int)
 
 /** Marks the message somebody was taken to for a moment. If the mark stayed, the message would look selected. */
 internal class JumpMark {

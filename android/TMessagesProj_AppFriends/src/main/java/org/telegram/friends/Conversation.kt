@@ -29,10 +29,15 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     val ownerId = inbox?.optJSONObject("footer")?.string("friends_id").orEmpty()
     var anchor by remember(id, ownerId, highlight) { mutableStateOf(highlight) }
     var quiet by remember(id, ownerId) { mutableStateOf<String?>(null) }
+    var going by remember(id, ownerId, highlight) { mutableStateOf<Jump?>(null) }
+    val depth = rememberChatDepth(id)
     val mark = remember(id, ownerId) { JumpMark() }
     val jump: (String) -> Unit = remember(id, ownerId, highlight) { { item ->
         if (item == quiet) quiet = null
-        if (item == anchor) mark.again() else anchor = item
+        if (item == anchor) mark.again() else {
+            going = going?.let { Jump(item, it.from, it.pages) } ?: Jump(item, anchor, depth.loaded)
+            anchor = item
+        }
     } }
     val search = rememberHistorySearch(ownerId, HistoryScope(direct = id), ready, jump = jump)
     val found = rememberFound(search)
@@ -43,7 +48,6 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     // Opening the chat marks it read, so this is what the list says before.
     val place = rememberChatPlace(id, if (highlight != null) 0 else firstRow?.optInt("unread_count") ?: 0)
     var snapshot by remember(id, ownerId, ready) { mutableStateOf<JSONObject?>(null) }
-    val depth = rememberChatDepth(id)
     val cached = remember(id, ownerId, ready, inbox) {
         if (ready && !depth.waiting && snapshot == null && anchor == null) recentChats.get(id, ready, inbox) else null
     }
@@ -72,6 +76,15 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     var depthOf by remember(id, ownerId) { mutableStateOf(highlight) }
     // A message found or quoted may be done already.
     LaunchedEffect(anchor) { if (anchor != null) channel?.openOnly = false }
+    // The message was deleted here meanwhile. The chat stays where it is, with what was loaded.
+    fun stay() {
+        val was = going ?: return
+        going = null
+        depthOf = was.from
+        depth.back(was.pages)
+        anchor = was.from
+        notice = "Message unavailable"
+    }
     LaunchedEffect(id, ready, owner, ownerId, anchor, openOnly) {
         if (ready) owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             try {
@@ -85,6 +98,11 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                         subscription = sub
                         launch { depth.again({ FriendsHost.call("load_earlier", JSONObject().put("subscription", sub)) }) { last?.let { snapshot = it } } }
                     }
+                    if (requested != null && going?.to == requested && data.string("highlight_item_id").isEmpty()) {
+                        stay()
+                        return@watchChat
+                    }
+                    going = null
                     last = data
                     if (!depth.accept(data.optJSONArray("items"), data.optBoolean("has_earlier"))) return@watchChat
                     snapshot = data
@@ -93,7 +111,8 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (anchor != null) {
+                if (going != null && going?.to == anchor) stay()
+                else if (anchor != null) {
                     anchor = null
                     notice = "Message unavailable"
                 } else error = e.message ?: "Couldn’t load this conversation."
@@ -234,11 +253,15 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     val list = androidx.compose.foundation.lazy.rememberLazyListState()
                     val target = display.string("highlight_item_id")
                     val places = remember(history) { placesOf(history) }
+                    val quotes = remember(data) { data?.let {
+                        QuotedMessages(HistoryScope(direct = id), it.entries("items").asReversed(), more, if (it.optBoolean("group")) "" else header?.string("title").orEmpty(),
+                            "groups.search" in FriendsHost.helperCapabilities()) { query -> FriendsHost.call("search_messages", query) }
+                    } }
                     val earlier = rememberEarlier(list, history, more, if (later || place.ready) 0 else place.missing(items)) {
                         depth.page { FriendsHost.call("load_earlier", JSONObject().put("subscription", subscription)) }
                     }
                     if (!place.ready) return@Box
-                    LoadLater(list, history, later) { quiet = it; anchor = it }
+                    LoadLater(list, history, later) { if (going == null) { quiet = it; anchor = it } }
                     TranslateVisible(id, list, history, data?.optJSONObject("translate"))
                     place.Follow(list, history, later, depth)
                     pins.Follow(list, history, target)
@@ -253,7 +276,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                             if (isNewLine(row)) { NewMessagesLine(); return@items }
                             AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE,
                             Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
-                            if (isAppRef(id)) ({ showPerson(PersonRef(id, it.string("sender_id"), it.string("sender"), it.optJSONObject("sender_avatar"))) }) else null, jump) { item, inAlbum ->
+                            if (isAppRef(id)) ({ showPerson(PersonRef(id, it.string("sender_id"), it.string("sender"), it.optJSONObject("sender_avatar"))) }) else null, jump, quotes?.let { it::find }) { item, inAlbum ->
                             MessageBubble(
                                 item, { advancedItem = item.string("item_id") }, data != null, change == null && composer?.optBoolean("enabled") == true && can("quote"),
                                 modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
@@ -269,6 +292,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 oneTap = linked,
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
                                 onQuote = jump,
+                                findQuote = quotes?.let { it::find },
                                 found = found,
                                 quoteInYours = remember(item, history) { translatedQuote(item, history) },
                                 chatTranslated = shownTranslated(display?.optJSONObject("translate")),

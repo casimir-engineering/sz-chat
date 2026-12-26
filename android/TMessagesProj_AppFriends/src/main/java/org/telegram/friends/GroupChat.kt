@@ -134,6 +134,9 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     pins.Follow(list, history, data?.string("highlight_item_id").orEmpty())
     mark.Follow(list, history, data?.string("highlight_item_id").orEmpty())
     val places = remember(history) { placesOf(history) }
+    val quotes = remember(messages, available) {
+        if (!available) null else QuotedMessages(HistoryScope(group = id), messages, more, "", extended = true) { checkNotNull(feed).search(it) }
+    }
     var away by remember(id) { mutableStateOf(false) }
     TranslateVisible(id, list, history, data?.optJSONObject("translate"))
     val target = groupReadTarget(data, newestIn(history.firstOrNull { !aboutPeople(it) && it.string("kind") != "day" }, data?.string("latest_history_id").orEmpty()))
@@ -210,10 +213,11 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                         items(history, key = { it.string("item_id") }) { row ->
                             if (isNewLine(row)) { NewMessagesLine(); return@items }
                             AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE, Modifier.animateItem(null, tween(160), null),
-                                { showPerson(PersonRef("group:$id", it.string("sender_id"), it.string("sender"), null)) }, jump) { item, inAlbum ->
+                                { showPerson(PersonRef("group:$id", it.string("sender_id"), it.string("sender"), null)) }, jump, quotes?.let { it::find }) { item, inAlbum ->
                             MessageBubble(item, info, true, send && change == null, inAlbum = inAlbum,
                                 onFile = files.tap(item) { messages.asReversed() },
                                 onQuote = jump,
+                                findQuote = quotes?.let { it::find },
                                 found = found,
                                 onInfo = messageInfoAction(HistoryScope(group = id), item),
                                 onReply = { draft.value = draft.value.replyingTo(it) },

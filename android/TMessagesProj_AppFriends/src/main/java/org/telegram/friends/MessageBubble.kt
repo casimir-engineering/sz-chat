@@ -42,12 +42,13 @@ private val interfaceWords = setOf("Sending…", "Sent", "Not sent", "Delivered"
 internal fun String.asKnownLabel() = if (this in interfaceWords) asLabel() else this
 
 @Composable
-internal fun QuotedText(text: String, limit: Int = 4, sender: String = "", outgoing: Boolean? = null, open: (() -> Unit)? = null) {
+internal fun QuotedText(text: String, limit: Int = 4, sender: String = "", outgoing: Boolean? = null, open: (() -> Unit)? = null, menu: () -> Unit = {}) {
     val ink = LocalContentColor.current
     val color = when (outgoing) { null -> ink; true -> Tones.quoteOut.now; false -> Tones.quoteIn.now }
     val named = when (outgoing) { null -> ink; true -> Tones.quoteNameOut.now; false -> Tones.quoteNameIn.now }
     Row(Modifier.height(IntrinsicSize.Min).clip(RoundedCornerShape(6.dp)).background(color.copy(alpha = .09f))
-        .then(if (open == null) Modifier else Modifier.clickable(onClickLabel = "Show this message", onClick = open)),
+        .then(if (open == null) Modifier else Modifier.combinedClickable(onClickLabel = "Show this message",
+            onLongClickLabel = "Message options", onLongClick = menu, onClick = open)),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(3.dp).fillMaxHeight().background(color))
         Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
@@ -114,6 +115,8 @@ internal fun MessageBubble(
     modifier: Modifier = Modifier,
     onInfo: (() -> Unit)? = null,
     onQuote: ((String) -> Unit)? = null,
+    // Finds the message it answers, where it doesn't name it.
+    findQuote: (suspend (JSONObject) -> String?)? = null,
     onReact: ((String) -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onSelect: (() -> Unit)? = null,
@@ -195,7 +198,6 @@ internal fun MessageBubble(
         )
     }
     val quoted = item.optJSONObject("quote")
-    val answered = quoted?.string("item_id").orEmpty()
     val pictured = picture != null && isPhotoOrVideo(item)
     val card = remember(item) { sharedCard(item) }
     // One that is too big to come has nothing to play or load.
@@ -233,9 +235,10 @@ internal fun MessageBubble(
     val seen = pictured || sticker
     val tap: (() -> Unit)? = if (voice || sticker) null else if (picture == null) onFile else opening?.let { { onAction(it) } } ?: onFile
     if (inAlbum) {
+        val asked = LocalAlbumMenu.current
         Box {
             AlbumPhoto(item, selected, onSelect, tap) { menu = hasMenu }
-            ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect, extra, choices)
+            ActionMenu(menu || hasMenu && asked?.value == key, { menu = false; asked?.value = null }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect, extra, choices)
         }
         return
     }
@@ -308,7 +311,7 @@ internal fun MessageBubble(
                     }
                     if (quoted != null || quote != null) QuotedText(
                         if (quoteInYours.isEmpty() || both || original) quotedWords else quoteInYours, sender = quoted?.string("sender").orEmpty(), outgoing = outgoing,
-                        open = if (answered.isEmpty() || onQuote == null) null else ({ onQuote(answered) }))
+                        open = onQuote?.let { quoteTap(item, it, findQuote) { menu = hasMenu } }) { menu = hasMenu }
                     if (drawn != null) Box {
                         StickerContent(item, still!!, drawn, { again?.let(onAction) }) { menu = hasMenu }
                         if (timeOn) TimeOnSticker(item)

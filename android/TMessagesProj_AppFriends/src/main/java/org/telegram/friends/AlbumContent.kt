@@ -109,7 +109,8 @@ internal fun mosaic(ratios: List<Float>, gap: Float): List<Rect> {
 
 /** Lets [bubble] draw a message, or several in one frame. It draws only the picture where it is told that it is in an album. */
 @Composable
-internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender: ((JSONObject) -> Unit)?, onQuote: (String) -> Unit, bubble: @Composable (JSONObject, Boolean) -> Unit) {
+internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender: ((JSONObject) -> Unit)?, onQuote: (String) -> Unit,
+                     findQuote: (suspend (JSONObject) -> String?)? = null, bubble: @Composable (JSONObject, Boolean) -> Unit) {
     if (row.string("kind") != "album") return bubble(row, false)
     val photos = remember(row) { row.entries("items") }
     val outgoing = row.string("direction") == "out"
@@ -125,13 +126,15 @@ internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender
                 if (named && place.first) Text(row.string("sender"), Modifier.padding(start = 8.dp, top = 2.dp, bottom = 3.dp)
                     .then(if (person == null) Modifier else Modifier.clickable(onClickLabel = "Show profile", onClick = person)),
                     fontWeight = Texts.strong, color = personColor(row), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                photos.firstNotNullOfOrNull { it.optJSONObject("quote") }?.let { quote ->
-                    val from = quote.string("item_id")
+                val menu = remember { mutableStateOf<String?>(null) }
+                photos.firstOrNull { it.optJSONObject("quote") != null }?.let { answer ->
+                    val quote = answer.getJSONObject("quote")
+                    val options = { menu.value = answer.string("item_id") }
                     Box(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp)) {
-                        QuotedText(quote.string("text"), sender = quote.string("sender"), outgoing = outgoing, open = if (from.isEmpty()) null else ({ onQuote(from) }))
+                        QuotedText(quote.string("text"), sender = quote.string("sender"), outgoing = outgoing, open = quoteTap(answer, onQuote, findQuote, options), menu = options)
                     }
                 }
-                Layout({ for (photo in photos) key(photo.string("item_id")) { bubble(photo, true) } }, Modifier.clip(RoundedCornerShape(12.dp))) { parts, room ->
+                Layout({ CompositionLocalProvider(LocalAlbumMenu provides menu) { for (photo in photos) key(photo.string("item_id")) { bubble(photo, true) } } }, Modifier.clip(RoundedCornerShape(12.dp))) { parts, room ->
                     val width = room.maxWidth
                     val placed = parts.mapIndexed { at, part ->
                         val spot = spots[at]
