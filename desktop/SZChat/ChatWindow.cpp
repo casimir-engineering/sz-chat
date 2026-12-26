@@ -419,7 +419,10 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	connect(&translation.timer, &QTimer::timeout, this, &State::reportVisible);
 	translation.again.setSingleShot(true);
 	translation.again.setInterval(5000);
-	connect(&translation.again, &QTimer::timeout, this, [this] { if (translation.state.isEmpty()) loadTranslation(); });
+	connect(&translation.again, &QTimer::timeout, this, [this] {
+		translation.again.setInterval(std::min(translation.again.interval() * 2, 60000));
+		if (translation.state.isEmpty()) loadTranslation();
+	});
 	messages->setContentsMargins(st::margin, st::inset, st::margin, st::inset);
 	messages->setSpacing(st::bubbleGap);
 	backdrop->addWidget(history);
@@ -554,6 +557,7 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	translation.quiet.clear();
 	translation.state = {};
 	translation.again.stop();
+	translation.again.setInterval(5000);
 	translation.arriving.clear();
 	translation.work = -1;
 	forgetContacts();
