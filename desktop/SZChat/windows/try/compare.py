@@ -85,7 +85,10 @@ def _():
     say("alone:", named("compare", "closeCompare"))
     bo_page(True)
     state, words, data = bo_waits(["words"])
-    time.sleep(2)
+    began, story = time.monotonic(), []
+    while time.monotonic() - began < 6:
+        ImageGrab.grab(all_screens=True).save(screen.OUT / f"after-{time.monotonic() - began:.1f}.png")
+        time.sleep(0.4)
     shot("words")
     here = [text for name, text in named("compareWord-")]
     there_ = [next(one["names"]["de"] for one in known if one["names"]["en"] == word) for word in words]
@@ -115,14 +118,22 @@ def _():
     state, words, data = bo_waits(["words"])
     time.sleep(1)
     push("compare_answer-different")
-    time.sleep(1)
-    bo.ask("compare_answer", conversation_id=chat, round=data["round"], same=False)
-    time.sleep(3)
+    time.sleep(2)
     shot("different")
-    say("both different:", named("compare", "closeCompare"), "| Bo:", bo.views[page]["state"])
+    say("mine different:", named("compare", "closeCompare"), "| Bo:", bo_waits(["they_say_different"])[2]["title"])
+    push("compare_again")
+    bo.ask("compare_again", conversation_id=chat)
+    state, words, data = bo_waits(["words"])
+    time.sleep(3)
+    say("new words:", words, named("compareWord-"))
+    bo.ask("compare_answer", conversation_id=chat, round=data["round"], same=False)
+    time.sleep(2)
+    shot("bo-different")
+    say("Bo different:", named("compare", "closeCompare"), "| Bo:", bo.views[page]["state"])
     push("closeCompare")
     bo_page(False)
-    time.sleep(1)
+    time.sleep(2)
+    shot("after-different")
 
 
 @step("my code")
@@ -149,24 +160,37 @@ def _():
     time.sleep(1)
 
 
-@step("locked meanwhile")
-def _():
-    contact()
-    click("checkCompare")
-    bo_page(True)
-    bo_waits(["words"], 40)
-    calm = time.monotonic() + 10
-    while time.monotonic() < calm:
+def bo_sees():
+    """Whether Bo is told that somebody is on the page: the line in the chat and the button on the contact page."""
+    data = bo.views.get(seen_by_bo) or {}
+    return bool(data.get("compare_waiting")), bool((data.get("verification") or {}).get("waiting"))
+
+
+def bo_hears(seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
         try:
-            bo.next(calm)
+            bo.next(end)
         except TimeoutError:
             pass
-    say("ten seconds on the page, not locked:", bo.views[page]["state"], "| open:", bool(named("closeCompare")))
+
+
+@step("locked meanwhile")
+def _():
+    global seen_by_bo
+    seen_by_bo = bo.sub("conversation", conversation_id=chat)
+    bo_hears(3)
+    say("page closed, Bo sees:", bo_sees())
+    contact()
+    click("checkCompare")
+    bo_hears(14)
+    say("14 s on the page, not locked, Bo sees:", bo_sees(), "| open:", bool(named("closeCompare")))
     shot("before-the-lock")
     began = time.monotonic()
     say("lock asked:", ctypes.windll.user32.LockWorkStation())
-    data = bo.wait(page, lambda d: d.get("state") != "words", 30)
-    say("Bo's page says", data["state"], round(time.monotonic() - began, 1), "s after the lock |", data.get("title"))
+    while any(bo_sees()) and time.monotonic() - began < 30:
+        bo_hears(0.3)
+    say("after the lock Bo sees:", bo_sees(), round(time.monotonic() - began, 1), "s")
     time.sleep(3)
     running = subprocess.run(["tasklist", "/fi", "imagename eq LogonUI.exe", "/nh"], capture_output=True, text=True).stdout
     say("Windows' lock screen is there:", "LogonUI" in running, "| the page here:", named("closeCompare", "compareT"))
