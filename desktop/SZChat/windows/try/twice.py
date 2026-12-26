@@ -25,9 +25,18 @@ def sent():
 
 def again(name):
     bo.ask("send_files", conversation_id=chat, client_token=secrets.token_hex(16), files=[{"path": str(real), "display_name": name}])
-    offer = find(text="Accept", kind="Button", seconds=60)
+    find(text="Accept", kind="Button", seconds=60)
+    time.sleep(2)
+    offer = [w for w in parts(control_type="Button") if w.is_visible() and (w.element_info.name or "").startswith("Accept")][-1]
     offer.click_input()
-    begin, slowest = time.monotonic(), 0
+    time.sleep(1.5)
+    shot("asked-" + name[:5])
+    known = {w.window_text() for w in screen.windows()}
+    sure = [b for w in screen.windows() for b in w.descendants(control_type="Button") if b.is_visible() and "Accept" in (b.element_info.name or "") and b.element_info.rectangle != offer.element_info.rectangle]
+    say("windows:", known, "asks:", [b.element_info.name for b in sure])
+    if sure:
+        sure[-1].click_input()
+    begin = time.monotonic()
     # The library is asked for something small the whole time: what the person writes has to go out meanwhile.
     click("composer")
     typed(f"Meanwhile {name[:7]}")
