@@ -21,6 +21,7 @@ struct Line {
 struct Code {
 	QString text;
 	QRectF rect;
+	QByteArray raw; // The code’s data bytes before they became text, or nothing where the reader doesn’t give them.
 };
 
 struct Result {
@@ -44,7 +45,7 @@ class Camera final {
 public:
 	struct Handlers {
 		std::function<void(QImage)> picture;
-		std::function<void(QStringList)> codes;
+		std::function<void(QList<Code>)> codes;
 		std::function<void(bool denied)> failed;
 	};
 	explicit Camera(Handlers handlers);
