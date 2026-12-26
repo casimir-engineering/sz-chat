@@ -26,7 +26,7 @@ def rows():
 
 
 def menu_of(name):
-    next(w for w in rows() if name in w.element_info.name).click_input(button="right", coords=(90, 20))
+    next(w for w in rows() if w.element_info.name.startswith(name)).click_input(button="right", coords=(90, 20))
     time.sleep(1)
 
 
@@ -48,8 +48,8 @@ def heard(text):
 
 
 def inside():
-    if not [r for r in rows() if "Bo Lindgren" in r.element_info.name]:
-        next(w for w in rows() if "Boats" in w.element_info.name).click_input()
+    if not [r for r in rows() if r.element_info.name.startswith("Bo Lindgren")]:
+        next(w for w in rows() if w.element_info.name.startswith("Boats")).click_input()
         time.sleep(1.5)
 
 
@@ -99,7 +99,8 @@ def _():
 @step("on its page")
 def _():
     inside()
-    screen.chat("Bo Lindgren")
+    next(w for w in rows() if w.element_info.name.startswith("Bo Lindgren")).click_input(coords=(90, 20))
+    time.sleep(1)
     click("title")
     time.sleep(2)
     shot("page")
