@@ -123,7 +123,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
     val blind = remember(profile, session.saving, changing) { Ability.READ in Allowed(app, session.account, profile.id).off }
     var context by remember { mutableStateOf(if (session.initial.isNotEmpty() && !blind) false else null) }
     // Opened for certain chats, which it can't read now.
-    LaunchedEffect(Unit) { if (blind && session.initial.isNotEmpty()) { session.clearContext(); session.notice = "This agent can’t read chats now. You can turn that on in the Assistant settings, under “What it can do”." } }
+    LaunchedEffect(Unit) { if (blind && (session.initial.isNotEmpty() || session.once.granted)) { session.initial = emptySet(); session.notice = "This agent can’t read chats now. You can turn that on in the Assistant settings, under “What it can do”." } }
     val prefs = remember { app.getSharedPreferences("assistant", android.content.Context.MODE_PRIVATE) }
     var told by remember { mutableStateOf(prefs.getBoolean("told", false)) }
     var agents by remember { mutableStateOf(false) }
@@ -360,9 +360,12 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
             if (base == null && store.failure != null) TextButton({ scope.launch { store.load() } }) { Text("Retry loading folders") }
             // What it can read, and for how long. A tap opens the page for exactly that.
             val now = session.using
+            /** One chat by its name. */
+            fun named(access: Access) = access.chats.singleOrNull()?.takeIf { !access.all && access.folders.isEmpty() }
+                ?.let { session.chats(directory)[it]?.string("title") }?.legible()?.ifBlank { null } ?: access.summary()
             if (base != null && !blind && (!reads.startsWith("Can’t") || !now.granted && !session.once.granted)) ReadRow(reads, enabled) { context = !reads.startsWith("Can’t") }
-            if (now.granted) ReadRow("This message only: ${if (now.all && session.apart) allBut(now.chats.count(::isAppRef)) else now.summary()}", false)
-            else if (!blind && session.once.granted) ReadRow("Next message only: ${session.once.summary()}", enabled, { session.clearContext() }) { context = false }
+            if (now.granted) ReadRow("This message only: ${if (now.all && session.apart) allBut(now.chats.count(::isAppRef)) else named(now)}", false)
+            else if (!blind && session.once.granted) ReadRow("Next message only: ${named(session.once)}", enabled, { session.clearContext() }) { context = false }
             val files = session.draft.value.files
             if (files.isNotEmpty() || reading > 0) DraftPictures(files, filed.associate { (file, _) -> file to shares?.getOrNull(filed.indexOfFirst { it.first == file })?.note }, reading > 0, enabled, { looking = it }) { gone -> session.draft.value = session.draft.value.let { it.withFiles(it.files - gone) }; session.forget(listOf(gone)) }
             Row(Modifier.fillMaxWidth().keepClear().padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {

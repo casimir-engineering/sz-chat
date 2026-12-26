@@ -115,7 +115,7 @@ internal fun ChatHeader(title: String, subtitle: String = "", back: () -> Unit, 
     }
     Capsule(side = 1.dp) {
         actions()
-        ScanButton()
+        LastButton()
     }
 }
 

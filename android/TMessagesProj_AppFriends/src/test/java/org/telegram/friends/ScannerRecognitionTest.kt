@@ -42,7 +42,7 @@ class ScannerRecognitionTest {
             pixels[y * 640 + x] = if (black) 0 else -1
         }
         assertEquals(setOf("https://example.com/a?x=1&y=2", "Line one\r\nLine two"),
-            qrPayloads(ScanPixels(pixels, 640, 320)).toSet())
+            qrCodes(ScanPixels(pixels, 640, 320)).map { it.text }.toSet())
     }
 
     @Test fun masksSymbolsWithoutErasingAdjacentText() {
@@ -54,7 +54,7 @@ class ScannerRecognitionTest {
                 raster[(y + 80) * 290 + x] = if (symbol[x, y] xor inverted) 0 else -1
             }
             val page = ScanPixels(raster, 290, 370)
-            assertEquals(listOf("two words"), qrPayloads(page, maskForOcr = true))
+            assertEquals(listOf("two words"), qrCodes(page).map { it.text })
             assertEquals(0, raster[40].toInt())
             assertEquals(1, raster.count { it.toInt() != -1 })
         }

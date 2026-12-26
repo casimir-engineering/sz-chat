@@ -529,6 +529,18 @@ private fun MessengerScreens() {
     // A group keeps its place while its own pages are open over it, and starts at the newest message otherwise.
     val under = generateSequence(page) { (it as? Page.GroupInfo)?.from ?: (it as? Page.Person)?.from ?: (it as? Page.Shared)?.from }.firstNotNullOfOrNull { it as? Page.Group }
     DisposableEffect(under) { onDispose { under?.let { holder.removeState(groupPlace(it)) } } }
+    /** From an open chat: the Assistant used last, which may read that chat for the next message. */
+    @Composable
+    fun InChat(chat: String, from: Page, content: @Composable () -> Unit) {
+        val able = (assistantDirectory[chat]?.let { !isBlocked(it) && !incomingRequest(it) } ?: isAppRef(chat)) && supportsFolders
+        CompositionLocalProvider(LocalChatAssistant provides remember(chat, from, able) { ChatAssistant(if (!able) null else ({
+            dismissInput()
+            assistant.clearContext()
+            assistant.once = Access(chats = setOf(chat), titles = true, excerpts = true)
+            assistant.typing = true
+            page = Page.Assistant(from)
+        })) }, content = content)
+    }
     // Subscribe on entry to Settings so its child pages can draw immediately.
     // Discard private account data when leaving this branch or switching users.
     val accountPages = page == Page.Settings || page == Page.Profile || page is Page.Devices ||
@@ -666,7 +678,9 @@ private fun MessengerScreens() {
                     is Page.Group -> if (current.account == account) {
                         holder.SaveableStateProvider(groupPlace(current)) {
                             DraftScreen(groupKey(current.id), library) { draft ->
-                                GroupConversation(current.id, current.highlight, groupList, draft, library.loaded, { page = Page.GroupInfo(account, current.id, current) }, home)
+                                InChat("group:${current.id}", current) {
+                                    GroupConversation(current.id, current.highlight, groupList, draft, library.loaded, { page = Page.GroupInfo(account, current.id, current) }, home)
+                                }
                             }
                         }
                     }
@@ -675,11 +689,13 @@ private fun MessengerScreens() {
                     }
                     is Page.Chat -> holder.SaveableStateProvider("chat:$account:${current.id}:${current.highlight.orEmpty()}") {
                         DraftScreen(current.id, library) { draft ->
-                            Conversation(current.id, current.highlight, draft, ready && library.loaded, home, {
-                                if (it.chat.isNotBlank()) page = Page.Chat(it.chat) else { scannedId = it.id; page = Page.AddFriends }
-                            }) { request ->
-                                dismissInput()
-                                page = Page.Details(current, account, request)
+                            InChat(current.id, current) {
+                                Conversation(current.id, current.highlight, draft, ready && library.loaded, home, {
+                                    if (it.chat.isNotBlank()) page = Page.Chat(it.chat) else { scannedId = it.id; page = Page.AddFriends }
+                                }) { request ->
+                                    dismissInput()
+                                    page = Page.Details(current, account, request)
+                                }
                             }
                         }
                     }

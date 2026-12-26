@@ -3,6 +3,7 @@ package org.telegram.friends
 import androidx.compose.runtime.*
 import app.shenzhen.friends.plugin.FriendsHost
 import android.content.Context
+import androidx.core.content.edit
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -224,10 +225,19 @@ internal class AssistantSession(val account: String, private val context: Contex
         val agent = active?.id ?: return
         if (ready && context != null) Conversations.write(context, account, agent, turns.toList(), draft.value.body, refs.save())
     }
+    /** Which one was used last. */
+    private val last get() = context?.getSharedPreferences("assistant", Context.MODE_PRIVATE)
     fun choose(agent: Agent) {
         val same = active?.id == agent.id
-        if (active != null && !same) { keep(); leave() }
+        if (active != null && !same) {
+            // What the person let it read for the next message counts for the one they ask instead.
+            val given = once
+            keep()
+            leave()
+            once = given
+        }
         active = agent
+        last?.edit { putString(noticeTag(account, "last"), agent.id) }
         failure = null
         Models.assistant = agent.model
         if (!same) open(agent)
@@ -278,7 +288,7 @@ internal class AssistantSession(val account: String, private val context: Contex
     suspend fun load(): Boolean {
         val result = request("assistant_agents", JSONObject()) ?: return false
         agents = result.entries("agents").map(Agent::read)
-        choose(agents.find { it.id == active?.id } ?: agents.first())
+        choose(agents.find { it.id == active?.id } ?: last?.getString(noticeTag(account, "last"), null)?.let { id -> agents.find { it.id == id } } ?: agents.first())
         return true
     }
     /** [off]: what it can't do from now on, or null to leave that as it is. */

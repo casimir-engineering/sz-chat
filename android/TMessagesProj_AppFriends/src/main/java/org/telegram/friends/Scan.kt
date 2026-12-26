@@ -126,20 +126,21 @@ internal fun ScannedCode(text: String, ready: Boolean, plugins: PluginStore, con
         else -> {
             val context = LocalContext.current
             AlertDialog(onDismissRequest = close, title = { Text("SZ Chat can’t use this code.") },
-                confirmButton = { TextButton({ copy(context, text); close() }) { Text("Copy") } },
+                confirmButton = { TextButton({ copyFound(context, "QR code", text); close() }) { Text("Copy") } },
                 dismissButton = { TextButton(close) { Text("Close") } })
         }
     }
 }
 
-private fun copy(context: Context, text: String) {
-    copyPrivateText(context, "QR code", text)
+/** [label]: what it is, for the phone. */
+internal fun copyFound(context: Context, label: String, text: String) {
+    copyPrivateText(context, label, text)
     // Newer versions of Android show what was copied.
     if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
 }
 
 @Composable
-private fun OpenLink(address: String, close: () -> Unit) {
+internal fun OpenLink(address: String, close: () -> Unit) {
     val context = LocalContext.current
     AlertDialog(onDismissRequest = close, title = { Text("Open this link?") },
         text = {
@@ -151,7 +152,7 @@ private fun OpenLink(address: String, close: () -> Unit) {
         }) { Text("Open") } },
         dismissButton = { Row {
             TextButton(close) { Text("Cancel") }
-            TextButton({ copy(context, address); close() }) { Text("Copy") }
+            TextButton({ copyFound(context, "Link", address); close() }) { Text("Copy") }
         } })
 }
 

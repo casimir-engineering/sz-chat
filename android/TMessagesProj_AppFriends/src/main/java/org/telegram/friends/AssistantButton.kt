@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,6 +23,18 @@ import androidx.compose.ui.unit.dp
 
 /** The room under the last chat that the pencil and the button above it need. */
 internal val UnderAssistant = 130.dp
+
+/** Asks the Assistant about the open chat. [open] is null where it can't read that one. */
+internal class ChatAssistant(val open: (() -> Unit)?)
+/** Null outside a chat. */
+internal val LocalChatAssistant = compositionLocalOf<ChatAssistant?> { null }
+
+/** The last button of a top bar: in a chat the Assistant, everywhere else the scanner. */
+@Composable
+internal fun LastButton() {
+    val chat = LocalChatAssistant.current ?: return ScanButton()
+    chat.open?.let { TelegramButton(R.drawable.msg_bot, "Ask the Assistant about this chat", onClick = it) }
+}
 
 /** The second round button, above the pencil: smaller and quieter than it, and gone when it is. */
 @Composable

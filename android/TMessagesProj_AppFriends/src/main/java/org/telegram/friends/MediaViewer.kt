@@ -24,6 +24,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -64,13 +65,23 @@ internal class ViewerPage(val file: File, val name: String, val small: MessagePi
 }
 
 /** What is done to a photo while it is looked at. */
-private class PhotoState {
+internal class PhotoState {
     var bitmap by mutableStateOf<Bitmap?>(null)
     var failed by mutableStateOf(false)
     var rotation by mutableIntStateOf(0)
     var scale by mutableFloatStateOf(1f)
     var pan by mutableStateOf(Offset.Zero)
     fun reset() { scale = 1f; pan = Offset.Zero }
+    /** Zooms and moves with the fingers of [event], on a page of this size. */
+    fun move(event: PointerEvent, width: Int, height: Int): Offset {
+        val by = event.calculatePan()
+        val next = (scale * event.calculateZoom()).coerceIn(1f, 6f)
+        val factor = next / scale
+        val center = event.calculateCentroid().let { if (it == Offset.Unspecified) Offset.Zero else it - Offset(width / 2f, height / 2f) }
+        scale = next
+        pan = inside((pan - center) * factor + center + by, width, height)
+        return by
+    }
 }
 
 /** [title]: for a person's picture, which is only shown. */
@@ -224,13 +235,13 @@ internal fun MediaViewer(pages: List<ViewerPage>, start: Int, title: String? = n
                     }
                 }
             }
-            photo.bitmap?.let { if (reading) ReadImage(it, photo.rotation) { reading = false } }
+            photo.bitmap?.let { if (reading) ReadPhoto(it, photo) { reading = false } }
         }
     }
 }
 
 @Composable
-private fun ViewerButton(title: String, enabled: Boolean = true, run: () -> Unit) = Button(run, Modifier.heightIn(min = 48.dp), enabled,
+internal fun ViewerButton(title: String, enabled: Boolean = true, run: () -> Unit) = Button(run, Modifier.heightIn(min = 48.dp), enabled,
     shape = RoundedCornerShape(24.dp), contentPadding = PaddingValues(horizontal = 16.dp),
     colors = ButtonDefaults.buttonColors(containerColor = Color(0xCC152431), contentColor = Color.White)) { Text(title, fontSize = 16.sp) }
 
@@ -292,13 +303,7 @@ private fun Photo(page: ViewerPage, state: PhotoState) {
                 val fingers = event.changes.count { it.pressed }
                 // With one finger on a photo at its own size, the movement is for the next photo or for closing.
                 if (state.bitmap == null || fingers < 2 && state.scale <= 1f || event.changes.fastAny(PointerInputChange::isConsumed)) continue
-                val zoom = event.calculateZoom()
-                val pan = event.calculatePan()
-                val next = (state.scale * zoom).coerceIn(1f, 6f)
-                val factor = next / state.scale
-                val center = event.calculateCentroid().let { if (it == Offset.Unspecified) Offset.Zero else it - Offset(size.width / 2f, size.height / 2f) }
-                state.scale = next
-                state.pan = state.inside((state.pan - center) * factor + center + pan, size.width, size.height)
+                val pan = state.move(event, size.width, size.height)
                 if (fingers > 1 || abs(pan.x) + abs(pan.y) > 0) event.changes.fastForEach { if (it.positionChanged()) it.consume() }
             } while (event.changes.fastAny { it.pressed })
         }

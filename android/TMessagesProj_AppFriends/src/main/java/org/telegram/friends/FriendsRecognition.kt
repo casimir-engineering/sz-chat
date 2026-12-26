@@ -3,6 +3,7 @@ package org.telegram.friends
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.PointF
 import android.graphics.Rect
 import android.net.Uri
 import com.google.zxing.BinaryBitmap
@@ -22,12 +23,25 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 
-private const val MODEL = "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
 private const val MAX_SIDE = 2200
+/** Of 100: from here on a word counts as read. */
+private const val SURE = 50f
 
 internal class ScanPixels(val bytes: ByteArray, val width: Int, val height: Int) {
     init {
         require(width in 1..MAX_SIDE && height in 1..MAX_SIDE && bytes.size == width * height)
+    }
+
+    /** Turned by [quarters] to the right. */
+    fun turned(quarters: Int): ScanPixels = when (quarters) {
+        0 -> this
+        2 -> ScanPixels(bytes.reversedArray(), width, height)
+        else -> {
+            val out = ByteArray(bytes.size)
+            for (y in 0 until width) for (x in 0 until height)
+                out[y * height + x] = if (quarters == 1) bytes[(height - 1 - x) * width + y] else bytes[x * width + width - 1 - y]
+            ScanPixels(out, height, width)
+        }
     }
 
     companion object {
@@ -162,51 +176,101 @@ private fun ScanPixels.maskCode(result: com.google.zxing.Result, inverted: Boole
     }
 }
 
-// Mutates only the viewer's private grayscale scratch buffer after both
-// passes have decoded. The displayed image and QR payloads stay intact.
-internal fun qrPayloads(pixels: ScanPixels, maskForOcr: Boolean = false): List<String> {
+/** A QR code in a photo. [corners]: around it, from its own top left on, in the pixels it was looked for in. */
+internal class FoundCode(val text: String, val corners: List<PointF>)
+
+/** The three finder centres are 3.5 modules inside the code. The frame leaves one module free around it. */
+private fun corners(result: com.google.zxing.Result): List<PointF>? {
+    val points = result.resultPoints ?: return null
+    if (points.size < 3) return null
+    val (bottom, origin, right) = points
+    val out = 4.5f * ((origin as? FinderPattern)?.estimatedModuleSize ?: return null)
+    val wide = hypot(right.x - origin.x, right.y - origin.y)
+    val high = hypot(bottom.x - origin.x, bottom.y - origin.y)
+    if (wide < 1f || high < 1f) return null
+    val (ux, uy) = (right.x - origin.x) / wide * out to (right.y - origin.y) / wide * out
+    val (vx, vy) = (bottom.x - origin.x) / high * out to (bottom.y - origin.y) / high * out
+    return listOf(PointF(origin.x - ux - vx, origin.y - uy - vy), PointF(right.x + ux - vx, right.y + uy - vy),
+        PointF(right.x + bottom.x - origin.x + ux + vx, right.y + bottom.y - origin.y + uy + vy), PointF(bottom.x - ux + vx, bottom.y - uy + vy))
+}
+
+// Mutates only the viewer's private grayscale scratch buffer, once both passes have decoded, so that no code is read
+// as text. The displayed image and the codes' content stay intact.
+internal fun qrCodes(pixels: ScanPixels): List<FoundCode> {
     val source = PlanarYUVLuminanceSource(pixels.bytes, pixels.width, pixels.height, 0, 0,
         pixels.width, pixels.height, false)
     val hints = mapOf(DecodeHintType.TRY_HARDER to true)
-    val payloads = linkedSetOf<String>()
     val codes = mutableListOf<Pair<com.google.zxing.Result, Boolean>>()
     for (luma in listOf(source, source.invert())) {
         try {
-            QRCodeMultiReader().decodeMultiple(BinaryBitmap(HybridBinarizer(luma)), hints)
-                .forEach {
-                    payloads += it.text
-                    if (maskForOcr) codes += it to (luma !== source)
-                }
+            QRCodeMultiReader().decodeMultiple(BinaryBitmap(HybridBinarizer(luma)), hints).forEach { codes += it to (luma !== source) }
         } catch (_: ReaderException) { /* Try inverted; single-code pages also work here. */ }
     }
     codes.forEach { (code, inverted) -> pixels.maskCode(code, inverted) }
-    return payloads.toList()
+    val found = mutableListOf<FoundCode>()
+    for ((code, _) in codes) {
+        val corners = corners(code) ?: continue
+        val side = hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y)
+        // Both passes can find the same one.
+        if (found.none { it.text == code.text && hypot(it.corners[0].x - corners[0].x, it.corners[0].y - corners[0].y) < side / 2 }) found += FoundCode(code.text, corners)
+    }
+    return found
 }
 
-// The packaged language model is the sole persistent scanner file.
+/** A word in a photo. [box]: in the pixels it was looked for in. [row]: words of one row stand beside each other. */
+internal class FoundWord(val text: String, val box: Rect, val row: Int)
+
+/** The [lines] as one reads them: from the top down, and what is at the same height from left to right. */
+private fun inRows(lines: List<List<Pair<String, Rect>>>): List<FoundWord> {
+    class Line(val words: List<Pair<String, Rect>>) {
+        val top = words.minOf { it.second.top }
+        val high = words.maxOf { it.second.bottom } - top
+        val middle = top + high / 2
+    }
+    var row = 0
+    val rows = lines.filter { it.isNotEmpty() }.map(::Line).sortedBy { it.middle }.let { sorted ->
+        sorted.mapIndexed { at, line ->
+            if (at > 0 && line.middle - sorted[at - 1].middle > maxOf(line.high, sorted[at - 1].high) / 2) row++
+            row to line
+        }
+    }
+    return rows.groupBy({ it.first }, { it.second }).toSortedMap().flatMap { (row, beside) ->
+        beside.sortedBy { line -> line.words.minOf { it.second.left } }.flatMap { line -> line.words.map { (text, box) -> FoundWord(text, box, row) } }
+    }
+}
+
+/** A language that printed text is read in. [sum]: SHA-256 of assets/tessdata/[name].traineddata. */
+private class Printed(val name: String, val sum: String)
+
+/** All of them are read at once, the most common one first. For one more, its file goes into assets/tessdata. */
+private val languages = listOf(Printed("eng", "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"))
+private const val LARGEST = 5_000_000L
+
+// The packaged language models are the sole persistent scanner files.
 // TessBaseAPI needs an ordinary file path and cannot open a compressed asset.
-private fun installLanguage(context: Context): String {
+private fun installLanguages(context: Context): String {
     val root = File(context.noBackupFilesDir, "ocr")
     val folder = File(root, "tessdata")
-    val language = File(folder, "eng.traineddata")
-    fun valid(file: File): Boolean {
-        if (!file.isFile || file.length() !in 1..5_000_000L) return false
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(32768)
-            while (true) {
-                val n = input.read(buffer)
-                if (n < 0) break
-                digest.update(buffer, 0, n)
+    for (one in languages) {
+        val language = File(folder, "${one.name}.traineddata")
+        fun valid(file: File): Boolean {
+            if (!file.isFile || file.length() !in 1..LARGEST) return false
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(32768)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    digest.update(buffer, 0, n)
+                }
             }
+            return digest.digest().joinToString("") { "%02x".format(it) } == one.sum
         }
-        return digest.digest().joinToString("") { "%02x".format(it) } == MODEL
-    }
-    if (!valid(language)) {
+        if (valid(language)) continue
         check(folder.mkdirs() || folder.isDirectory)
-        val temporary = File.createTempFile("eng", ".tmp", folder)
+        val temporary = File.createTempFile(one.name, ".tmp", folder)
         try {
-            context.assets.open("tessdata/eng.traineddata").use { input ->
+            context.assets.open("tessdata/${one.name}.traineddata").use { input ->
                 temporary.outputStream().use { input.copyTo(it) }
             }
             check(valid(temporary) && temporary.renameTo(language))
@@ -218,14 +282,14 @@ private fun installLanguage(context: Context): String {
 // Confined to one scanner worker. No image URI, pixel data or recognized
 // strings are persisted or sent to the Friends helper, system scanner or logs.
 internal class FriendsRecognition(private val languagePath: () -> String) : Closeable {
-    constructor(context: Context) : this({ installLanguage(context) })
+    constructor(context: Context) : this({ installLanguages(context) })
     private var ocr: TessBaseAPI? = null
     private fun engine(): TessBaseAPI {
         ocr?.let { return it }
         val location = languagePath()
         val api = TessBaseAPI()
         try {
-            check(api.init(location, "eng", TessBaseAPI.OEM_LSTM_ONLY))
+            check(api.init(location, languages.joinToString("+") { it.name }, TessBaseAPI.OEM_LSTM_ONLY))
             api.setDebug(false)
             api.setVariable("debug_file", "/dev/null")
             api.setVariable("user_defined_dpi", "160")
@@ -258,15 +322,29 @@ internal class FriendsRecognition(private val languagePath: () -> String) : Clos
         } finally { api.clear() }
     }
 
-    // General image-viewer recognition deliberately returns the printed text
+    // General image-viewer recognition deliberately returns the printed words
     // unchanged. It is local to the device and never uses the Friends ID
     // normalizer, which is only appropriate for the dedicated ID scanner.
-    fun extractText(pixels: ScanPixels): String? {
+    fun words(pixels: ScanPixels): List<FoundWord> {
         val api = engine()
         try {
             api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT
             api.setImage(pixels.bytes, pixels.width, pixels.height, 1, pixels.width)
-            return api.getUTF8Text()?.takeIf { it.isNotBlank() }
+            // This reads the picture. The iterator then says where each word is.
+            if (api.getUTF8Text().isNullOrBlank()) return emptyList()
+            val found = api.resultIterator ?: return emptyList()
+            val lines = mutableListOf<MutableList<Pair<String, Rect>>>()
+            try {
+                found.begin()
+                do {
+                    if (lines.isEmpty() || found.isAtBeginningOf(TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE)) lines += mutableListOf<Pair<String, Rect>>()
+                    val text = found.getUTF8Text(TessBaseAPI.PageIteratorLevel.RIL_WORD)?.trim().orEmpty()
+                    val box = found.getBoundingRect(TessBaseAPI.PageIteratorLevel.RIL_WORD)
+                    // Patterns and other writing come out as words that it is hardly sure of.
+                    if (text.isNotEmpty() && box != null && !box.isEmpty && found.confidence(TessBaseAPI.PageIteratorLevel.RIL_WORD) >= SURE) lines.last() += text to box
+                } while (found.next(TessBaseAPI.PageIteratorLevel.RIL_WORD))
+            } finally { found.delete() }
+            return inRows(lines)
         } finally { api.clear() }
     }
 

@@ -221,7 +221,7 @@ internal fun SearchBar(input: String?, hint: String, edit: (String?) -> Unit, fl
             if (floats) ChatBar {
                 BackCapsule("Close search", ::close)
                 Capsule(Modifier.weight(1f), side = 8.dp, content = field)
-                Capsule(side = 1.dp) { ScanButton() }
+                Capsule(side = 1.dp) { LastButton() }
             } else {
                 Row(Modifier.fillMaxWidth().keepClear().height(headerHeight()).padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
