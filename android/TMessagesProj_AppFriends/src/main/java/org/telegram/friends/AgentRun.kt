@@ -68,6 +68,7 @@ internal fun AssistantSession.ask(prompt: String, words: String = prompt, files:
                 if (sent.away != turn.away || sent.files.any { it.inside is Inside.Gone }) turns[index] = turns[index].copy(away = sent.away, files = sent.files)
             }
             turns += Turn(false, refs.shown(answer, hands::title), answer, blind = hands.blind)
+            refs.lasting = hands.told
             keep()
             task.finish()
         } catch (_: TimeoutCancellationException) {

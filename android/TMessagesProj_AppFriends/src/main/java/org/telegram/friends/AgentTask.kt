@@ -120,11 +120,14 @@ internal class Refs {
     }
     /** Private text went into the conversation these belong to. */
     var private = false
-    fun save(): JSONObject = JSONObject().put("chats", JSONObject(chats as Map<*, *>)).put("private", private)
+    /** What the agent could read for good when it last answered. Null: it hasn't yet, or that was before version 92. */
+    var lasting: Lasting? = null
+    fun save(): JSONObject = JSONObject().put("chats", JSONObject(chats as Map<*, *>)).put("private", private).putOpt("lasting", lasting?.encode())
     fun load(data: JSONObject?) {
         // In the order they were given out, so that a new one never takes an old number.
         data?.optJSONObject("chats")?.let { all -> all.keys().asSequence().sortedBy { it.drop(1).toInt() }.forEach { chats[it] = all.getString(it) } }
         private = data?.optBoolean("private") == true
+        lasting = data?.optJSONObject("lasting")?.let(Lasting::read)
     }
 }
 

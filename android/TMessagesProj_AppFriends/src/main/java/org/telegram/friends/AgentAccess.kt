@@ -36,6 +36,19 @@ internal data class Access(
     }
 }
 
+/**
+ * What an agent may read until that is changed, as it was when it answered. [all]: every chat, those with a tab only with
+ * [tabs]. [folders]: those chosen, by ID. [chats]: each one that is open, but only those with a tab next to [all].
+ */
+internal class Lasting(val all: Boolean = false, val tabs: Boolean = false, val folders: Set<String> = emptySet(), val chats: Set<String> = emptySet()) {
+    val nothing get() = !all && chats.isEmpty()
+    fun covers(chat: String) = chat in chats || all && (tabs || !isAppRef(chat))
+    fun encode() = JSONObject().put("all", all).put("tabs", tabs).put("folders", JSONArray(folders)).put("chats", JSONArray(chats))
+    companion object {
+        fun read(data: JSONObject) = Lasting(data.optBoolean("all"), data.optBoolean("tabs"), data.strings("folders").toSet(), data.strings("chats").toSet())
+    }
+}
+
 internal data class Agent(val id: String, val name: String, val model: String, val version: Long, val grant: Access) {
     fun identify(request: JSONObject = JSONObject()) = request.put("agent_id", id).put("agent_version", version)
     companion object {

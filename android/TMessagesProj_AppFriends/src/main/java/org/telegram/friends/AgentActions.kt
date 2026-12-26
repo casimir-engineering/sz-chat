@@ -102,7 +102,56 @@ internal class AgentHands(
             " The phone’s language is ${Locale.getDefault().getDisplayLanguage(Locale.ENGLISH)}." +
             (if (attached.isEmpty() || once.all) "" else " The person attached these chats to this request, and you may read them: " +
                 attached.take(200).joinToString { refs.chat(it) } + ".") +
-            (if (apart) " You may read all chats except those with a tab." else if (own) " You may read all chats." else "") + turnedOff(off)
+            (if (apart) " You may read all chats except those with a tab." else if (own) " You may read all chats." else "") +
+            lastingWords() + turnedOff(off)
+    }
+
+    /** What the agent may read until that is changed, as it is now. */
+    private fun lasting(): Lasting {
+        val grant = rights.whole(agent.grant)
+        if (blind || !rights.reads || !grant.titles || !grant.excerpts) return Lasting()
+        val tabs = rights.linked == LinkedReach.YES
+        val open = grant.scope(base, chats).filterTo(linkedSetOf(), ::meant)
+        return if (grant.all) Lasting(true, tabs, chats = if (tabs) emptySet() else open.filterTo(linkedSetOf(), ::isAppRef))
+            else Lasting(false, tabs, base.items.filter { it.id in grant.folders && it.chats.any(open::contains) }.mapTo(linkedSetOf()) { it.id }, open)
+    }
+    /** The lasting access that the model knows of. It goes with its answer. */
+    var told = Lasting()
+        private set
+
+    /** The lasting access, and what changed in it since the last answer. */
+    private fun lastingWords(): String {
+        val now = lasting().also { told = it }
+        if (blind) return ""
+        val folders = base.items.filter { it.id in now.folders }
+        var left = 200
+        fun refs(chats: Collection<String>) = chats.take(left).also { left -= it.size }.joinToString { refs.chat(it) }
+        val inside = folders.flatMapTo(hashSetOf()) { it.chats }
+        val single = now.chats - inside
+        val parts = folders.mapNotNull { folder -> refs(folder.chats.filter(now.chats::contains)).ifEmpty { null }?.let { "the folder “${folder.name}” ($it)" } } +
+            listOfNotNull(refs(single).ifEmpty { null })
+        val more = folders.sumOf { folder -> folder.chats.count(now.chats::contains) } + single.size > 200
+        // While all chats are open for this request anyway, only those with a tab are worth naming.
+        val list = if (parts.isEmpty() || own && !apart) "" else
+            " Until the person takes it back, you may ${if (now.all) "also " else ""}read: ${parts.joinToString("; ")}${if (more) "; and more, which find_chats lists" else ""}."
+        if (session.turns.none { !it.user }) return list
+        val before = this.refs.lasting ?: return if (now.nothing) list else "$list This is what counts now, whatever earlier answers said about it."
+        left = 200
+        val tabbed = chats.keys.any(::isAppRef)
+        val new = base.items.filter { it.id in now.folders - before.folders }
+        val given = listOfNotNull(
+            (if (tabbed && !now.tabs) "all chats except those with a tab" else "all chats").takeIf { now.all && !before.all },
+            "the chats with a tab".takeIf { tabbed && now.all && before.all && now.tabs && !before.tabs },
+        ) + (if (before.all) emptyList() else new.map { "the folder “${it.name}”" }) +
+            listOfNotNull(refs(now.chats.filter { chat -> !before.covers(chat) && new.none { chat in it.chats } }).ifEmpty { null })
+        // What is open for this request alone may still be read.
+        val taken = listOfNotNull(
+            "all chats".takeIf { before.all && !now.all && !everything },
+            "all chats with a tab".takeIf { tabbed && now.all && before.all && before.tabs && !now.tabs && (!everything || apart) },
+            refs(before.chats.filter { it in chats && !blocked(it) && !now.covers(it) && !reads(it) }).ifEmpty { null },
+        )
+        return list + (if (given.isEmpty()) "" else " The person has since allowed you to read ${given.joinToString("; ")}. Earlier answers that said otherwise no longer hold.") +
+            (if (taken.isEmpty()) "" else " You may no longer read ${taken.joinToString("; ")}. Earlier answers that said otherwise no longer hold.")
     }
 
     /** What the person turned off for this agent. */
@@ -188,7 +237,7 @@ internal class AgentHands(
     }
     /** All chats may be read but those of linked apps. */
     val apart get() = chats.keys.any(::isAppRef) && if (everything) without && rights.linked != LinkedReach.YES else own && rights.linked != LinkedReach.YES
-    fun include(linked: Boolean) { rights.linked = if (linked) LinkedReach.YES else LinkedReach.NO }
+    fun include(linked: Boolean) { rights.linked = if (linked) LinkedReach.YES else LinkedReach.NO; told = lasting() }
 
     /** Lets the agent read [chat], or all if null: until this task is done, or [lasting]. [linked]: all chats also means those of linked apps. */
     suspend fun allow(chat: String?, lasting: Boolean, linked: Boolean = true) {
@@ -204,6 +253,8 @@ internal class AgentHands(
         val next = if (chat == null) Access(all = true, titles = true, excerpts = true)
             else now.copy(chats = now.chats + chat, titles = true, excerpts = true)
         if (session.allow(agent, rights, next, wider = chat == null && linked) && chat == null && !linked) rights.linked = LinkedReach.NO
+        // The model learns of this right away.
+        told = lasting()
     }
 
     /** Chats that the agent could read for good once they are in [folder], and can't now. */
