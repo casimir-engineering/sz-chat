@@ -343,7 +343,10 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::writeDraft(Run run, QString c
 	}
 	const auto put = [=, this](const QString &words) {
 		if (words.isEmpty()) s->drafts.remove(key);
-		else s->drafts[key].text = words;
+		else {
+			s->drafts[key].text = words;
+			s->drafts[key].forgetOwn();
+		}
 		s->showDraft(key);
 		s->saveDrafts();
 		s->refreshList();

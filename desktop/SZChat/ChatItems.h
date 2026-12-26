@@ -192,6 +192,7 @@ QString serverNote();
 bool pictureFile(const QString &path);
 // Where the file of this message is on this Mac, if it is here.
 QString filePath(const QJsonObject &item);
+bool isPicture(const QJsonObject &item); // A sticker counts too.
 // The words of a message as a person would copy them.
 QString plainText(const QJsonObject &item);
 

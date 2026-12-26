@@ -7,6 +7,7 @@
 #include "ChatItems.h"
 #include "ChatListener.h"
 #include "ChatPictures.h"
+#include "ChatPreview.h"
 #include "ChatMesh.h"
 #include "FriendsClient.h"
 #include "TelegramUi.h"
@@ -127,6 +128,14 @@ private:
 		QString editing; // The message whose text this replaces.
 		QJsonArray mentions; // Chosen after an @.
 		bool sending = false;
+		// While the text is a translation: what the person wrote, the language it is in now, and whether a number or link got lost.
+		QString own, ownTo;
+		bool doubtful = false;
+		void forgetOwn() {
+			own.clear();
+			ownTo.clear();
+			doubtful = false;
+		}
 	};
 	using Handler = std::function<void(bool, QJsonObject)>;
 	void buildSidebar(QWidget *side);
@@ -521,6 +530,27 @@ private:
 	void writeVoiceText(const VoicePlace &place, const QString &language);
 	void keepVoiceText(const VoicePlace &place, const QString &text, const QString &language);
 	void showVoiceStage(const QString &key, const QString &stage);
+	// Translating what is being written: for which draft, and the text that was asked for.
+	struct {
+		QPushButton *button = nullptr, *language = nullptr;
+		QWidget *bar = nullptr;
+		ChatUi::Elided *own = nullptr;
+		QLabel *doubt = nullptr;
+		QPointer<QObject> turning;
+		QString key, asked;
+		quint64 turn = 0;
+	} writing;
+	[[nodiscard]] bool canWriteTranslated() const;
+	[[nodiscard]] bool writingButton() const;
+	QPushButton *buildWritingButton();
+	QWidget *buildWritingBar();
+	void refreshWriting();
+	void turnWriting(bool on);
+	void chooseWriting(QWidget *from);
+	void writeTranslated(const QString &to = {}, bool agreed = false);
+	void stopWriting();
+	void putInField(const QString &key, const QString &text);
+	void writingRefused(const QString &chat, const QString &code, const QString &to, const QString &from);
 	QPushButton *translateButton = nullptr;
 	QPushButton *translationSettingsButton = nullptr;
 	QPushButton *languagesButton = nullptr;
@@ -706,8 +736,25 @@ private:
 	QString noFiles() const;
 	void sendDraft();
 	// What was just asked for, until the library shows it on its way. A click must be seen at once.
-	QHash<QString, QElapsedTimer> getting;
+	struct Getting {
+		QElapsedTimer since;
+		bool failing = false; // It says failed, but that is still about the try before this one.
+	};
+	QHash<QString, Getting> getting;
 	QJsonObject asGetting(QJsonObject item, const QString &key);
+	struct Photos {
+		QStringList paths;
+		std::shared_ptr<QHash<QString, QJsonObject>> items = std::make_shared<QHash<QString, QJsonObject>>();
+		QList<ChatPreview::Choice> choices;
+	};
+	Photos photosHere(const QString &key = {}, const QString &little = {});
+	struct ComingPhoto {
+		ChatPreview::Coming window;
+		std::shared_ptr<QHash<QString, QJsonObject>> items;
+	};
+	QHash<QString, ComingPhoto> comingPhotos; // Open as a small copy while the picture itself is on its way.
+	void openComing(const QJsonObject &item);
+	void bringPhoto(const QString &key, const QJsonObject &item);
 	void onMessageAction(
 		const QJsonObject &item,
 		const QString &command,

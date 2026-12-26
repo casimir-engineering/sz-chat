@@ -140,6 +140,15 @@ QString translatedQuote(const QJsonObject &item) {
 	return ChatWords::covering(quoted(item, true).text, quoted({ { u"text"_q, str(state, "text") } }, true).text);
 }
 
+bool isPicture(const QJsonObject &item) {
+	if (flag(item, "sticker")) return true;
+	const auto media = str(item, "media");
+	if (!media.isEmpty()) return media == u"photo";
+	const auto file = obj(item, "file");
+	const auto kind = str(file, "extension");
+	return ChatPreview::isPicture(kind.isEmpty() ? str(file, "name").section(u'.', -1) : kind);
+}
+
 QString filePath(const QJsonObject &item) {
 	const auto path = str(obj(item, "file"), "path");
 	if (!path.isEmpty()) return path;
@@ -913,15 +922,6 @@ private:
 	int _limit;
 
 };
-
-bool isPicture(const QJsonObject &item) {
-	if (flag(item, "sticker")) return true;
-	const auto media = str(item, "media");
-	if (!media.isEmpty()) return media == u"photo";
-	const auto file = obj(item, "file");
-	const auto kind = str(file, "extension");
-	return ChatPreview::isPicture(kind.isEmpty() ? str(file, "name").section(u'.', -1) : kind);
-}
 
 QString lengthOf(const QJsonObject &item) {
 	const auto seconds = (item[u"duration_ms"].toInteger() + 999) / 1000;
