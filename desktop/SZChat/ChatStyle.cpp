@@ -107,6 +107,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 			color: $text; font-size: $body; background: transparent; border: none;
 		}
 		QLabel[kind="title"] { font-size: $title; font-weight: 600; }
+		QLabel[kind="alarm"] { font-size: $title; font-weight: 600; color: $danger; }
 		QLabel[kind="heading"] { font-size: $heading; font-weight: 650; }
 		QLabel[kind="name"] { font-weight: 600; }
 		QLabel[kind="code"] { font-family: "Menlo", "Consolas"; font-size: $title; font-weight: 500; }
@@ -150,11 +151,11 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget {
 			background: transparent; border: none;
 		}
-		QWidget#side, QWidget#chatHeader, QWidget#composerBar { background: $surface; }
+		QWidget#side, QWidget#chatHeader, QWidget#composerBar, QWidget#compareLine { background: $surface; }
 		QWidget#side { border-right: $line solid $edge; }
 		QWidget#menuPanel { background: $surface; }
 		QWidget#menuEdge { background: $edge; }
-		QWidget#composerBar { border-top: $line solid $edge; }
+		QWidget#composerBar, QWidget#compareLine { border-top: $line solid $edge; }
 		QWidget#chatHeader { border-bottom: $line solid $edge; }
 		QWidget#highlightedMessage { background: $match; border-radius: $curve; }
 		QWidget#selected { background: $selected; }

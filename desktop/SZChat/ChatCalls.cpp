@@ -131,6 +131,7 @@ void ChatWindow::State::showCall(bool full) {
 			feedback.held = true;
 			feedback.sheet->hide();
 		}
+		leaveCompare();
 		if (dialog && dialog->isVisible()) {
 			heldDialog = dialog;
 			dialog->hide();

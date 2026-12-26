@@ -150,11 +150,14 @@ QJsonObject hello(bool calls) {
 	caps.append("notifications.focus");
 #endif
 	caps.append("stickers");
+	caps.append("compare");
 	if (calls) {
 		caps.append("calls.direct");
 		caps.append("calls.group");
 		caps.append("calls.group.media");
 	}
+	// The language the person chose for this computer. QLocale() is only the one of dates and numbers.
+	const auto spoken = QLocale::system().uiLanguages().value(0, QLocale().bcp47Name());
 	const auto app = QCoreApplication::applicationVersion();
 	return {
 		{ "type", "hello" }, { "id", "0" },
@@ -167,7 +170,7 @@ QJsonObject hello(bool calls) {
 		} },
 		{ "embedded_helper", QJsonValue::Null },
 		{ "capabilities", caps },
-		{ "open_formats", QJsonArray{ "png", "jpg", "jpeg", "webp", "heic", "heif", "txt" } }, { "locale", QLocale().bcp47Name() },
+		{ "open_formats", QJsonArray{ "png", "jpg", "jpeg", "webp", "heic", "heif", "txt" } }, { "locale", spoken },
 	};
 }
 

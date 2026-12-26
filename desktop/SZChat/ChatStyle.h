@@ -69,6 +69,8 @@ void clear(QLayout *layout);
 class Avatar;
 // What a camera reads as this text, about so many pixels wide. Nothing if it is too long.
 [[nodiscard]] QImage codePicture(const QString &text, int side);
+// The same from squares that are drawn already: `size` along a side, eight to a byte in `squares`.
+[[nodiscard]] QImage squaresPicture(const QJsonObject &code, int side);
 // An animal that a person chose as their picture. Null for any other picture, and for one this version doesn’t have.
 QImage animalPicture(const QJsonObject &avatar, int side);
 // The same picture for a list.

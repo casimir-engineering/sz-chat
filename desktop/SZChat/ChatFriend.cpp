@@ -107,7 +107,8 @@ void ChatWindow::State::friendInfo(QVBoxLayout *box, const QString &ref) {
 		heading->setText(legible(name()));
 		way->setText(route(data));
 		// As long as nothing settles whether it is them, no way on stands out.
-		const auto open = !obj(data, "key_change").isEmpty() && str(obj(data, "verification"), "comparison_code").isEmpty();
+		const auto open = !obj(data, "key_change").isEmpty() && str(obj(data, "verification"), "comparison_code").isEmpty()
+			&& !flag(obj(data, "verification"), "scan");
 		if (const auto kind = open ? QString() : u"primary"_q; message->property("kind").toString() != kind) {
 			message->setProperty("kind", kind);
 			message->style()->unpolish(message);
@@ -157,9 +158,22 @@ void ChatWindow::State::friendFacts(
 		if (checked.isEmpty()) return;
 		const auto line = part(place, str(checked, "label"));
 		words(line, str(checked, "label"), u"name"_q);
-		words(line, str(checked, "body"), u"meta"_q);
+		words(line, str(checked, "body"), flag(checked, "warning") ? u"warning"_q : u"meta"_q);
+		if (const auto question = obj(checked, "question"); !question.isEmpty()) line->addWidget(scanQuestion(question));
 		code(line, digits, str(checked, "comparison_code_accessibility_label"));
 		offer(line, obj(checked, "action"));
+#ifdef Q_OS_MACOS
+		const auto scans = flag(checked, "scan");
+#else
+		const auto scans = false; // A picture of a code checks nobody, and there is no camera here.
+#endif
+		if (!scans && !flag(checked, "compare")) return;
+		const auto ways = new QHBoxLayout();
+		ways->setSpacing(st::gap);
+		if (scans) ways->addWidget(control(u"checkScan"_q, tr("Scan QR code"), [=, this] { scanCode({}, ref); }));
+		if (flag(checked, "compare")) ways->addWidget(control(u"checkCompare"_q, tr("Compare"), [=, this] { comparePage(ref); }, flag(checked, "waiting")));
+		ways->addStretch();
+		line->addLayout(ways);
 	};
 	if (!change.isEmpty()) {
 		// Comparing comes before going on without it.
