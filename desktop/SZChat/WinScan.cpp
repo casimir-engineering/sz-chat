@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <vector>
 
 using namespace winrt::Windows::Graphics::Imaging;
 using namespace winrt::Windows::Media::Ocr;
@@ -41,13 +42,13 @@ bool joined(QChar c) {
 }
 
 // The person’s own languages first. Windows reads only those it has the files for.
-QList<OcrEngine> readers() {
-	auto result = QList<OcrEngine>();
+std::vector<OcrEngine> readers() {
+	auto result = std::vector<OcrEngine>();
 	const auto add = [&](const OcrEngine &one) {
 		if (!one || result.size() == 4) return;
 		const auto tag = one.RecognizerLanguage().LanguageTag();
 		for (const auto &other : result) if (other.RecognizerLanguage().LanguageTag() == tag) return;
-		result.append(one);
+		result.push_back(one);
 	};
 	add(OcrEngine::TryCreateFromUserProfileLanguages());
 	for (const auto &language : OcrEngine::AvailableRecognizerLanguages()) add(OcrEngine::TryCreateFromLanguage(language));

@@ -210,7 +210,7 @@ def _():
     time.sleep(4)
     click("closeAdd")
     for w in parts(control_type="TabItem"):
-        if (w.element_info.name or "").startswith("Friends"):
+        if (w.element_info.name or "").startswith("Chats"):
             w.click_input()
     screen.chat("Bo Lindgren")
     bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Das Wetter ist heute sehr schön und wir gehen an den Hafen.")
