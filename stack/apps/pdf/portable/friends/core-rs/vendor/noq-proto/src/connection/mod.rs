@@ -1158,7 +1158,8 @@ impl Connection {
                 && self.peer_supports_ack_frequency();
         }
 
-        let mut next_path_id = self.paths.first_entry().map(|e| *e.key());
+        // szf: the path with the shortest round trip first (Shenzhen Friends, `vendor/iroh/src/szf.rs`, change 17).
+        let mut next_path_id = self.path_after(None);
         while let Some(path_id) = next_path_id {
             if !connection_close_pending
                 && let Some(transmit) = self.poll_transmit_off_path(now, buf, path_id)
@@ -1193,7 +1194,7 @@ impl Connection {
                 "nothing to send on path but buffer not empty"
             );
 
-            next_path_id = self.paths.keys().find(|i| **i > path_id).copied();
+            next_path_id = self.path_after(Some(path_id));
         }
 
         // We didn't produce any application data packet
@@ -1218,6 +1219,19 @@ impl Connection {
         }
 
         None
+    }
+
+    /// szf: the path that is asked for something to send after `last` (`None`: first), by round trip. noq goes by number,
+    /// so a small message took the path opened first, however slow; what does not fit on the quickest goes on the next.
+    fn path_after(&self, last: Option<PathId>) -> Option<PathId> {
+        let place = |id: &PathId| self.paths.get(id).map(|p| (p.data.rtt.get(), *id));
+        let last = last.and_then(|id| place(&id));
+        self.paths
+            .keys()
+            .filter_map(place)
+            .filter(|p| last.is_none_or(|last| *p > last))
+            .min()
+            .map(|(_, id)| id)
     }
 
     /// Computes the packet scheduling information for this path.
@@ -2790,6 +2804,7 @@ impl Connection {
         stats.bandwidth_estimate = path.data.congestion.metrics().bandwidth_estimate;
         stats.current_mtu = path.data.mtud.current_mtu();
         stats.szf_quiet = path.data.local_status() == PathStatus::Available && self.quiet(path_id);
+        stats.szf_full = path.data.local_status() == PathStatus::Available && !path.data.app_limited;
         Some(stats)
     }
 

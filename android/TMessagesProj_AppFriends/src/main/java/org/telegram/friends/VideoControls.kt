@@ -115,6 +115,8 @@ private fun transform(view: TextureView, shape: VideoShape?, mirror: Boolean) {
         postRotate(shape.degrees.toFloat(), x, y)
         if (mirror) postScale(-1f, 1f, x, y)
     })
+    // Otherwise the picture that is there stays stretched until the next one.
+    view.invalidate()
 }
 
 @Composable

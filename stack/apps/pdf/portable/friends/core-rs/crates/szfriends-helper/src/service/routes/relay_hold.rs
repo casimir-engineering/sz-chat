@@ -18,11 +18,22 @@ use crate::service::State;
 const HOLD: Duration = Duration::from_millis(2000);
 /// How often a held text looks for a better link.
 const LOOK_EVERY: Duration = Duration::from_millis(50);
-/// Direct is tried every second for this long after the relay became a pair's only link, whatever the work.
-const TRY_FOR: Duration = Duration::from_secs(30);
-/// Then, with nothing going on between the two: this often for [`QUIET_FOR`], and after that, or at once in a phone app
-/// in the background, only every [`REST`].
-const QUIET: Duration = Duration::from_secs(15);
+/// Direct is tried every second for this long after the relay became a pair's only link, whatever the work: a path that
+/// can work does so within a second or two.
+const TRY_FOR: Duration = Duration::from_secs(6);
+/// Then each try goes out from another port ([`State::try_elsewhere`]): between some pairs of ports nothing gets through,
+/// a VPN's exit and a home line for example, and trying on went on with the pair that did not. A pair that works does
+/// so within two seconds, so they follow each other quickly at first: until this long after the relay became the only
+/// link, this often.
+const AGAIN: [(Duration, Duration); 2] =
+    [(Duration::from_secs(40), Duration::from_secs(5)), (Duration::from_secs(120), Duration::from_secs(12))];
+/// And this often after that.
+const LATER: Duration = Duration::from_secs(30);
+/// The first try from another port comes this long after the relay became a pair's only link: the last of the quick
+/// ones has had its time.
+const ELSEWHERE_AFTER: Duration = Duration::from_secs(8);
+/// With nothing going on between the two only for this long, and after that, or at once in a phone app in the
+/// background, every [`REST`].
 const QUIET_FOR: Duration = Duration::from_secs(300);
 const REST: Duration = Duration::from_secs(300);
 
@@ -51,6 +62,10 @@ pub(crate) struct RelayHold {
     held: HashMap<String, Option<String>>,
     /// By pair: since when nothing goes on between the two.
     quiet: HashMap<String, Instant>,
+    /// By pair: since when its relay alone carries it, its person's own devices too.
+    on_relay: HashMap<String, Instant>,
+    /// When tries last went to another port.
+    elsewhere: Option<Instant>,
     /// Whether this app was in the background at the last pass (a phone's; a computer never says so).
     background: bool,
     /// Whether the friends heard of this run's start.
@@ -64,6 +79,8 @@ impl RelayHold {
     pub(super) fn restart(&mut self) {
         self.alone.clear();
         self.quiet.clear();
+        self.on_relay.clear();
+        self.elsewhere = None;
     }
 }
 
@@ -178,24 +195,46 @@ impl State {
         (!self.routes.hold.held.is_empty()).then_some(LOOK_EVERY)
     }
 
-    /// How often iroh punches toward a pair whose relay alone carries it: every second while anything goes on between
-    /// the two and for the first half minute, else every 15 s for five minutes, then every five minutes (iroh itself
-    /// looks once a minute, and at once when an address changes). In a phone app in the background an open
-    /// conversation is nothing going on.
+    /// While the relay carries pair `key` and no direct Internet path is in use that would break, its slower tries, one
+    /// `every` so often, each go out from another port.
+    pub(super) fn try_elsewhere(&mut self, key: &str, sessions: &[u64], every: Duration) {
+        let route = |id: &u64| {
+            self.sessions.map.get(id).filter(|s| s.meta.iroh_peer.is_some()).map(|s| s.channel.initiator_route())
+        };
+        if !sessions.iter().any(|id| route(id) == Some(RouteMethod::Relay)) {
+            self.routes.hold.on_relay.remove(key);
+            return;
+        }
+        let since = self.routes.hold.on_relay.entry(key.to_owned()).or_insert_with(Instant::now).elapsed();
+        let due = self.routes.hold.elsewhere.is_none_or(|at| at.elapsed() >= every);
+        if due && since >= ELSEWHERE_AFTER && !self.carried_by(RouteMethod::Internet) {
+            self.routes.hold.elsewhere = Some(Instant::now());
+            crate::nearby::quic::try_elsewhere();
+        }
+    }
+
+    /// How often iroh punches toward a pair whose relay alone carries it: every second for the first seconds, then every
+    /// 5 s, 12 s and at last 30 s ([`AGAIN`], [`LATER`]) while anything goes on between the two and for five minutes
+    /// more, then every five minutes (iroh itself looks once a minute, and at once when an address changes). In a phone
+    /// app in the background an open conversation is nothing going on.
     pub(super) fn punch_pace(&mut self, key: &str, work: Work) -> Duration {
         let background = self.phone_in_background();
         let hold = &mut self.routes.hold;
+        let alone = hold.alone.get(key).map(|alone| alone.since.elapsed());
+        let fresh = alone.is_some_and(|alone| alone < TRY_FOR);
+        let on_relay = hold.on_relay.get(key).map_or(Duration::ZERO, Instant::elapsed);
+        let again = AGAIN.iter().find(|(until, _)| on_relay < *until).map_or(LATER, |(_, every)| *every);
         if work == Work::Moving || (work == Work::Open && !background) {
             hold.quiet.remove(key);
-            return Duration::from_secs(1);
+            return if fresh { Duration::from_secs(1) } else { again };
         }
         let quiet = hold.quiet.entry(key.to_owned()).or_insert_with(Instant::now).elapsed();
         if background {
             REST
-        } else if hold.alone.get(key).is_some_and(|alone| alone.since.elapsed() < TRY_FOR) {
+        } else if fresh {
             Duration::from_secs(1)
         } else if quiet < QUIET_FOR {
-            QUIET
+            again
         } else {
             REST
         }

@@ -151,7 +151,7 @@ assert 'Button { clean = false }' in calls and 'Button { clean = true }' in call
 assert '.allowsHitTesting(false).accessibilityHidden(true)' in calls
 assert 'GalleryStage(video:video,player:video.player,clean:clean)' in panel
 assert 'if !clean && video.viewing && !video.gallery.supported' in panel
-assert "self.current.allowed && self.audio != nil && self.canShowVideo" in calls
+assert "self.current.allowed && self.canShowVideo" in calls
 assert "!covered && UIApplication.shared.isProtectedDataAvailable && panel?.windowScene?.activationState == .foregroundActive" in calls
 assert "if covered && video.viewing { video.resetView() }" in calls
 for api in ("startRecording(", "RPSystemBroadcastPickerView", "RPBroadcastActivityViewController",

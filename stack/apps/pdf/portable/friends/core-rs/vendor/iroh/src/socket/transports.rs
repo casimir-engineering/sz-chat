@@ -504,6 +504,19 @@ impl NetworkChangeSender {
         }
     }
 
+    /// szf: `url` is home without a report (`crate::szf`, change 18).
+    pub(crate) fn relay_is_home(&self, url: RelayUrl) {
+        let report = Report { preferred_relay: Some(url), ..Default::default() };
+        for relay in &self.relay {
+            relay.on_network_change(&report);
+        }
+    }
+
+    /// szf: the relay connections open anew (`crate::szf`, change 19).
+    pub(crate) fn reopen_relays(&self) {
+        self.relay.iter().for_each(|relay| relay.reopen());
+    }
+
     /// Triggers an immediate relay connection health check after a network change.
     ///
     /// Uses RTT-based timeout for faster detection of broken connections.
@@ -511,6 +524,26 @@ impl NetworkChangeSender {
         for relay in &self.relay {
             relay.check_connection_after_network_change();
         }
+    }
+
+    /// szf: see `crate::szf`, change 16.
+    #[cfg(not(wasm_browser))]
+    pub(crate) fn ask_outside(&self, afresh: bool) {
+        self.ip.iter().for_each(|transport| transport.ask_outside(afresh));
+    }
+
+    /// szf: see `crate::szf`, change 16.
+    #[cfg(not(wasm_browser))]
+    pub(crate) fn outside(&self) -> Option<Arc<crate::szf::Outside>> {
+        self.ip.iter().find_map(|transport| transport.outside())
+    }
+
+    /// szf: what goes to public IPv4 addresses leaves from another port from now on (`crate::szf`, change 15).
+    pub(crate) fn try_elsewhere(&self) -> Option<std::io::Result<u16>> {
+        #[cfg(not(wasm_browser))]
+        return self.ip.iter().find_map(|transport| transport.try_elsewhere());
+        #[cfg(wasm_browser)]
+        None
     }
 
     /// Rebinds underlying connections, if necessary.
@@ -980,6 +1013,12 @@ impl TransportsSender {
                 local: src,
             } => match dst_addr {
                 SocketAddr::V4(_) => {
+                    // szf: before a socket of `src`'s own, which would send from the old port (change 15).
+                    if let Some(sender) = self.ip.v4_default_mut()
+                        && sender.goes_away(*dst_addr)
+                    {
+                        return Pin::new(sender).poll_send(cx, *dst_addr, *src, transmit);
+                    }
                     if let Some(sender) = self
                         .ip
                         .v4_iter_mut()

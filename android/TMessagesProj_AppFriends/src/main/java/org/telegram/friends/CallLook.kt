@@ -7,8 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -17,10 +16,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.layout.*
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlin.math.hypot
 
 // The page of a call, as Telegram's VoIPFragment has it: its color says how the call is going.
@@ -59,6 +60,45 @@ internal fun Modifier.callBackground(active: Boolean, weak: Boolean): Modifier {
         // What stands at the bottom is small.
         drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .3f)), size.height * .5f, size.height))
     }
+}
+
+/** Dark at the top of a video, for the name on it (VoIPFragment, topShadow). */
+@Composable
+internal fun VideoShade(modifier: Modifier) = Box(modifier.fillMaxWidth().height(160.dp)
+    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .4f), Color.Transparent))))
+
+private val PanelTop = HorizontalAlignmentLine(::minOf)
+
+/** Marks the buttons of a call: [CallPage] puts the own picture above them. */
+internal fun Modifier.callPanel() = layout { panel, limits ->
+    val placed = panel.measure(limits)
+    layout(placed.width, placed.height, mapOf(PanelTop to 0)) { placed.place(0, 0) }
+}
+
+/** What stands on a call, and the [own] picture over it: right above the buttons (VoIPFloatingLayout), at the top where there are none. */
+@Composable
+internal fun CallPage(modifier: Modifier, page: @Composable () -> Unit, own: @Composable () -> Unit) =
+    Layout(listOf(page, own), modifier) { (pages, pictures), limits ->
+        val under = pages.map { it.measure(limits) }
+        val over = pictures.map { it.measure(limits.copy(minWidth = 0, minHeight = 0)) }
+        val top = under.firstNotNullOfOrNull { on -> on[PanelTop].takeIf { it != AlignmentLine.Unspecified } }
+        layout(limits.maxWidth, limits.maxHeight) {
+            under.forEach { it.placeRelative(0, 0) }
+            over.forEach { it.placeRelative(limits.maxWidth - it.width, if (top == null) 0 else top - it.height) }
+        }
+    }
+
+/** True once [on] has lasted for [ms]. */
+@Composable
+internal fun lasting(on: Boolean, call: Any?, ms: Long = 6000): Boolean {
+    var long by remember(on, call) { mutableStateOf(false) }
+    LaunchedEffect(on, call) {
+        if (on) {
+            delay(ms)
+            long = true
+        }
+    }
+    return long
 }
 
 /** The picture of the other one, with rings around it that breathe until the call begins (ImageWithWavesView). */

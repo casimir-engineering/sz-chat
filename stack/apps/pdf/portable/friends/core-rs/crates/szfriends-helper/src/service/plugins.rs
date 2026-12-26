@@ -167,6 +167,9 @@ ALTER TABLE szp_members ADD COLUMN chat TEXT NOT NULL DEFAULT '';";
 // Version 5: cards (`card.rs`), and the scheme of the links into an app.
 const CARDS: &str = "ALTER TABLE szp_apps ADD COLUMN scheme TEXT NOT NULL DEFAULT '';";
 
+// Version 6: the person's own QR code in the app.
+const CODE: &str = "ALTER TABLE szp_apps ADD COLUMN contact_code TEXT NOT NULL DEFAULT '';";
+
 /// A number that rises with every change to what the plugin calls answer.
 fn revision_schema() -> String {
     String::from("CREATE TABLE szp_rev(n INTEGER NOT NULL);INSERT INTO szp_rev VALUES(1);")
@@ -238,6 +241,12 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
     if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_apps' AND instr(sql,'scheme')>0", [])? {
         tx.execute_batch(CARDS).map_err(internal)?;
         let again = linked::carries(more::CARDS);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
+    }
+    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_apps' AND instr(sql,'contact_code')>0", [])? {
+        tx.execute_batch(CODE).map_err(internal)?;
+        let again = linked::carries(more::CODE);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
@@ -674,7 +683,7 @@ fn apps(state: &State) -> Answer {
             "SELECT a.app,a.peer,a.source,a.name,a.linked,
         (SELECT count(*) FROM (SELECT thread FROM szp_items WHERE app=a.app AND kind=0 AND outgoing=0
           UNION SELECT thread FROM szp_threads WHERE app=a.app AND outgoing=0)),
-        a.icon,a.icon_ts
+        a.icon,a.icon_ts,a.contact_code
         FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer WHERE {USABLE}
         ORDER BY a.linked DESC,a.name,a.app"
         ))
@@ -688,12 +697,16 @@ fn apps(state: &State) -> Answer {
         let own = super::folders::carry::app_picture(state.store.connection(), &app);
         let own_icon = own.is_some();
         let icon = own.or(chats::icon(state, &app, r.get(6).map_err(internal)?, r.get(7).map_err(internal)?));
-        apps.push(
+        let mut row =
             json!({"icon":icon,"own_icon":own_icon,"app_id":app,"peer_id":r.get::<_,String>(1).map_err(internal)?,
          "source":r.get::<_,String>(2).map_err(internal)?,"name":r.get::<_,String>(3).map_err(internal)?,
          "linked":r.get::<_,bool>(4).map_err(internal)?,"unread":unread,
-         "thread_count":r.get::<_,i64>(5).map_err(internal)?}),
-        );
+         "thread_count":r.get::<_,i64>(5).map_err(internal)?});
+        let code: String = r.get(8).map_err(internal)?;
+        if !code.is_empty() {
+            row["contact_code"] = json!(code);
+        }
+        apps.push(row);
     }
     Ok(json!({"apps":apps}))
 }

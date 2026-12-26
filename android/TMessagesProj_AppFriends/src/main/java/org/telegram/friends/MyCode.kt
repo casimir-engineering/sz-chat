@@ -51,10 +51,7 @@ internal fun MyCode(close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text(name.ifBlank { "My QR code" }) }, text = {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
             if (given) {
-                // Black on white in the dark theme too, or many cameras don't find it.
-                Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(Color.White)) {
-                    code?.let { Image(it.asImageBitmap(), "My QR code", Modifier.fillMaxSize(), filterQuality = FilterQuality.None) }
-                }
+                CodePicture(code, "My QR code")
                 Text("@$id", style = LocalTextStyle.current.leftToRight(), color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, textAlign = TextAlign.Center)
                 Text(note.ifBlank { "Your friend scans this in SZ Chat to send you a friend request." }, fontSize = 14.sp, lineHeight = 19.sp, textAlign = TextAlign.Center)
             } else Text(note.ifBlank { "Your QR code isn’t ready yet. Connect to the internet and it appears here." })
@@ -67,7 +64,7 @@ internal fun MyCode(close: () -> Unit) {
             }) { Text("Copy username") }
             TextButton({
                 scope.launch {
-                    try { shareCode(context, id, checkNotNull(code)) }
+                    try { shareCode(context, "SZ Chat", "To add me in SZ Chat, scan this code or enter @$id.", checkNotNull(code)) }
                     catch (cancel: CancellationException) { throw cancel }
                     catch (_: Exception) { notice("Couldn’t share the code.") }
                 }
@@ -76,15 +73,23 @@ internal fun MyCode(close: () -> Unit) {
     }, dismissButton = { TextButton(close) { Text("Close") } })
 }
 
-/** Gives the code as a picture, with what to do with it, to the app that the person picks. */
-private suspend fun shareCode(context: Context, id: String, code: Bitmap) {
+/** Black on white in the dark theme too, or many cameras don't find it. */
+@Composable
+internal fun CodePicture(code: Bitmap?, label: String) {
+    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(Color.White)) {
+        code?.let { Image(it.asImageBitmap(), label, Modifier.fillMaxSize(), filterQuality = FilterQuality.None) }
+    }
+}
+
+/** Gives the code as a picture, with [words] on what to do with it, to the app that the person picks. */
+internal suspend fun shareCode(context: Context, app: String, words: String, code: Bitmap) {
     val uri = withContext(Dispatchers.IO) {
-        val file = cameraFile(context, "SZ Chat QR code.png")
+        val file = cameraFile(context, "$app QR code.png".replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), " "))
         file.outputStream().use { check(code.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         shared(context, file)
     }
     val send = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
-        .putExtra(Intent.EXTRA_TEXT, "To add me in SZ Chat, scan this code or enter @$id.").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        .putExtra(Intent.EXTRA_TEXT, words).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     send.clipData = ClipData.newRawUri(null, uri)
     context.startActivity(Intent.createChooser(send, null).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, MainActivity::class.java))))
 }

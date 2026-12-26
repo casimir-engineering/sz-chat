@@ -109,8 +109,8 @@ impl State {
         c.datagrams = self.sessions.map.get(&link).and_then(|s| s.meta.datagrams.clone());
         if c.phase == super::Phase::Active {
             c.open_path();
-            if let Some(offer) = c.offer() {
-                self.call_send(link, &offer);
+            for frame in c.to_say_again() {
+                self.call_send(link, &frame);
             }
         }
     }
@@ -121,6 +121,10 @@ impl State {
         if !self.on_its_link(&c) || Self::silent(&c) {
             if let Some(link) = self.other_link(&c) {
                 self.move_call(&mut c, link);
+                // The invitation may have gone with the other session: whoever has it already lets a second one pass.
+                if c.phase == super::Phase::Outgoing && !c.conference && c.heard == c.started && c.link == link {
+                    self.call_send(link, &super::control(c.id, super::INVITE));
+                }
             }
         }
         self.calls.current = Some(c);

@@ -34,6 +34,8 @@ internal interface CallControls {
     val speaker: Boolean
     val busy: Boolean
     val startedAt: Long? get() = null
+    /** Sound of the other side has arrived in this call. */
+    val heard: Boolean get() = true
     fun end(reason: String? = null)
     fun mute()
     fun route()
@@ -67,6 +69,8 @@ internal class DirectCalls(
     override var busy by mutableStateOf(false)
         private set
     override var startedAt by mutableStateOf<Long?>(null)
+        private set
+    override var heard by mutableStateOf(false)
         private set
     /** A video call was started, and its camera has yet to be. */
     var camera by mutableStateOf(false)
@@ -122,6 +126,7 @@ internal class DirectCalls(
         revision++
         call?.let { CallHistory.ended(it, startedAt) }
         camera = false
+        heard = false
         startedAt = null
         video?.close()
         video = null
@@ -391,7 +396,7 @@ internal class DirectCalls(
                     announced = next == null && response.optBoolean("events")
                     if (audio != null) {
                         if (previous?.reconnecting != true) {
-                            receivedAudio(response, previous?.key, next).forEach { audio?.enqueue(it) }
+                            receivedAudio(response, previous?.key, next).forEach { heard = true; audio?.enqueue(it) }
                         }
                         if (next?.phase == Phase.Active && next.key == previous?.key) {
                             video?.receive(response)

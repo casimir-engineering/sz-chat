@@ -121,6 +121,7 @@ void ChatWindow::State::refreshApps() {
 				if (!icon.isEmpty()) setAppPicture(value[u"source"].toString(),icon);
 			}
 			refreshList();
+			if (tabCode) tabCode();
 		} else if (first) {
 			refreshList();
 		}

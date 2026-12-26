@@ -31,12 +31,15 @@ internal data class PluginApp(
     val icon: String = "",
     // The person chose it.
     val ownIcon: Boolean = false,
+    // What the person's own QR code in that app says: others scan it there to add them.
+    val contactCode: String = "",
 ) {
     companion object {
         fun decode(row: JSONObject) = PluginApp(
             row.getString("app_id"), row.getString("peer_id"), row.getString("source"),
             row.getString("name"), row.optBoolean("linked"), row.optInt("unread").coerceAtLeast(0),
             row.optInt("thread_count").coerceAtLeast(0), row.string("icon"), row.optBoolean("own_icon"),
+            row.string("contact_code"),
         )
     }
 }

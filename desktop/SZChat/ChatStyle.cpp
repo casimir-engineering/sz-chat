@@ -128,6 +128,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QTabBar { background: transparent; }
 		QTabBar::tab { color: $muted; font-size: $small; font-weight: 600; background: transparent; border: none;
 			border-radius: $curve; padding: $pad $gap; margin: $pad 0 0 $gap; min-height: $icon; }
+		QLabel#tabNote { background: $accent; color: $contrast; font-size: $small; padding: $pad $gap; border-radius: 8px; }
 		QTabBar::tab:selected { color: $ink; background: $wash; }
 		QTabBar::tab:hover:!selected { background: $hover; }
 		QTabBar::tab:focus { border: $line solid $ink; }

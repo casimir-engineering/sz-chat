@@ -10,11 +10,11 @@ final class CallSystem: NSObject, CXProviderDelegate {
     private let controller = CXCallController()
     private var binding = CallBinding()
     private var ending = Set<UUID>()
-    private var pendingAnswer: CXAnswerCallAction?
+    private var answered = false
     private struct Provisional {
         let callID: String
         let uuid: UUID
-        var answer: CXAnswerCallAction?
+        var answered = false
     }
     private var provisional: Provisional?
     // Declined on the ringing screen before the caller's invite arrived.
@@ -22,7 +22,11 @@ final class CallSystem: NSObject, CXProviderDelegate {
     private var reported: [String: (uuid: UUID, until: Date)] = [:]
     private var started = false
     private var connected = false
+    /// Whether iOS has handed the sound over. It can do so before the caller’s invite is here, and
+    /// takes it back after the call, so this belongs to no call and is only changed by iOS.
     private(set) var activated = false
+    /// The call iOS handed the sound over for.
+    private var activatedFor: UUID?
     var managed: Bool { binding.uuid != nil }
 
     init(_ owner: DirectCalls) {
@@ -67,6 +71,7 @@ final class CallSystem: NSObject, CXProviderDelegate {
                 provisional = Provisional(callID: callID, uuid: uuid)
                 if reported.count < 128 { reported[callID] = (uuid, Date().addingTimeInterval(30)) }
                 provider.reportNewIncomingCall(with: uuid, update: update(provisional: true)) { [weak self] error in
+                    DispatchQueue.main.async { CallLog.add(error == nil ? "Call shown, SZ Chat was closed or in the background" : "iOS didn’t show the call: \((error as NSError?)?.code ?? 0)") }
                     completion()
                     DispatchQueue.main.async {
                         guard let self else { return }
@@ -79,6 +84,8 @@ final class CallSystem: NSObject, CXProviderDelegate {
                         }
                     }
                 }
+                // iOS hands the sound over only if it knows what for. After the report, which iOS doesn’t wait for long.
+                CallAudio.prepareSession()
                 return true
             }
         }
@@ -96,9 +103,10 @@ final class CallSystem: NSObject, CXProviderDelegate {
 
     func abandonWake(_ callID: String) {
         guard let wake = provisional, wake.callID == callID else { return }
+        CallLog.add(wake.answered ? "Answered, but the call didn’t reach this device" : "The announced call didn’t reach this device")
         provisional = nil
-        wake.answer?.fail()
         provider.reportCall(with: wake.uuid, endedAt: nil, reason: .failed)
+        if wake.answered { Friends.shared.notice = "Couldn’t connect the call. Try calling back." }
     }
 
     func wasDeclined(_ callID: String) -> Bool { declined.contains(callID) }
@@ -108,15 +116,16 @@ final class CallSystem: NSObject, CXProviderDelegate {
             guard let id = binding.register(call, as: wake.uuid) else { return }
             provisional = nil
             provider.reportCall(with: id, updated: update())
-            if let answer = wake.answer {
-                pendingAnswer = answer
-                CallAudio.prepareSession()
+            CallLog.add("Call reached this device" + (wake.answered ? ", already answered" : "") + (activated ? ", sound already handed over" : ""))
+            if wake.answered {
+                answered = true
                 phone?.answerFromSystem()
             }
             return
         }
         guard let id = binding.register(call) else { return }
         if call.state == .incoming {
+            CallAudio.prepareSession()
             provider.reportNewIncomingCall(with:id,update:update()) { [weak self] error in
                 DispatchQueue.main.async {
                     guard let self else { return }
@@ -141,8 +150,6 @@ final class CallSystem: NSObject, CXProviderDelegate {
     }
 
     func active() {
-        pendingAnswer?.fulfill()
-        pendingAnswer = nil
         guard let id = binding.uuid, started, !connected else { return }
         connected = true
         provider.reportOutgoingCall(with:id,connectedAt:Date())
@@ -173,12 +180,10 @@ final class CallSystem: NSObject, CXProviderDelegate {
     }
 
     private func reset() {
-        pendingAnswer?.fail()
-        pendingAnswer = nil
         binding = CallBinding()
+        answered = false
         started = false
         connected = false
-        activated = false
     }
 
     func finish(local: Bool, reason: CXCallEndedReason) {
@@ -198,10 +203,11 @@ final class CallSystem: NSObject, CXProviderDelegate {
     }
 
     func providerDidReset(_ provider: CXProvider) {
+        CallLog.add("iOS ended all calls")
         ending.removeAll()
+        activated = false
         if let wake = provisional {
             provisional = nil
-            wake.answer?.fail()
             phone?.finishPushCall(wake.callID)
         }
         guard managed else { return }
@@ -221,14 +227,20 @@ final class CallSystem: NSObject, CXProviderDelegate {
 
     func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
         if let wake = provisional, wake.uuid == action.callUUID {
-            guard wake.answer == nil else { action.fail(); return }
-            provisional?.answer = action
+            guard !wake.answered else { action.fail(); return }
+            CallLog.add("Answered, waiting for the call to reach this device")
+            provisional?.answered = true
+            // iOS hands the sound over only after this. The call is accepted when the invite is here.
+            CallAudio.prepareSession()
+            action.fulfill()
             return
         }
         guard let phone, binding.matches(action.callUUID,phone.current), phone.current.state == .incoming,
-              pendingAnswer == nil, !phone.busy else { action.fail(); return }
-        pendingAnswer = action
+              !answered, !phone.busy else { action.fail(); return }
+        CallLog.add("Answered")
+        answered = true
         CallAudio.prepareSession()
+        action.fulfill()
         phone.answerFromSystem()
     }
 
@@ -242,7 +254,6 @@ final class CallSystem: NSObject, CXProviderDelegate {
         if ending.remove(action.callUUID) != nil { action.fulfill(); return }
         if let wake = provisional, wake.uuid == action.callUUID {
             provisional = nil
-            wake.answer?.fail()
             if declined.count >= 128 { declined.removeAll() }
             declined.insert(wake.callID)
             action.fulfill()
@@ -262,20 +273,22 @@ final class CallSystem: NSObject, CXProviderDelegate {
             abandonWake(wake.callID)
             phone?.finishPushCall(wake.callID)
         } else if binding.uuid == call.callUUID {
-            if action === pendingAnswer { pendingAnswer = nil }
             phone?.end()
         }
     }
 
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
-        guard managed else { return }
+        CallLog.add("iOS handed the sound over" + (managed ? "" : ", no call yet"))
         activated = true
-        phone?.audioActivation(true)
+        activatedFor = provisional?.uuid ?? binding.uuid
+        if managed { phone?.audioActivation(true) }
     }
 
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
-        guard managed && activated else { return }
+        CallLog.add("iOS took the sound back" + (managed ? " during the call" : ""))
+        guard activated else { return }
         activated = false
-        phone?.audioActivation(false)
+        // The sound of the call before this one is no interruption of this one.
+        if managed { phone?.audioActivation(false,interrupts:activatedFor == binding.uuid) }
     }
 }

@@ -27,6 +27,30 @@ impl Drop for Draft {
     }
 }
 
+/// A connection to our server that is being opened, or is, for what the person writes. It says nothing about them.
+pub(super) struct Near {
+    http: mpsc::Receiver<Http>,
+    cancel: Cancel,
+    since: f64,
+}
+
+impl Near {
+    /// The server closes one that nothing was asked over after a minute.
+    pub fn is_fresh(&self) -> bool {
+        (unix_now() - self.since).abs() < 45.0
+    }
+
+    /// What asks if it can't be had.
+    pub fn client(&self, config: &relay::Config) -> (Http, Cancel) {
+        (config.client_of(&self.cancel), self.cancel.clone())
+    }
+
+    /// Blocks while it is being opened.
+    pub fn opened(self) -> Option<Http> {
+        self.http.recv().ok()
+    }
+}
+
 /// Why there is no work to do for such a text.
 fn refused(code: &'static str) -> IntentError {
     IntentError::new(code)
@@ -83,7 +107,7 @@ impl State {
                     sealed.wait = Duration::from_secs(55);
                 }
                 let done = move |state: &mut State, answer| state.translate_draft_relayed(id, answer);
-                let Some(cancel) = sealed.and_then(|sealed| self.translate_ask_us(sealed, done)) else {
+                let Some(cancel) = sealed.and_then(|sealed| self.translate_ask_us(sealed, true, done)) else {
                     return refuse(reply, refused("offline"));
                 };
                 self.translate.draft = Some(Draft { id, piece, hides, reply: Some(reply), cancel: Some(cancel) });
@@ -93,6 +117,32 @@ impl State {
         reply.ok(json!({"job":job,"to":piece.to}));
         self.translate.draft = Some(Draft { id, piece, hides, reply: None, cancel: None });
         None
+    }
+
+    /// The person writes in a chat where our server may translate their words: the connection is there when they ask for
+    /// it, which saves a few seconds on a long way.
+    pub(crate) fn translate_draft_near(&mut self, client: u64, chat: &str) {
+        let ours = |s: &Settings| s.engine == Some(Engine::Relay) && s.drafts == Some(Engine::Relay);
+        let kept = |(.., since): &(Http, Cancel, f64)| (unix_now() - since).abs() < QUIET - 15.0;
+        if !self.translate.settings.as_ref().is_some_and(ours)
+            || self.translate.draft.is_some()
+            || self.translate.http.as_ref().is_some_and(kept)
+            || self.translate.near.as_ref().is_some_and(Near::is_fresh)
+            || self.mobile_data_off()
+            || !self.translate_open(client, chat).is_some_and(|(_, data)| data["translate"]["write"].is_string())
+        {
+            return;
+        }
+        let Some((mut http, cancel)) = self.translate.relay.as_ref().map(relay::Config::client) else { return };
+        let (send, opened) = mpsc::channel();
+        let work = move || {
+            // One that can't be opened now is tried again by the call itself.
+            let _ = http.open();
+            let _ = send.send(http);
+        };
+        if std::thread::Builder::new().name("szfriends-translate".into()).spawn(work).is_ok() {
+            self.translate.near = Some(Near { http: opened, cancel, since: unix_now() });
+        }
     }
 
     /// Who translates it, and what of it.

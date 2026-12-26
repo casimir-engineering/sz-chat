@@ -67,6 +67,8 @@ void tappable(QWidget *view, std::function<bool()> can, std::function<void()> op
 void clear(QLayout *layout);
 
 class Avatar;
+// What a camera reads as this text, about so many pixels wide. Nothing if it is too long.
+[[nodiscard]] QImage codePicture(const QString &text, int side);
 // An animal that a person chose as their picture. Null for any other picture, and for one this version doesn’t have.
 QImage animalPicture(const QJsonObject &avatar, int side);
 // The same picture for a list.

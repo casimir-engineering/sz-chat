@@ -172,6 +172,14 @@ impl QadConns {
         }
     }
 
+    /// szf: the next report asks for the IPv4 address on a new connection (`crate::szf`, change 15).
+    fn forget_v4(&mut self) {
+        if let Some((_, conn)) = self.v4.take() {
+            conn.conn
+                .close(QUIC_ADDR_DISC_CLOSE_CODE, QUIC_ADDR_DISC_CLOSE_REASON);
+        }
+    }
+
     fn current_v4(&self) -> Option<ProbeReport> {
         if let Some((_, ref conn)) = self.v4
             && let Some(mut r) = conn.observer.get()
@@ -288,6 +296,12 @@ impl Client {
             tls_config: opts.tls_config,
             captive_portal_check: opts.user_config.captive_portal_check,
         }
+    }
+
+    /// szf: see [`QadConns::forget_v4`].
+    #[cfg(not(wasm_browser))]
+    pub(crate) fn forget_v4(&mut self) {
+        self.qad_conns.forget_v4();
     }
 
     /// Generates a [`Report`].

@@ -40,6 +40,8 @@ const HOLD: f64 = 4.0;
 const START_WITHIN: f64 = 15.0;
 /// How often the path a connection that carries takes is read again.
 const WATCH_EVERY: f64 = 1.0;
+/// How often, while the connection is still to come, this side looks whether it has other addresses than it told.
+const TELL_EVERY: f64 = 0.5;
 
 #[derive(Debug, Default)]
 pub(super) struct QuicState {
@@ -55,6 +57,9 @@ pub(super) struct QuicState {
     /// When this side last said where it is now (an update): one from the friend is answered with ours unless ours
     /// went this recently, so two updates never bounce.
     update_sent_at: Option<f64>,
+    /// The addresses told last, and when they are next compared with this side's own.
+    told: Vec<(u8, String)>,
+    tell_at: f64,
 }
 
 /// An update from the friend is answered with ours only when ours is older than this.
@@ -217,6 +222,8 @@ impl Attempt {
             szfriends_iroh::expect(connection_id, Duration::from_secs_f64(START_WITHIN));
         }
         self.send_items(vec![Item::iroh(&id, &endpoints, relay.as_deref(), flags)]);
+        self.quic.tell_at = ctx.context.now() + TELL_EVERY;
+        self.quic.told.clone_from(&endpoints);
         log_line(&format!(
             "online: attempt {} offers an iroh connection, {} address(es){}",
             self.id,
@@ -330,6 +337,13 @@ impl Attempt {
     /// While the relay carries, where the friend is now is kept for the next direct try, and this side answers with
     /// where it is (unless it just said), so both punch toward the other's current addresses.
     fn quic_update(&mut self, ctx: &mut Ctx<'_>, peer: PeerAddr) {
+        if self.quic_pending() {
+            // Where else the friend is, for the connection that is still to come.
+            if !peer.direct.is_empty() {
+                szfriends_iroh::punch(&PeerAddr { relay: None, ..peer }, PUNCH_WITHIN);
+            }
+            return;
+        }
         if !self.quic_carries() {
             return;
         }
@@ -381,6 +395,25 @@ impl Attempt {
         let flags = quic_flags::UPDATE | if ctx.context.quic.phone { quic_flags::PHONE } else { 0 };
         self.quic.update_sent_at = Some(ctx.context.now());
         self.send_items(vec![Item::iroh(&id, &endpoints, relay.as_deref(), flags)]);
+        self.quic.told = endpoints;
+    }
+
+    /// Whether the connection is still to come, both sides having said where they are.
+    fn quic_pending(&self) -> bool {
+        self.quic.connection.as_ref().is_some_and(|c| c.started && c.carries.is_none() && c.standby.is_none() && !c.joined)
+    }
+
+    /// An address this side learned after its offer (its outside one takes a moment, more without the relay) goes to
+    /// the friend while the connection is still to come. An app from before does not take it then, and hears it with
+    /// the next offer.
+    fn quic_tell(&mut self, ctx: &mut Ctx<'_>) {
+        if !self.quic_pending() || self.quic.tell_at > ctx.context.now() {
+            return;
+        }
+        self.quic.tell_at = ctx.context.now() + TELL_EVERY;
+        if self.quic_local_addresses(ctx).iter().any(|own| !self.quic.told.contains(own)) {
+            self.quic_send_update(ctx);
+        }
     }
 
     /// Dial or serve, once both sides know where the other is.
@@ -565,6 +598,9 @@ impl Attempt {
     /// The connection did not come (its time ran out, the dial failed): the friend hears this side has none.
     fn quic_failed(&mut self, ctx: &mut Ctx<'_>) {
         log_line(&format!("online: attempt {}: its iroh connection did not connect", self.id));
+        if self.quic.connection.as_ref().is_some_and(|c| c.started) {
+            szfriends_iroh::search_failed();
+        }
         self.quic_remove();
         self.quic_send_none(ctx);
     }
@@ -582,6 +618,10 @@ impl Attempt {
             return;
         }
         log_line(&format!("online: attempt {}: the friend has no iroh connection", self.id));
+        if self.quic_pending() {
+            // Their time ran out a moment before ours.
+            szfriends_iroh::search_failed();
+        }
         self.quic_remove();
         self.quic_give_up(ctx);
     }
@@ -653,6 +693,7 @@ impl Attempt {
 
     pub(super) fn quic_deadline(&self) -> f64 {
         let connection = self.quic.connection.as_ref().map_or(f64::INFINITY, |c| c.deadline);
+        let connection = if self.quic_pending() { connection.min(self.quic.tell_at) } else { connection };
         self.quic.held.as_ref().map_or(connection, |h| h.until.min(connection))
     }
 
@@ -661,6 +702,7 @@ impl Attempt {
         if self.quic.held.as_ref().is_some_and(|h| h.until <= now) {
             self.quic_release(ctx);
         }
+        self.quic_tell(ctx);
         let Some(connection) = self.quic.connection.as_mut().filter(|c| c.deadline <= now) else { return };
         if connection.carries.is_none() && (connection.standby.is_some() || connection.joined) {
             // Beside the data channel: the one on the relay joins once its path is direct.

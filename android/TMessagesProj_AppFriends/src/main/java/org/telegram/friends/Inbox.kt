@@ -77,6 +77,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     val linkTime = rememberLinkClock(links.isNotEmpty())
     val slowLinks = rememberSlowLinks(links)
     var aboutLink by remember { mutableStateOf<String?>(null) }
+    var ownCode by remember { mutableStateOf<String?>(null) }
     val inbound = remember(data) { data?.entries("rows")?.count(::incomingRequest) ?: 0 }
     val history = rememberHistorySearch(data?.optJSONObject("footer")?.string("friends_id").orEmpty(),
         HistoryScope(), ready, query = { request ->
@@ -397,9 +398,12 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 if (app?.id != item.id) store.openApp(item.id)
                                 aboutLink = item.id
                             })
-                            Tab(app?.id == item.id, { store.openApp(item.id) }, if (about == null) Modifier else Modifier.semantics {
+                            Tab(app?.id == item.id, {
+                                store.openApp(item.id)
+                                if (item.contactCode.isNotEmpty()) codeHint(context)
+                            }, (if (item.contactCode.isEmpty()) Modifier else Modifier.held { ownCode = item.id }).then(if (about == null) Modifier else Modifier.semantics {
                                 customActions = listOf(CustomAccessibilityAction("About the connection") { about(); true })
-                            },
+                            }),
                                 selectedContentColor = nearbyInk(), text = {
                                 Row(Modifier.widthIn(max = 200.dp), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -426,6 +430,10 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                         }
                     }
                 }
+            }
+            ownCode?.let { id ->
+                val of = linkedApps.firstOrNull { it.id == id }?.takeIf { it.contactCode.isNotEmpty() }
+                if (of != null) AppCode(of) { ownCode = null } else SideEffect { ownCode = null }
             }
             aboutLink?.let { id ->
                 val about = linkedApps.firstOrNull { it.id == id }

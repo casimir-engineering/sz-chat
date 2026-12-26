@@ -29,6 +29,8 @@ pub(super) const COMING: &[&str] = &["\"coming\":{", "\"details\":[", "\"reactio
 pub(super) const STYLES: &[&str] = &["\"format\"", "\"hide\""];
 /// And the one after that: a message with its app's own translation.
 pub(super) const TRANSLATED: &[&str] = &["\"translation\":{"];
+/// And the one after that: the person's own QR code in the app.
+pub(super) const CODE: &[&str] = &["\"contact_code\":"];
 /// Longer than the message itself: a thousand Chinese characters are several thousand letters.
 const TRANSLATION: usize = 16_000;
 const FEATURES: [&str; 15] = [
@@ -38,6 +40,7 @@ const FEATURES: [&str; 15] = [
 pub(super) const PREVIEW: usize = 16_400;
 const ICON: usize = 21_900;
 const USERNAME: usize = 64;
+const CONTACT_CODE: usize = 500;
 const PHONE: usize = 32;
 
 pub(super) fn picture_id(v: &Value) -> Option<&str> {
@@ -45,6 +48,13 @@ pub(super) fn picture_id(v: &Value) -> Option<&str> {
 }
 fn time(v: &Value, key: &str) -> Option<i64> {
     v[key].as_i64().filter(|t| *t > 0 && *t <= now() + 300_000)
+}
+/// What the person's own QR code in the app says, word for word, or nothing: a changed one would lead nowhere.
+fn contact_code(v: &Value) -> &str {
+    let whole = |s: &&str| {
+        s.len() <= CONTACT_CODE && s.trim() == *s && !s.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    };
+    v["contact_code"].as_str().filter(whole).unwrap_or("")
 }
 pub(super) fn line(v: &Value, key: &str, most: usize) -> Option<String> {
     v[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| {
@@ -305,8 +315,8 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
             let icon = v["icon"].as_str().filter(|d| !d.is_empty() && d.len() <= ICON);
             if let (Some(icon), Some(ts)) = (icon, ts) {
                 c.execute(
-                    "UPDATE szp_apps SET icon=?2,scheme=?4,icon_ts=?3 WHERE app=?1 AND icon_ts<=?3",
-                    params![app, icon, ts, card::scheme(&v["scheme"]).unwrap_or("")],
+                    "UPDATE szp_apps SET icon=?2,scheme=?4,contact_code=?5,icon_ts=?3 WHERE app=?1 AND icon_ts<=?3",
+                    params![app, icon, ts, card::scheme(&v["scheme"]).unwrap_or(""), contact_code(v)],
                 )
                 .map_err(internal)?;
             }

@@ -203,35 +203,18 @@ impl State {
                 (route, real)
             })
             .collect();
-        // Going around this side's VPN works while any session's direct Internet path runs there now.
-        let direct_now = self.sessions.map.values().any(|s| {
-            s.channel.is_established() && !s.channel.is_closed() && s.channel.initiator_route() == RouteMethod::Internet
-        });
         let Some(pair) = self.routes.pairs.get_mut(key) else { return };
         let mut bluetooth_ended = None;
         for (route, real) in running {
             let track = pair.tracks.entry(route as u8).or_default();
             let trying = real || track.pending_until.is_some_and(|until| until > now);
-            if trying && !track.trying {
-                track.relayed_at_start = input.live.route == Some(RouteMethod::Relay);
-            }
             track.ran |= real;
             if track.trying && !trying {
                 track.ended_ms = Some(now_ms);
                 // Worked when the route carries now: the session's, or a lane's or member's of its group.
                 let failed = input.live.route != Some(route) && !input.live.lanes.iter().any(|(r, _)| *r == route);
                 track.failures = if failed { track.failures + 1 } else { 0 };
-                // Rule 6: a direct Internet try kept around this side's VPN that did not connect, or did. A failure
-                // counts against going around only when the direct path is what failed: the relay carried the device
-                // when the try started and still does (one not reached at all may be off; one on the LAN may not do
-                // the Internet route at all; a try that ended as the relay connected gave the direct path no time),
-                // and no other device's direct path works around the VPN right now.
-                // A try nothing took up (this side answers and the other side tries) says nothing about the path.
-                let relayed = track.relayed_at_start && input.live.route == Some(RouteMethod::Relay);
-                let ran = std::mem::take(&mut track.ran);
-                if route == RouteMethod::Internet && (!failed || (ran && relayed && !direct_now)) {
-                    crate::nearby::around::note_around_try(!failed);
-                }
+                track.ran = false;
                 if route == RouteMethod::Bluetooth {
                     bluetooth_ended = Some(failed);
                 }

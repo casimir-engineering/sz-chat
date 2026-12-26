@@ -41,6 +41,9 @@ pub const ANSWER_TIMEOUT: f64 = 15.0;
 /// After an attempt that reached nobody or found no path, the next one waits the next of these (the last one again
 /// after that), until the network changes or the friend shows signs of life.
 pub const BACKOFF_STEPS: [f64; 5] = [60.0, 120.0, 300.0, 600.0, 1800.0];
+/// The same where the friend answered and only no way was found: both are there, and each search goes out from another
+/// port, or another way (`szfriends_iroh::search_failed`), so the next one may well find it.
+pub const ANSWERED_STEPS: [f64; 7] = [2.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0];
 /// An attempt with no stream gives up this long after it started, or this long after it asked for the relay if later.
 pub const ATTEMPT_LIMIT: f64 = 20.0;
 pub const RELAY_LIMIT: f64 = 10.0;
@@ -170,7 +173,8 @@ impl Driver {
                 if !self.stopped && !attempt.connected() && (nobody || unreachable) {
                     let step = self.backoff_step.get(&peer).copied().unwrap_or(0);
                     self.backoff_step.insert(peer, step + 1);
-                    let wait = BACKOFF_STEPS[step.min(BACKOFF_STEPS.len() - 1)];
+                    let steps: &[f64] = if nobody || !attempt.answered() { &BACKOFF_STEPS } else { &ANSWERED_STEPS };
+                    let wait = steps[step.min(steps.len() - 1)];
                     self.backoff_until.insert(peer, self.context.now() + wait);
                     self.backoff_nearby.insert(peer, self.friends.nearby_route(&peer));
                     if nobody {
@@ -257,8 +261,13 @@ impl Driver {
 
     /// The friend showed signs of life, or a session formed: the next attempt goes at once, and waits start over.
     pub fn end_backoff(&mut self, key: &[u8; 32]) {
-        self.backoff_until.remove(key);
+        self.end_wait(key);
         self.backoff_step.remove(key);
+    }
+
+    /// Ends the wait there is; the next one is as long as if it had run out.
+    fn end_wait(&mut self, key: &[u8; 32]) {
+        self.backoff_until.remove(key);
         self.backoff_nearby.remove(key);
         self.backoff_nobody.remove(key);
     }
@@ -283,7 +292,7 @@ impl Driver {
         for id in ours {
             self.with_attempt(id, host, |a, ctx| a.close(ctx));
         }
-        self.end_backoff(key);
+        self.end_wait(key);
         self.reach_friend(key, host);
     }
 
@@ -310,7 +319,7 @@ impl Driver {
             .map(|(key, _)| *key)
             .collect();
         for key in moved {
-            self.end_backoff(&key);
+            self.end_wait(&key);
         }
         let ids: Vec<u64> = self.attempts.keys().copied().collect();
         for id in ids {
@@ -390,15 +399,16 @@ impl Driver {
                 let ours = &self.attempts[&id];
                 if !ours.connected() && !ours.answered() {
                     self.with_attempt(id, host, |a, ctx| a.close(ctx));
-                    self.end_backoff(&key);
+                    self.end_wait(&key);
                     self.reach_friend(&key, host);
                 }
                 return;
             }
             self.with_attempt(id, host, |a, ctx| a.close(ctx));
         }
-        // The friend is dialling us: whatever we wait for them is over.
-        self.end_backoff(&key);
+        // The friend is dialling us: whatever we wait for them is over. How long the next wait is stays: two sides that
+        // find no way would otherwise set each other back to the shortest one for ever.
+        self.end_wait(&key);
         let id = self.next_attempt;
         self.next_attempt += 1;
         self.start(Attempt::answerer(id, friend, session, sid, items), host);

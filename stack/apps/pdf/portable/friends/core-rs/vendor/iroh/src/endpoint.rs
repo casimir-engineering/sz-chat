@@ -1721,6 +1721,33 @@ impl Endpoint {
         self.inner.force_network_change(is_major).await;
     }
 
+    /// szf: the direct tries so far failed, and no direct path over the Internet is in use: from now on what goes to
+    /// public IPv4 addresses leaves from another port, whose number this returns (`crate::szf`, change 15).
+    pub async fn try_elsewhere(&self) -> Option<u16> {
+        if self.is_closed() {
+            return None;
+        }
+        self.inner.try_elsewhere().await
+    }
+
+    /// szf: the application bound the endpoint's sockets to another interface, which no interface or route shows: the
+    /// outside addresses are looked up anew at once, with the sockets as they are (`crate::szf`, change 14).
+    pub async fn sockets_moved(&self) {
+        if self.is_closed() {
+            return;
+        }
+        self.inner.sockets_moved().await;
+    }
+
+    /// szf: what the relay connections go through leads another way from now on: each opens anew at once
+    /// (`crate::szf`, change 19).
+    pub async fn relays_moved(&self) {
+        if self.is_closed() {
+            return;
+        }
+        self.inner.relays_moved().await;
+    }
+
     // # Methods to update internal state.
 
     /// Sets the initial user-defined data to be published in Address Lookups for this endpoint.

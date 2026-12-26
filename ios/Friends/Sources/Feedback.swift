@@ -335,6 +335,7 @@ struct FeedbackSettings: View {
         Section {
             Toggle(isOn:$enabled) { Label("Feedback button",systemImage:"exclamationmark.bubble").shown() }
             Button { Feedback.shared.take() } label: { Label("Send feedback",systemImage:"paperplane").shown() }
+            NavigationLink { CallLogPage() } label: { Label("Call log",systemImage:"phone.badge.waveform").shown() }
         }
     }
 }

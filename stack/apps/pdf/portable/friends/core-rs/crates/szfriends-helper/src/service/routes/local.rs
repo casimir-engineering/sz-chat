@@ -89,7 +89,7 @@ impl State {
             endpoint_addrs: endpoint.map(|(_, addrs)| addrs).unwrap_or_default(),
             ..Status::default()
         };
-        // Whether this side goes around its VPN is no move: going through after two failures must not forget them.
+        // Whether this side goes around its VPN is no move: its turn through one must not count as another network.
         let bare = |vpn: Option<Vpn>| vpn.map(|v| Vpn { flags: v.flags & !vpn_flag::AROUND, ..v });
         let network_moved = platform.network != self.routes.network
             || (status.flags ^ self.routes.local.flags) & (flag::WIFI | flag::ETHERNET | flag::CELLULAR) != 0
@@ -109,7 +109,7 @@ impl State {
         if status != self.routes.local || network_moved {
             if network_moved {
                 self.routes.network_generation += 1;
-                crate::nearby::around::forget_around_failures(true);
+                crate::nearby::around::forget_around_failures();
                 crate::nearby::quic::network_changed();
             }
             // A phone gets no network events (a desktop's come from the system): this status is how it learns its
@@ -219,13 +219,25 @@ impl State {
         }
     }
 
+    /// Whether some session is carried by `route` now.
+    pub(super) fn carried_by(&self, route: RouteMethod) -> bool {
+        self.sessions
+            .map
+            .values()
+            .any(|s| s.channel.is_established() && !s.channel.is_closed() && s.channel.initiator_route() == route)
+    }
+
     /// The VPN as STATUS says it, and what iroh does about it (ADR 0027 rule 6): its relay connection and UDP sockets
-    /// go around it on the physical interface where the platform says this app may bind it, until that failed twice
-    /// since the planner's inputs changed. A VPN nothing here can go around is not bypassable.
+    /// go around it on the physical interface where the platform says this app may bind it, but for short turns through
+    /// it while the relay carries alone. A VPN nothing here can go around is not bypassable.
     fn around_vpn(&self, platform: &PlatformStatus) -> Option<Vpn> {
         let bypassable = platform.vpn.is_some_and(|v| v.active() && v.has(vpn_flag::BYPASSABLE));
         let index = platform.around_index.filter(|_| bypassable && crate::nearby::around::can_go_around());
-        crate::nearby::around::go_around(index);
+        crate::nearby::around::go_around(
+            index,
+            self.carried_by(RouteMethod::Internet),
+            self.carried_by(RouteMethod::Relay),
+        );
         let keep = if index.is_some() { u8::MAX } else { !vpn_flag::BYPASSABLE };
         platform.vpn.map(|v| Vpn { flags: v.flags & keep, ..v })
     }

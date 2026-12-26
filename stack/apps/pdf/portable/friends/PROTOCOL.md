@@ -1450,6 +1450,15 @@ their version doesn't say. On the wire it is REASON (1 taken, 2 declined) in the
 skip. From library 67 a decline needs no word from the caller: a device that still rings stops as soon as the `declined` line
 of that call reaches it from the person's other device, with `"declined_elsewhere"` and no `missed` line.
 
+From library 82, `call_poll` answers `"no_media": true` in a call between two people that was answered more than 4 seconds ago
+while one of the two apps has so far given it neither sound nor `"video_ready": true`. It goes away for good once both have, and
+says nothing about a silence later on. A person who has muted themselves does not cause it as long as their app sends
+`video_ready`. An app sends `video_ready` from the first active poll on, also while the system has not handed it the sound yet; one
+that can't show or send pictures sends it with empty `video_encoders` and `video_decoders`. Some released versions don't: a person
+who uses one and is muted from the start causes the field too, although the call is fine. So an app that shows something for it
+says that nothing has come from the other side yet, not that the call has failed, and never ends the call because of it.
+The field is optional: without it a call works as before.
+
 `call_end` with `"unanswered": true` ends the ringing of a call the person did not decline: the app gave up, or the system
 silenced it. The line is `missed`, and nothing is announced. Their other devices ring on and hear of no decline. On the wire it
 is REASON 3 in the END the device sends the caller. Before library 66 the field is ignored and the line says `declined`.

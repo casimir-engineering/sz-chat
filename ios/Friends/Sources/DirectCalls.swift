@@ -50,17 +50,28 @@ final class DirectCalls: ObservableObject {
     private var pushPolling = false
     private var refreshingPush = false
     private var interrupted = false
+    private var interruptedSince: TimeInterval = 0
     private var audioRecovery: DispatchWorkItem?
     private var audioRetries = 0
     private var audioCheck: TimeInterval = 0
     private var stalls = 0
     private var lastStall: TimeInterval = -.infinity
+    /// Since when a running call waits for iOS to hand the sound over, and the next own attempt.
+    private var soundless: TimeInterval?
+    private var ownSound: TimeInterval = 0
+    /// iOS never handed this call's sound over, SZ Chat started it. A new start has nothing to wait for.
+    private var runsOwnSound = false
+    /// Opening the microphone can take long or never come back. On the main queue the whole call would stand still.
+    private var soundQueue = DispatchQueue(label:"app.shenzhen.messenger.call-sound",qos:.userInteractive)
+    private var starting: (sound: CallAudio, since: TimeInterval)?
     private var callTask = UIBackgroundTaskIdentifier.invalid
     private var ringInBackground: Bool {
         UserDefaults.standard.object(forKey:"backgroundCallRinging") as? Bool ?? true
     }
 
     private init() {
+        // Woken by a call, the app has no window that would tell.
+        background = UIApplication.shared.applicationState == .background
         video.sharingChanged = { [weak self] sharing in self?.panel?.sharing = sharing }
         let events: [Notification.Name] = [
             AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification,
@@ -102,7 +113,11 @@ final class DirectCalls: ObservableObject {
             schedule(0)
         }
         if current.state == .active && !system.managed && background { stopAudio() }
-        if phase == .active { ensureAudio() }
+        if phase == .active {
+            // iOS doesn’t always say when an interruption is over.
+            interrupted = false
+            ensureAudio()
+        }
     }
 
     private func updateReachability() {
@@ -129,6 +144,8 @@ final class DirectCalls: ObservableObject {
               let id = eligibleID, let account else { return }
         pushInvite = (id, account)
         updateReachability()
+        // Until sound runs, nothing else keeps the app awake.
+        beginRingingTask()
         pushBindingChanged()
         // The caller keeps trying for 30 seconds.
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.finishPushCall(id) }
@@ -150,6 +167,7 @@ final class DirectCalls: ObservableObject {
         pushInvite = nil
         pushPolling = false
         system.abandonWake(id)
+        if current.state == .idle { finishTask() }
         updateReachability()
     }
 
@@ -166,16 +184,37 @@ final class DirectCalls: ObservableObject {
         }
     }
 
-    private func stopAudio() {
+    /// - Parameter ending: the call is over. The next one must not wait behind a start that may never come back.
+    private func stopAudio(ending: Bool = false) {
         audioRecovery?.cancel()
         audioRecovery = nil
-        let old = audio
+        guard let old = audio ?? starting?.sound else { return }
+        let leaves = starting.map { ending || ProcessInfo.processInfo.systemUptime - $0.since > 3 } ?? false
         audio = nil
-        old?.stop()
+        starting = nil
+        old.frames.mute(true)
+        // What iOS has handed over, it takes back itself.
+        let deactivates = !system.activated
+        guard leaves else { soundQueue.async { old.stop(session:deactivates) }; return }
+        // It closes behind its own start, whenever that comes back, and leaves the sound of a later call alone.
+        soundQueue.async { [weak self] in
+            old.stop(session:false)
+            DispatchQueue.main.async {
+                guard let self, self.idleForRelay, self.audio == nil, self.starting == nil, !self.system.activated else { return }
+                self.soundQueue.async { old.stop() }
+            }
+        }
+        soundQueue = DispatchQueue(label:"app.shenzhen.messenger.call-sound",qos:.userInteractive)
     }
 
-    func audioActivation(_ active: Bool) {
-        interrupted = !active
+    func audioActivation(_ active: Bool, interrupts: Bool = true) {
+        if active {
+            interrupted = false
+            if system.activated { runsOwnSound = false }
+        } else if interrupts && current.state == .active && (audio != nil || starting != nil) {
+            interrupted = true
+            interruptedSince = ProcessInfo.processInfo.systemUptime
+        }
         if !active && (video.entireScreen || video.pickingBroadcast) { video.stop() }
         if active { ensureAudio() } else { stopAudio() }
     }
@@ -211,6 +250,31 @@ final class DirectCalls: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline:.now() + 0.15,execute:work)
     }
 
+    private static let silent = "The sound didn’t start. Try calling again."
+
+    /// iOS hands the sound over right after Answer, but not always. An app that takes it itself can get in the way of
+    /// iOS, so that is the last step. Nobody may sit in a silent call.
+    private func startsOwnSound(_ now: TimeInterval) -> Bool {
+        guard system.managed, !system.activated else { soundless = nil; return false }
+        if interrupted {
+            soundless = nil
+            // iOS doesn’t always say when an interruption is over.
+            guard now - interruptedSince > 30 else { return false }
+            interrupted = false
+        }
+        if soundless == nil { soundless = now; ownSound = runsOwnSound ? now : now + 6 }
+        guard let since = soundless else { return false }
+        guard now - since < 10 else {
+            CallLog.add("No sound for 10 seconds, call ended")
+            end()
+            core.notice = Self.silent
+            return false
+        }
+        guard now >= ownSound else { return false }
+        ownSound = now + 2
+        return true
+    }
+
     private func ensureAudio() {
         guard audioRecovery == nil, current.state == .active, current.allowed,
               authorized?.id == current.id else { return }
@@ -232,17 +296,45 @@ final class DirectCalls: ObservableObject {
             restartAudio()
             return
         }
+        if let starting {
+            guard now - starting.since > 10 else { return }
+            CallLog.add("Starting the sound took over 10 seconds, call ended")
+            end()
+            core.notice = Self.silent
+            return
+        }
         let granted = AVAudioApplication.shared.recordPermission == .granted
         guard granted else { end(); return }
+        let own = system.managed && !system.activated
         guard CallPolicy.capture(active:true,allowed:current.allowed,granted:granted,managed:system.managed,
-                                 activated:system.activated,covered:covered,interrupted:interrupted) else { return }
+                                 activated:system.activated || startsOwnSound(now),covered:covered,interrupted:interrupted) else { return }
         let stream = CallAudio()
-        do {
-            try stream.start(managed:system.managed,processing:audioRetries < 2 && stalls < 3,
-                             muted:muted || current.reconnecting)
+        let managed = system.managed && !own, processing = audioRetries < 2 && stalls < 3, quiet = muted || current.reconnecting
+        starting = (stream,now)
+        soundQueue.async { [weak self] in
+            let result = Result { try stream.start(managed:managed,processing:processing,muted:quiet) }
+            DispatchQueue.main.async { self?.started(stream,result,own:own) }
+        }
+    }
+
+    private func started(_ stream: CallAudio, _ result: Result<Void,Error>, own: Bool) {
+        // The call has ended meanwhile, or the sound is started anew. Then stopAudio has seen to it.
+        guard starting?.sound === stream else { return }
+        let took = ProcessInfo.processInfo.systemUptime - (starting?.since ?? 0)
+        starting = nil
+        switch result {
+        case .success:
+            stream.frames.mute(muted || current.reconnecting)
+            stream.monitor.sample()
             audio = stream
-            audioCheck = now + 2.5
+            // It can have stopped again on the way here.
+            audioCheck = stream.running ? ProcessInfo.processInfo.systemUptime + 2.5 : 0
             audioRetries = 0
+            soundless = nil
+            if own { runsOwnSound = true }
+            // From a call before this one.
+            if core.notice == Self.silent { core.notice = nil }
+            CallLog.add((own ? "Sound started by SZ Chat itself" : "Sound started") + String(format:" in %.1f s",took))
             finishTask()
             soundChanged()
             if loudDue {
@@ -250,13 +342,18 @@ final class DirectCalls: ObservableObject {
                 // In a video call the phone is held in front of the face.
                 if output?.kind == .phone, let loud = outputs.last { choose(loud) }
             }
-        } catch {
-            stream.stop()
+        case .failure(let error):
+            // iOS can have handed the sound over meanwhile.
+            let deactivates = !system.activated
+            soundQueue.async { stream.stop(session:deactivates) }
+            CallLog.add("Sound didn’t start: \((error as NSError).code)")
+            // Until iOS hands it over, startsOwnSound says when to try again and when to give up.
+            if own { return }
             audioRetries += 1
             if audioRetries < 4 { restartAudio() }
             else {
                 end()
-                core.notice = "Audio isn’t available for this call."
+                core.notice = Self.silent
             }
         }
     }
@@ -300,7 +397,8 @@ final class DirectCalls: ObservableObject {
         if (video.entireScreen || video.pickingBroadcast) &&
             (current.state != .active || !current.allowed || current.reconnecting || !current.canPublish ||
              audio == nil || !UIApplication.shared.isProtectedDataAvailable) { video.stop() }
-        if current.state == .active && current.allowed && audio != nil {
+        // Also without sound: the other device waits for this before it shows or sends pictures.
+        if current.state == .active && current.allowed {
             if video.entireScreen && covered {
                 video.capabilities(&fields,sending:true,receiving:false)
                 video.poll(&fields,callID:current.id)
@@ -347,7 +445,7 @@ final class DirectCalls: ObservableObject {
                 self.authorized = (next.conversation,next.id,next.group,next.host)
             }
             self.update(next, frames:result["audio"] as? [String] ?? [], reason:result.text("reason"))
-            if self.current.state == .active && self.current.allowed && self.audio != nil && self.canShowVideo {
+            if self.current.state == .active && self.current.allowed && self.canShowVideo {
                 self.video.receive(result,callID:self.current.id,sending:self.current.canPublish,
                                    receiving:self.current.canReceive)
                 // Later than this it would come as a surprise. The button for it is there.
@@ -434,6 +532,7 @@ final class DirectCalls: ObservableObject {
         if answered { since = Date() }
         if current != next { current = next }
         if first { CallHistory.shared.began(next,video:withCamera) }
+        if answered { CallLog.add("Connected") }
         if answered { CallHistory.shared.answered(next) }
         if first {
             updateReachability()
@@ -492,6 +591,7 @@ final class DirectCalls: ObservableObject {
     func answerFromSystem() {
         let invite = current
         guard invite.state == .incoming else { return }
+        guard enabled, !busy else { end(); return }
         permission { [weak self] in
             guard let self else { return }
             self.authorized = (invite.conversation,invite.id,invite.group,invite.host)
@@ -606,11 +706,14 @@ final class DirectCalls: ObservableObject {
         system.finish(local:local,reason:settled == "answered_elsewhere" ? .answeredElsewhere : settled == "declined_elsewhere" ? .declinedElsewhere
                       : current.state == .incoming ? .unanswered : .remoteEnded)
         settled = ""
+        if current.state != .idle { CallLog.add("Ended" + (current.state == .active ? " after \(Int(-since.timeIntervalSinceNow)) s" : " before it connected") + (local ? " here" : " by the other side or the connection")) }
         if current.state != .idle { CallHistory.shared.ended(current,since:since,answering:busy || authorized?.id == current.id) }
         finishTask()
         video.clear()
-        stopAudio()
+        stopAudio(ending:true)
         interrupted = false
+        soundless = nil
+        runsOwnSound = false
         audioRetries = 0
         stalls = 0
         lastStall = -.infinity

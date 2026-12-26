@@ -81,12 +81,12 @@ final class CallAudio {
         }
     }
 
-    func stop() {
+    func stop(session deactivates: Bool = true) {
         frames.mute(true)
         if tapping { engine.inputNode.removeTap(onBus:0); tapping = false }
         if player.isPlaying { player.stop() }
         engine.stop()
-        if sessionConfigured {
+        if sessionConfigured && deactivates {
             let session = AVAudioSession.sharedInstance()
             try? session.setActive(false, options:.notifyOthersOnDeactivation)
             try? session.setCategory(.soloAmbient)

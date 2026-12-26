@@ -2,9 +2,14 @@
 //! route toward the Internet and the physical interface beneath it keeps a route of its own (the helper names it,
 //! [`crate::set_around_interface`]), the endpoint's UDP sockets and its relay connection leave on that interface
 //! (`IP_BOUND_IF` / `IPV6_BOUND_IF`, Apple platforms only), so direct paths, address discovery and the relay skip the
-//! tunnel. The UDP sockets go through the VPN again after direct Internet tries around failed since the planner's
-//! inputs last changed ([`note_try`], [`failures`], [`forget_failures`]). A relay connection has both ways each time it
-//! opens: the second starts a second after the first, and the relay's own answer decides ([`open`]).
+//! tunnel. The UDP sockets go one way at a time, and which way a friend answers on nobody knows beforehand (their VPN's
+//! exit, or ours, may let nothing through). They start around, as Tailscale's always do; while the relay carries alone
+//! they go through the VPN for a turn of [`THROUGH_FOR`] after each of [`AROUND_FOR`], ever more rarely, and a direct
+//! path keeps them on the way it works on ([`settle`]). A failed try decides nothing: it once closed the way around for
+//! ten minutes. Where nothing gets past
+//! the VPN at all ([`look_past`]), they stay in it. The same while a friend is searched for and nothing connects the two, the relay included ([`searching`]).
+//! A relay connection has both ways each time it opens: the second starts a second after the first, and the relay's own
+//! answer decides ([`open`]).
 //!
 //! iroh 1.6 has no hook on its sockets. Its relay connection (and the relay's HTTPS probes) go through a CONNECT proxy
 //! of ours on 127.0.0.1 (iroh's `proxy_url`), which dials the relay from a bound socket, and only the relay. Its UDP
@@ -16,7 +21,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,18 +32,22 @@ use tokio::time::Instant;
 
 /// The interface to go around on, by index; 0 for none.
 static INTERFACE: AtomicU32 = AtomicU32::new(0);
-/// Direct Internet tries kept around that failed since going around last worked or was forgotten.
-static FAILURES: AtomicU32 = AtomicU32::new(0);
+/// The way of the UDP sockets while a VPN could be gone around.
+static WAY: Mutex<Way> = Mutex::new(Way { alone: None, through: None, turns: 0 });
+/// How long they stay around with the relay alone before each turn through the VPN: time for tries from several
+/// ports first (iroh `szf.rs`, change 15); each turn costs two small address lookups and a round of hole punching.
+const AROUND_FOR: [Duration; 4] =
+    [Duration::from_secs(35), Duration::from_secs(80), Duration::from_secs(300), Duration::from_secs(600)];
+/// How long a turn lasts that brings no direct path.
+const THROUGH_FOR: Duration = Duration::from_secs(15);
 /// Relay connections that began around and were answered through the VPN, since one last worked around or the failures
 /// were forgotten; and when the last one was.
 static RELAY_FAILURES: AtomicU32 = AtomicU32::new(0);
 static LAST_RELAY_FAILURE: Mutex<Option<Instant>> = Mutex::new(None);
 /// After this, a relay connection that has to open begins around again, however often that failed.
 const FAILURE_COUNTS_FOR: Duration = Duration::from_secs(60);
-/// Failures around after which the path goes through the VPN (ADR 0027 rule 6): relay connections after two; direct
-/// paths after one, since only a try on a session the relay already carries counts (the helper's `update_tracks`).
+/// Relay connections that failed around after which they go through the VPN (ADR 0027 rule 6).
 const FAILURES_MAX: u32 = 2;
-pub const DIRECT_FAILURES_MAX: u32 = 1;
 /// How the relay connection was opened last: 0 not yet, 1 around the VPN, 2 through it.
 static RELAY_PATH: AtomicU8 = AtomicU8::new(0);
 /// The same, as the helper's log last heard it.
@@ -68,28 +77,131 @@ pub const CAN_GO_AROUND: bool = cfg!(any(target_os = "macos", target_os = "ios")
 
 pub(crate) fn set_interface(index: Option<u32>) {
     INTERFACE.store(index.filter(|_| CAN_GO_AROUND).unwrap_or(0), Ordering::SeqCst);
+    look_past();
 }
 
-/// Direct Internet tries kept around the VPN that failed since going around last worked or was forgotten.
-pub fn failures() -> u32 {
-    FAILURES.load(Ordering::SeqCst)
-}
+/// Whether nothing gets past the VPN: its app refuses what does not go through it, while the system's way answers.
+static CLOSED: AtomicBool = AtomicBool::new(false);
+/// When that was last looked at on this network.
+static LOOKED: Mutex<Option<Instant>> = Mutex::new(None);
+const LOOK_AGAIN: Duration = Duration::from_secs(300);
+/// A question goes out this often on both ways, so many times.
+const ASK_EVERY: Duration = Duration::from_millis(500);
+const ASKS: u32 = 8;
 
-/// The planner's inputs changed (another network, or its rule 6 says around again): around is tried afresh. On
-/// another network, the relay's failures go too.
-pub fn forget_failures(network_moved: bool) {
-    FAILURES.store(0, Ordering::SeqCst);
-    if network_moved {
-        RELAY_FAILURES.store(0, Ordering::SeqCst);
+/// Asks the outside servers past the VPN and through it, now and then, and notes whether past it is [`CLOSED`]: the
+/// sockets then stay on the way that is left, instead of waiting for their turns.
+fn look_past() {
+    let Some(index) = interface() else {
+        CLOSED.store(false, Ordering::SeqCst);
+        return;
+    };
+    let servers: Vec<SocketAddr> = iroh::szf::outside_servers().into_iter().filter(SocketAddr::is_ipv4).take(2).collect();
+    if servers.is_empty() {
+        return;
     }
+    let mut looked = LOOKED.lock().unwrap_or_else(|e| e.into_inner());
+    if looked.is_some_and(|at| at.elapsed() < LOOK_AGAIN) {
+        return;
+    }
+    *looked = Some(Instant::now());
+    drop(looked);
+    let look = move || {
+        let (Ok(past), Ok(through)) = (asker(Some(index)), asker(None)) else { return };
+        let mut through_answers = false;
+        for _ in 0..ASKS {
+            for server in &servers {
+                for socket in [&past, &through] {
+                    // Refused at once by some VPNs: no answer either.
+                    let _ = socket.send_to(&iroh::szf::outside_question(&[7; 12]), server);
+                }
+            }
+            let mut answer = [0u8; 64];
+            if past.recv(&mut answer).is_ok() {
+                CLOSED.store(false, Ordering::SeqCst);
+                return;
+            }
+            through_answers |= through.recv(&mut answer).is_ok();
+        }
+        // Neither answers: that says nothing about the way past.
+        if through_answers && interface() == Some(index) {
+            CLOSED.store(true, Ordering::SeqCst);
+        }
+    };
+    // A system that starts no thread: the turns do it, more slowly.
+    let _ = std::thread::Builder::new().name("szfriends-past-vpn".into()).spawn(look);
 }
 
-/// A direct Internet try kept around the VPN did not connect (`false`), or one did.
-pub fn note_try(connected: bool) {
-    if connected {
-        FAILURES.store(0, Ordering::SeqCst);
-    } else if going_around() {
-        FAILURES.fetch_add(1, Ordering::SeqCst);
+fn asker(index: Option<NonZeroU32>) -> io::Result<std::net::UdpSocket> {
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None)?;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    socket.bind_device_by_index_v4(index)?;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let _ = index;
+    socket.set_read_timeout(Some(ASK_EVERY / 2))?;
+    Ok(socket.into())
+}
+
+struct Way {
+    /// Around, with the relay carrying alone, since then.
+    alone: Option<Instant>,
+    /// Through the VPN since then (`None`: around).
+    through: Option<Instant>,
+    /// Turns through the VPN since a direct path last worked here.
+    turns: usize,
+}
+
+fn way() -> std::sync::MutexGuard<'static, Way> {
+    WAY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether the UDP sockets go through the VPN, for a turn or because nothing gets past it (1), or not (0).
+pub fn failures() -> u32 {
+    u32::from(way().through.is_some() || CLOSED.load(Ordering::SeqCst))
+}
+
+/// Another network: around is tried afresh, for the relay too.
+pub fn forget_failures() {
+    CLOSED.store(false, Ordering::SeqCst);
+    *LOOKED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *way() = Way { alone: None, through: None, turns: 0 };
+    RELAY_FAILURES.store(0, Ordering::SeqCst);
+}
+
+/// When a search for a friend last ended without a connection.
+static SEARCHED: Mutex<Option<Instant>> = Mutex::new(None);
+/// A search that failed counts as going on this long: the next one has started by then.
+const SEARCHING_FOR: Duration = Duration::from_secs(40);
+/// Whether some session has a direct Internet path, as [`settle`] last heard.
+static DIRECT: AtomicBool = AtomicBool::new(false);
+
+/// A search for a friend ended without any connection. Whether another port may be tried: no direct path would break.
+pub(crate) fn note_search_failed() -> bool {
+    *SEARCHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    !DIRECT.load(Ordering::SeqCst)
+}
+
+fn searching() -> bool {
+    SEARCHED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < SEARCHING_FOR)
+}
+
+/// Which way the UDP sockets go from now on, at each pass: `direct`, some session has a direct Internet path; `relayed`,
+/// the relay carries one.
+pub fn settle(direct: bool, relayed: bool) {
+    DIRECT.store(direct, Ordering::SeqCst);
+    let relayed = relayed || searching();
+    let mut way = way();
+    if direct {
+        (way.alone, way.turns) = (None, 0);
+    } else if let Some(since) = way.through {
+        if since.elapsed() >= THROUGH_FOR {
+            (way.through, way.alone) = (None, None);
+        }
+    } else if !relayed || interface().is_none() {
+        way.alone = None;
+    } else if way.alone.get_or_insert_with(Instant::now).elapsed() >= AROUND_FOR[way.turns.min(AROUND_FOR.len() - 1)] {
+        (way.alone, way.through) = (None, Some(Instant::now()));
+        way.turns += 1;
     }
 }
 
@@ -97,10 +209,9 @@ fn interface() -> Option<NonZeroU32> {
     NonZeroU32::new(INTERFACE.load(Ordering::SeqCst))
 }
 
-/// The interface the UDP sockets are bound to now: the physical one while going around, none once direct tries
-/// around failed twice.
+/// The interface the UDP sockets are bound to now: the physical one, none during a turn through the VPN.
 pub fn index() -> Option<NonZeroU32> {
-    interface().filter(|_| failures() < DIRECT_FAILURES_MAX)
+    interface().filter(|_| failures() == 0)
 }
 
 /// The interface the relay connection belongs on now: the same, judged on relay connections' own failures.
@@ -252,7 +363,7 @@ async fn first_words(client: &mut TcpStream, mut said: Vec<u8>) -> Option<Vec<u8
 }
 
 /// A way the relay answered on.
-struct Way {
+struct Answered {
     stream: TcpStream,
     address: SocketAddr,
     around: bool,
@@ -264,13 +375,13 @@ struct Way {
 /// connection itself, also while it leads nowhere, so a connection alone says nothing. The next way or address starts
 /// when the one before failed, or said nothing for [`NEXT_AFTER`]: around the VPN and through it in turn for every
 /// address ([`around_first`] says which begins), only the system's way where there is no VPN to go around.
-async fn open(host: &str, port: u16, hello: &[u8]) -> Option<Way> {
+async fn open(host: &str, port: u16, hello: &[u8]) -> Option<Answered> {
     let hello: Arc<[u8]> = hello.into();
     let index = interface();
     let first = index.is_some() && around_first();
     let kept = kept(host).map(|ip| SocketAddr::new(ip, port));
     let mut waiting: VecDeque<(SocketAddr, bool)> = VecDeque::new();
-    let mut tries: JoinSet<Option<Way>> = JoinSet::new();
+    let mut tries: JoinSet<Option<Answered>> = JoinSet::new();
     let mut lookup = std::pin::pin!(tokio::net::lookup_host((host, port)));
     let (mut looking, mut kept_waits, mut went_around) = (true, kept.is_some(), false);
     // When the next way starts; until an address is known, when the kept one is taken.
@@ -324,7 +435,7 @@ async fn open(host: &str, port: u16, hello: &[u8]) -> Option<Way> {
 }
 
 /// One way to the relay: a connection, `hello` on it, and the relay's answer.
-async fn try_way(address: SocketAddr, index: Option<NonZeroU32>, hello: Arc<[u8]>) -> Option<Way> {
+async fn try_way(address: SocketAddr, index: Option<NonZeroU32>, hello: Arc<[u8]>) -> Option<Answered> {
     let mut stream = connect(address, index).await.ok()?;
     stream.write_all(&hello).await.ok()?;
     let mut answer = vec![0; 4096];
@@ -332,7 +443,7 @@ async fn try_way(address: SocketAddr, index: Option<NonZeroU32>, hello: Arc<[u8]
     answer.truncate(n);
     // A TLS hello is answered by one; whatever else comes back (an alert, a login page) is not the relay's.
     let theirs = *answer.first()?;
-    (hello.first() != Some(&TLS_HANDSHAKE) || theirs == TLS_HANDSHAKE).then_some(Way {
+    (hello.first() != Some(&TLS_HANDSHAKE) || theirs == TLS_HANDSHAKE).then_some(Answered {
         stream,
         address,
         around: index.is_some(),
@@ -366,7 +477,7 @@ fn kept_file() -> Option<PathBuf> {
 }
 
 /// The address `host` was last reached at (one `host address` a line).
-fn kept(host: &str) -> Option<IpAddr> {
+pub(crate) fn kept(host: &str) -> Option<IpAddr> {
     let text = std::fs::read_to_string(kept_file()?).ok()?;
     text.lines().filter_map(|l| l.split_once(' ')).find(|(h, _)| h.eq_ignore_ascii_case(host))?.1.trim().parse().ok()
 }

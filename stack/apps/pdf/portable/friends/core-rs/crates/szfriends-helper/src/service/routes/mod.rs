@@ -40,8 +40,6 @@ const LAN_LEFT_FOR: Duration = Duration::from_secs(300);
 pub(crate) struct Track {
     pending_until: Option<Instant>,
     trying: bool,
-    /// The relay carried the pair when this try started: an Internet try then is a try to go direct.
-    relayed_at_start: bool,
     /// The try really ran: the online driver or the nearby service said so. A try asked for that nothing took up (this
     /// side answers the online attempt and the other side tries; a dial already under way) ends with its pending time.
     ran: bool,
@@ -106,8 +104,6 @@ pub(crate) struct Sent {
 #[derive(Debug)]
 pub(crate) struct RoutesArea {
     epoch: Instant,
-    /// When a plan first asked to go around again after going around failed (`act.rs`, rule 6).
-    pub(crate) around_failed_at: Option<Instant>,
     pub(crate) pairs: HashMap<String, Pair>,
     /// This device's status as last gathered, without the per-session hashes.
     pub(crate) local: Status,
@@ -155,7 +151,6 @@ impl Default for RoutesArea {
     fn default() -> Self {
         Self {
             epoch: Instant::now(),
-            around_failed_at: None,
             pairs: HashMap::new(),
             group_devices: (u64::MAX, None, None),
             local: Status::default(),
@@ -402,11 +397,13 @@ impl State {
         let sessions = self.pair_sessions(key, context);
         let called = self.calls.calling(key) || sessions.iter().any(|id| self.calls.runs_on(*id));
         let every = Some(self.punch_pace(key, if called { Work::Moving } else { work }));
-        for id in sessions {
-            if let Some(peer) = self.sessions.map.get(&id).and_then(|s| s.meta.iroh_peer) {
+        for id in &sessions {
+            if let Some(peer) = self.sessions.map.get(id).and_then(|s| s.meta.iroh_peer) {
                 crate::nearby::quic::set_holepunch_pace(&peer, every);
+                crate::nearby::quic::set_moving(&peer, work == Work::Moving);
             }
         }
+        self.try_elsewhere(key, &sessions, every.unwrap_or_default());
     }
 
     /// The online driver says a direct try toward `device` started or ended (ADR 0027: the Internet's try state).

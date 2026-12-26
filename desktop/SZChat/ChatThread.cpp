@@ -562,9 +562,7 @@ void ChatWindow::State::onMessageAction(
 	if (command == u"recall_message") return recall(item, offer);
 	if (command == u"open_card" || command == u"open_card_app" || command == u"resolve_card") return cardAction(item, command);
 	if (command == u"react") return react(item, str(offer, "emoji"));
-	if (command == u"open_quote") {
-		return jumpToMessage({ { u"message_id"_q, str(offer, "item_id") }, { u"conversation_id"_q, id } });
-	}
+	if (command == u"open_quote") return openQuoted(item);
 	const auto active = chatToken;
 	if (command == u"load_item") {
 		return send(command, {{ u"conversation_id"_q, id }, { u"item_id"_q, str(item, "item_id") }}, [=, this](bool ok, QJsonObject) {

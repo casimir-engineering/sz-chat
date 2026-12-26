@@ -12,7 +12,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -29,7 +29,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -262,6 +261,24 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
     }
     val gallery = video?.gallery
     val hasVideo = active && video != null && video.viewing && gallery == null
+    // Until it comes, and when it stops, the page is the one without video: the face, the name and how the call is going.
+    val picture = hasVideo && video.remoteShape != null
+    var seen by remember(call?.key) { mutableStateOf(false) }
+    if (picture) SideEffect { seen = true }
+    val noPicture = hasVideo && !picture && call?.reconnecting != true
+    val long = lasting(noPicture, call?.key)
+    val silent = lasting(active && !group && !client.heard, call?.key)
+    val who = if (locked) "" else if (group) video?.sources?.selected?.name.orEmpty() else peer?.string("title").orEmpty().ifBlank { call?.name.orEmpty() }
+    val from = if (who.isBlank()) "" else " from $who"
+    val theirs = when {
+        noPicture && long && silent -> "No picture or sound$from " + if (seen) "right now" else "yet"
+        silent -> "No sound$from yet"
+        noPicture && long -> "No picture$from " + if (seen) "right now" else "yet"
+        noPicture -> "Connecting video…"
+        else -> ""
+    }
+    val unsent = active && sending?.source == Source.Camera && video?.cameraSending == false && !video.sendingPaused && call?.reconnecting != true
+    val unseen = lasting(unsent, call?.key)
     val started = client.startedAt ?: remember(active, call?.key) { SystemClock.elapsedRealtime() }
     val limited = active && video != null && controls == null && call?.reconnecting != true
     var showLimit by remember(call?.key, limited) { mutableStateOf(false) }
@@ -279,36 +296,42 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
             warn = true
         }
     }
-    val showControls = video?.controlsHidden != true
+    val showControls = video?.controlsHidden != true || hasVideo && !picture
     BackHandler(enabled = !showControls) { if (video?.controlsHidden == true) video.toggleControls() }
     val action = if (showControls) "Hide call controls" else "Show call controls"
-    val toggle = if (hasVideo) Modifier.clickable(
+    val toggle = if (picture) Modifier.clickable(
         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
         indication = null, onClickLabel = action, onClick = video::toggleControls,
     ).semantics { contentDescription = action } else Modifier
     Box(Modifier.fillMaxSize().then(toggle).callBackground(active, call?.reconnecting == true)) {
         if (hasVideo) {
             RemoteVideo(video)
-            if (video.remoteShape == null) Box(Modifier.matchParentSize().background(Color.Black))
+            if (!picture) Box(Modifier.matchParentSize().callBackground(true, call?.reconnecting == true))
+            else if (showControls) VideoShade(Modifier.align(Alignment.TopCenter))
         }
         if (gallery != null) GalleryContent(client, video, gallery, sending, name, people, started, warn)
-        else if (showControls) Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
+        CallPage(Modifier.matchParentSize().zIndex(if (showControls) 1f else -1f), {
+        if (gallery == null && showControls) Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
             .padding(horizontal = 14.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
-            if (hasVideo) {
-                Row(Modifier.background(Color.Black.copy(.62f), CircleShape).padding(horizontal = 18.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (group) "$name · $people" else name, Modifier.weight(1f).padding(end = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        color = Color.White, fontWeight = FontWeight.SemiBold)
-                    CallDuration(started)
-                    Spacer(Modifier.width(94.dp))
+            if (picture) {
+                Button(onClick = video::dismissVideo, modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xED142330), contentColor = Color.White)) {
+                    Text("Hide video")
                 }
+                Text(name, Modifier.padding(top = 4.dp), color = Color.White, style = Texts.callName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                CallDuration(started)
+                if (group) Text(people, Modifier.padding(top = 6.dp), color = Color.White, style = Texts.callStatus)
+                CallNews(theirs)
                 Spacer(Modifier.weight(1f))
             } else {
-                Text(if (group) "SZ Chat  ·  Encrypted group call" else "SZ Chat  ·  Encrypted call", color = Color.White.copy(.88f), style = Texts.callStatus)
+                // A phone on its side: the buttons must stay on the screen.
+                val low = LocalConfiguration.current.screenHeightDp < 480
+                if (!low) Text(if (group) "SZ Chat  ·  Encrypted group call" else "SZ Chat  ·  Encrypted call", color = Color.White.copy(.88f), style = Texts.callStatus)
                 Spacer(Modifier.weight(1f))
-                Column(Modifier.padding(vertical = 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    CallPicture(!active) { FriendsAvatar((if (!group) peer?.optJSONObject("avatar") else if (locked) null else GroupPictures.of(call.key.peer)) ?: remember(name) { initialsAvatar(name) }, 135.dp) }
+                Column(Modifier.padding(vertical = if (low) 0.dp else 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    val face = (if (!group) peer?.optJSONObject("avatar") else if (locked) null else GroupPictures.of(call.key.peer)) ?: remember(name) { initialsAvatar(name) }
+                    if (low) FriendsAvatar(face, 56.dp) else CallPicture(!active) { FriendsAvatar(face, 135.dp) }
                     Text(name, Modifier.padding(top = 10.dp), color = Color.White, style = Texts.callName, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center)
                     if (active) CallDuration(started) else Text(when {
@@ -322,7 +345,8 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
                             Modifier.padding(top = 6.dp), color = Color.White, style = Texts.callStatus,
                             maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                     }
-                    if (!locked && call?.reconnecting != true) Text(when (call?.route) {
+                    if (theirs.isNotEmpty()) CallNews(theirs)
+                    else if (!locked && call?.reconnecting != true) Text(when (call?.route) {
                         "mixed" -> "Connected"
                         "lan" -> "Local network"
                         "p2p_wifi" -> "Wi-Fi Direct"
@@ -333,8 +357,8 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
                 }
                 Spacer(Modifier.weight(2f))
             }
-            Column(if (hasVideo) Modifier.background(Color.Black.copy(.68f), androidx.compose.foundation.shape.RoundedCornerShape(26.dp))
-                .padding(vertical = 8.dp) else Modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.callPanel().then(if (picture) Modifier.background(Color.Black.copy(.68f), androidx.compose.foundation.shape.RoundedCornerShape(26.dp))
+                .padding(vertical = 8.dp) else Modifier), horizontalAlignment = Alignment.CenterHorizontally) {
                 val status = when {
                     group && incoming && call.conferenceMedia -> "Answering turns on your microphone."
                     group && incoming -> "Answering turns on your microphone. Only the host can share video or a screen."
@@ -348,14 +372,15 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
                     video?.sendingPaused == true && sending != null && sending.source != Source.Off ->
                         (if (sending.source == Source.Screen) "Sharing paused" else "Video paused") +
                             (if (client.muted) " · Microphone off" else " · Weak connection")
-                    sending?.source == Source.Camera && video?.cameraSending == false ->
-                        if (video.cameraReducing) "Adjusting camera video for Bluetooth…" else "Waiting to send camera video…"
+                    unsent && video?.cameraReducing == true -> "Adjusting camera video for Bluetooth…"
+                    unsent && unseen -> "${if (group) "The others" else who.ifBlank { "They" }} can’t see you right now."
+                    unsent && theirs.isEmpty() -> "Connecting video…"
                     sending?.source == Source.Screen -> if (client.muted) "Sharing screen · Microphone off" else "Sharing your screen"
                     video?.interrupted == Source.Screen -> "Screen sharing stopped · Voice call continues"
                     video?.interrupted == Source.Camera -> "Camera stopped · Voice call continues"
                     client.muted -> "Microphone off"
                     warn -> ""
-                    hasVideo -> if (video?.remote == Source.Screen) "Shared screen" else "Encrypted video"
+                    picture -> if (video?.remote == Source.Screen) "Shared screen" else "Encrypted video"
                     showLimit && group && !hosting && call?.conferenceMedia != true -> "Only the host can share video or a screen."
                     showLimit && video?.canReceive == true -> "Can receive video only"
                     showLimit -> "Voice only · Video unavailable"
@@ -400,27 +425,25 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
                 }
             }
         }
-        if (hasVideo) {
-            if (video.remoteShape == null) Text("Waiting for video…", Modifier.align(Alignment.Center),
-                color = Color.White, fontSize = 16.sp)
-            if (showControls) Button(onClick = video::dismissVideo,
-                modifier = Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(top = 16.dp, end = 14.dp)
-                    .heightIn(min = 48.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xED142330), contentColor = Color.White)) {
-                Text("Hide video")
-            }
-        }
-        if (active && video?.source == Source.Camera && !video.sendingPaused) {
+        }) {
             // Keep Camera2's preview surface alive behind the opaque video.
-            CameraPreview(video, Modifier.zIndex(if (showControls) 1f else -1f)
-                .align(Alignment.TopEnd).safeDrawingPadding().padding(top = 82.dp, end = 14.dp))
+            if (active && video?.source == Source.Camera && !video.sendingPaused) CameraPreview(video,
+                if (gallery != null) Modifier.safeDrawingPadding().padding(top = 82.dp, end = 14.dp)
+                else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).padding(end = 14.dp, bottom = 28.dp))
         }
     }
 }
 
+/** What is missing from the other side, in a call that is running. */
+@Composable
+private fun CallNews(text: String) {
+    if (text.isNotEmpty()) Text(text, Modifier.padding(top = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        color = Color.White, style = Texts.callStatus, textAlign = TextAlign.Center)
+}
+
 @Composable
 internal fun CallDuration(start: Long) {
-    var seconds by remember { mutableLongStateOf(0) }
+    var seconds by remember(start) { mutableLongStateOf((SystemClock.elapsedRealtime() - start) / 1000) }
     LaunchedEffect(start) {
         while (true) {
             seconds = (SystemClock.elapsedRealtime() - start) / 1000

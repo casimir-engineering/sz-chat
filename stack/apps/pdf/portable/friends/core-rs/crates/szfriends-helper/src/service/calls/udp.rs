@@ -91,6 +91,10 @@ impl Path {
             stream_until: None,
         }
     }
+    /// Nothing of ours came back yet: the offer, or the one from there, may be lost.
+    pub fn unanswered(&self) -> bool {
+        self.confirmed.is_none()
+    }
     pub fn offer(&self) -> Option<Vec<u8>> {
         let port = match &self.carrier {
             Carrier::Socket(socket) => socket.local_addr().ok()?.port(),
@@ -101,7 +105,11 @@ impl Path {
         Some(b)
     }
     pub fn connect(&mut self, peer: Option<SocketAddr>, offer: &[u8]) {
-        if self.rx.is_some() || offer.len() != 34 {
+        if offer.len() != 34 {
+            return;
+        }
+        // Another one than before: they began anew. Not while ours still works with the first.
+        if self.rx.as_ref().is_some_and(|rx| rx[..] == offer[2..] || self.echoed()) {
             return;
         }
         let port = u16::from_be_bytes([offer[0], offer[1]]);
@@ -118,6 +126,8 @@ impl Path {
         };
         if reached {
             self.rx = Some(Zeroizing::new(offer[2..].try_into().unwrap()));
+            (self.top, self.seen) = (0, 0);
+            self.confirmed = None;
         }
     }
     /// How long an echo may take, and how long one stands for the path. Over iroh the stream takes the same way as
@@ -212,9 +222,11 @@ impl Path {
     pub fn tile(&mut self, data: &[u8]) -> bool {
         self.pictures() && self.send(TILE, data)
     }
-    pub fn pump(&mut self, media: &mut Media, pictures: &mut video::Video) {
+    /// Whether sound or pictures came.
+    pub fn pump(&mut self, media: &mut Media, pictures: &mut video::Video) -> bool {
+        let mut came = false;
         if self.rx.is_none() {
-            return;
+            return came;
         }
         // One spare byte exposes truncation. A bounded receive burst drains two video polls
         // plus voice and path control, even when the UI missed a poll.
@@ -222,6 +234,7 @@ impl Path {
         for _ in 0..36 {
             let Some(len) = self.carrier.receive(&mut b) else { break };
             let Some((n, p)) = self.open(&b[..len]) else { continue };
+            came |= !matches!(p[0], PROBE | ECHO);
             match p[0] {
                 PROBE if p.len() == 1 => {
                     self.send(ECHO, &n.to_be_bytes());
@@ -253,6 +266,7 @@ impl Path {
                 self.probes.pop_front();
             }
         }
+        came
     }
 }
 
