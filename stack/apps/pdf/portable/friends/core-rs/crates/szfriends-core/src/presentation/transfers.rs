@@ -30,7 +30,7 @@ fn non_empty(text: Option<&str>) -> Option<&str> {
 }
 
 /// It is a download that failed, not something the person tried to send.
-fn not_downloaded(item: &ItemFacts) -> bool {
+pub(super) fn not_downloaded(item: &ItemFacts) -> bool {
     matches!(item.failure_reason.as_deref(), Some(failure::GONE | failure::TOO_BIG | failure::NOT_FETCHED))
 }
 

@@ -103,6 +103,14 @@ pub(super) fn language(text: &str, to: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether there are Chinese characters in `text` that aren't Japanese: by the same measure as `language`.
+pub(super) fn chinese(text: &str) -> bool {
+    let count = |of: fn(char) -> bool| text.chars().filter(|c| of(*c)).count();
+    let han = count(|c| matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{3400}'..='\u{4dbf}'));
+    let kana = count(|c| matches!(c, '\u{3040}'..='\u{30ff}'));
+    han > 0 && (kana == 0 || kana * 8 < han)
+}
+
 fn latin(text: &str) -> Option<&'static str> {
     let text = text.to_lowercase().replace('’', "'");
     let mut scores = [0usize; WORDS.len()];

@@ -568,19 +568,19 @@ impl<'a> Item<'a> {
                     params![app, self.thread, self.event],
                 )
                 .map_err(internal)?;
-                let (before, body): (String, String) = c
-                    .query_row(&format!("SELECT extra,body {reply}"), params![app, self.thread, self.event], |r| {
-                        Ok((r.get(0)?, r.get(1)?))
+                let (before, body, rev): (String, String, i64) = c
+                    .query_row(&format!("SELECT extra,body,rev {reply}"), params![app, self.thread, self.event], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                     })
                     .map_err(internal)?;
                 if self.rev == 0 {
-                    if let Some(extra) = media::with_copy(&before, &self.extra) {
+                    if let Some(extra) = media::with_copy(&before, &self.extra, false) {
                         let set = "UPDATE szp_items SET extra=?4 WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1 AND twin=?3";
                         c.execute(set, params![app, self.thread, self.event, extra]).map_err(internal)?;
                     }
                     return Ok(true);
                 }
-                let extra = media::keep_sent(&self.extra, &before, body == self.body);
+                let extra = media::keep_sent(&self.extra, &before, body == self.body, rev == 0);
                 let extra = extra.as_ref().unwrap_or(&self.extra);
                 c.execute(
                     "UPDATE szp_items SET body=?4,search=?5,rev=?6,extra=?7 WHERE app=?1 AND thread=?2 AND kind=1
@@ -652,7 +652,7 @@ impl<'a> Item<'a> {
             .map_err(internal)?;
         let Some((event, body, search, rev, copied)) = found else { return Ok(()) };
         c.execute(&format!("DELETE {own}"), args).map_err(internal)?;
-        let extra = media::with_copy(&self.extra, &copied);
+        let extra = media::with_copy(&self.extra, &copied, rev > 0);
         c.execute(
             "UPDATE szp_items SET twin=?4,body=CASE WHEN ?7>0 THEN ?5 ELSE body END,
             search=CASE WHEN ?7>0 THEN ?6 ELSE search END,rev=?7,extra=coalesce(?8,extra)

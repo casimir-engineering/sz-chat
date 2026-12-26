@@ -287,6 +287,12 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
                 _ => facts.transfer_state.filter(|s| *s == Shown::Sending).unwrap_or(Shown::Queued),
             });
             facts.failure_reason = None;
+        } else if row.reply {
+            use szfriends_core::presentation::TransferState as Shown;
+            // Got here again, an own file is what it was before: sent, with its original to open.
+            if facts.transfer_state == Some(Shown::Received) && facts.outbox_state == Some(OutboxState::Delivered) {
+                facts.transfer_state = Some(Shown::Delivered);
+            }
         }
         more.insert("media".into(), file["kind"].clone());
         if file["sticker"] == true {

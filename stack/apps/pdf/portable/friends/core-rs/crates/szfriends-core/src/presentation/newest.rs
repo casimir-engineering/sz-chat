@@ -3,6 +3,7 @@
 use serde_json::{json, Map, Value};
 
 use super::facts::{ItemFacts, ItemKind, OutboxState, PersonFacts, TransferState};
+use super::transfers::not_downloaded;
 use super::SnapshotBuilder;
 
 /// It lies in the friend's mailbox. The other labels say that it may not, or that there was no room.
@@ -54,9 +55,15 @@ impl SnapshotBuilder {
         if !self.audience().has("chats.linked") || self.is_you(person) {
             return;
         }
+        // An own file of a linked app's chat that can't be got here: it was sent, only this device doesn't have it.
+        let only_not_here = person.linked && item.outgoing && !item.cancelled && not_downloaded(item);
         let state = if person.linked { newest_linked_state(item) } else { newest_state(item) };
-        let Some(state) = state else { return };
-        let sent = json!(matches!(state, "sent" | "delivered"));
+        let sent = match state {
+            _ if only_not_here => true,
+            Some(state) => matches!(state, "sent" | "delivered"),
+            None => return,
+        };
+        let sent = json!(sent);
         if item.kind == ItemKind::Transfer {
             entry.insert("sent".into(), sent);
         } else if let Some(status) = entry.get_mut("status").and_then(Value::as_object_mut) {

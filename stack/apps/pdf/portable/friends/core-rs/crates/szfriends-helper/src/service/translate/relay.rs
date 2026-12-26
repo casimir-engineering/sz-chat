@@ -87,6 +87,7 @@ fn padded(json: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
 pub(super) struct Sealed {
     bytes: Vec<u8>,
     answer: ChaCha20Poly1305,
+    pub wait: Duration,
 }
 
 pub(super) fn seal(config: &Config, pieces: &[Piece]) -> Option<Sealed> {
@@ -105,7 +106,8 @@ pub(super) fn seal(config: &Config, pieces: &[Piece]) -> Option<Sealed> {
         .encrypt(&[0u8; 12].into(), Payload { msg: &plain, aad: &head })
         .ok()?;
     let answer = cipher(&shared, "answer", &ephemeral, &config.key)?;
-    Some(Sealed { bytes: [head, sealed].concat(), answer })
+    // Until it is our turn there, and then the longest text.
+    Some(Sealed { bytes: [head, sealed].concat(), answer, wait: Duration::from_secs(120) })
 }
 
 /// Why there is no translation, and how many seconds the relay asks to wait.
@@ -118,8 +120,7 @@ pub(super) fn ask(http: &mut Http, sealed: &Sealed) -> Result<Vec<String>, Refus
         path: "/v1/translate",
         authorization: None,
         body: Some(&sealed.bytes),
-        // Until it is our turn there, and then the longest text.
-        wait: Duration::from_secs(120),
+        wait: sealed.wait,
         max: 256 * 1024,
     };
     let answer = http.call(&call).map_err(|_| ("offline", 15))?;
