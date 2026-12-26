@@ -338,7 +338,6 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			const auto written = kind == u"message" || kind == u"transfer";
 			items.append(item);
 			handles.append(handle);
-			bringPhoto(handle, item);
 			writers.append(!written ? QString() : str(item, "direction") + u'/' + senderKey(item) + u'/' + str(item, "sender"));
 			shapes.append(channelChat() || handle.isEmpty() ? QSize() : albumShape(item, inPlace(item)));
 		}
@@ -542,11 +541,6 @@ void ChatWindow::State::onMessageAction(
 	if (command == u"pick") return pick(handle);
 	if (command == u"open_file") return openFile(str(offer, "path"));
 	if (command == u"open_small") {
-		// Where the picture itself can still be had, it comes too.
-		for (const auto value : item[u"actions"].toArray()) {
-			const auto fetch = value[u"action"].toString();
-			if (fetch == u"fetch_from_device" || fetch == u"fetch_from_friend") return onMessageAction(item, fetch, value.toObject());
-		}
 		const auto name = str(obj(item, "file"), "name");
 		const auto path = str(offer, "path");
 		if (!ChatPreview::show(w, path, name.isEmpty() ? tr("Picture") : name, { path })) openFile({});
@@ -609,7 +603,6 @@ void ChatWindow::State::onMessageAction(
 	if (command == u"cancel_transfer") getting.remove(handle);
 	if (fetches) {
 		getting[handle].start();
-		openComing(item);
 		refreshThread();
 		QTimer::singleShot(kGetting + 100, this, [=, this] {
 			if (active == chatToken && getting.contains(handle)) refreshThread();

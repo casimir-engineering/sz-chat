@@ -7,7 +7,6 @@
 #include "ChatItems.h"
 #include "ChatListener.h"
 #include "ChatPictures.h"
-#include "ChatPreview.h"
 #include "ChatMesh.h"
 #include "FriendsClient.h"
 #include "TelegramUi.h"
@@ -738,19 +737,6 @@ private:
 	// What was just asked for, until the library shows it on its way. A click must be seen at once.
 	QHash<QString, QElapsedTimer> getting;
 	QJsonObject asGetting(QJsonObject item, const QString &key);
-	struct Photos {
-		QStringList paths;
-		std::shared_ptr<QHash<QString, QJsonObject>> items = std::make_shared<QHash<QString, QJsonObject>>();
-		QList<ChatPreview::Choice> choices;
-	};
-	Photos photosHere(const QString &key = {}, const QString &little = {});
-	struct ComingPhoto {
-		ChatPreview::Coming window;
-		std::shared_ptr<QHash<QString, QJsonObject>> items;
-	};
-	QHash<QString, ComingPhoto> comingPhotos; // Open as a small copy while the picture itself is on its way.
-	void openComing(const QJsonObject &item);
-	void bringPhoto(const QString &key, const QJsonObject &item);
 	void onMessageAction(
 		const QJsonObject &item,
 		const QString &command,

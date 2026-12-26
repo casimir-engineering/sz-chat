@@ -233,7 +233,7 @@ class Canvas final : public QGraphicsView {
 public:
 	// `most`: how far a small picture grows to fill the window.
 	Canvas(QWidget *parent, const QImage &image, QWidget *controls, double most)
-	: QGraphicsView(parent), _controls(controls) {
+	: QGraphicsView(parent), _controls(controls), _most(most) {
 		_toggle.callOnTimeout(this, [this] {
 			const auto visible = !_controls->isVisible();
 			_controls->setVisible(visible);
@@ -246,16 +246,10 @@ public:
 		setTransformationAnchor(AnchorUnderMouse);
 		setObjectName("photoView");
 		setAccessibleName("Photo");
-		show(image, most);
+		show(image);
 	}
 	using QGraphicsView::show;
-	// `same`: a better copy of the picture on show. Whoever looks closely at a part of it goes on doing so.
-	void show(const QImage &image, double most, bool same = false) {
-		const auto before = sceneRect();
-		const auto middle = mapToScene(viewport()->rect().center());
-		const auto closer = same && !_fit && !before.isEmpty() && image.width() > 0;
-		const auto factor = closer ? transform().m11() * before.width() / image.width() : 1.;
-		_most = most;
+	void show(const QImage &image) {
 		_text = nullptr;
 		scene()->clear();
 		if (image.hasAlphaChannel()) {
@@ -270,9 +264,7 @@ public:
 		}
 		scene()->addPixmap(QPixmap::fromImage(image));
 		setSceneRect(image.rect());
-		if (!closer) return fit();
-		setTransform(QTransform::fromScale(factor, factor));
-		centerOn(middle.x() * image.width() / before.width(), middle.y() * image.height() / before.height());
+		fit();
 	}
 	// The words and codes on top of the photo. Without any, only the photo.
 	void setText(ChatPhotoText *text) {
@@ -488,17 +480,8 @@ std::function<void(QByteArray)> addRecognition(QDialog *dialog, Canvas *view, QH
 }
 #endif
 
-bool isSmall(const QString &path) {
-	return QDir::fromNativeSeparators(path).contains("/thumbnails/");
-}
-
-double mostOf(const QString &path) {
-	return isSmall(path) ? 4. : 1.;
-}
-
-Coming addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const QByteArray &bytes, const QString &path, const QStringList &list,
-		const QList<Choice> &choices, const QString &words = {}) {
-	const auto all = std::make_shared<QStringList>(list);
+void addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const QByteArray &bytes, const QString &path, const QStringList &all,
+		const QList<Choice> &choices) {
 	auto *controls = new QWidget(dialog);
 	auto *toolbar = new QHBoxLayout(controls);
 	auto *body = new QHBoxLayout();
@@ -506,7 +489,7 @@ Coming addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const
 	layout->setSpacing(0);
 	layout->addLayout(body, 1);
 	body->setSpacing(0);
-	auto *view = new Canvas(dialog, image, controls, mostOf(path));
+	auto *view = new Canvas(dialog, image, controls, QDir::fromNativeSeparators(path).contains("/thumbnails/") ? 4. : 1.);
 	body->addWidget(view, 1);
 	layout->addWidget(controls);
 	dialog->setStyleSheet(
@@ -514,7 +497,6 @@ Coming addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const
 		"QPushButton { border: none; padding: 7px 11px; border-radius: 6px; color: #77c5ff; font-weight: 600; }"
 		"QPushButton:hover, QPushButton:checked { background: #304259; }"
 		"QPushButton:focus { border: 1px solid #77c5ff; }"
-		"QPushButton:disabled { color: #627387; }"
 		"QPlainTextEdit { background: #101419; border: none; border-radius: 6px; padding: 7px; }");
 	auto button = [=](QString label, QString hint, QKeySequence key, auto action) {
 		auto *item = new QPushButton(label);
@@ -526,32 +508,25 @@ Coming addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const
 		QObject::connect(new QShortcut(key, dialog), &QShortcut::activated, view, action);
 		return item;
 	};
-	const auto place = std::make_shared<qsizetype>(all->indexOf(path));
+	const auto place = std::make_shared<qsizetype>(all.indexOf(path));
 	const auto read = std::make_shared<std::function<void(QByteArray)>>();
-	const auto many = *place >= 0 && all->size() > 1;
+	const auto many = *place >= 0 && all.size() > 1;
 	const auto ends = std::make_shared<std::array<QPushButton*, 2>>();
-	const auto now = [=] { return *place >= 0 ? all->at(*place) : path; };
-	const auto whole = std::make_shared<QList<QPushButton*>>(); // Not for a small copy.
-	auto *note = new QLabel(words);
-	note->setObjectName("photoNote");
 	const auto told = [=] {
-		const auto little = isSmall(now());
-		note->setVisible(little && !note->text().isEmpty());
-		for (const auto item : *whole) item->setEnabled(!little);
 		if (!many) return;
-		dialog->setWindowTitle(QObject::tr("%1 of %2").arg(*place + 1).arg(all->size()));
+		dialog->setWindowTitle(QObject::tr("%1 of %2").arg(*place + 1).arg(all.size()));
 		(*ends)[0]->setEnabled(*place > 0);
-		(*ends)[1]->setEnabled(*place + 1 < all->size());
+		(*ends)[1]->setEnabled(*place + 1 < all.size());
 	};
 	const auto step = [=](int by) {
 		// One that can’t be shown is passed over.
-		for (auto i = *place + by; i >= 0 && i < all->size(); i += by) {
-			auto next = readPrivate(all->at(i), kImageBytes);
+		for (auto i = *place + by; i >= 0 && i < all.size(); i += by) {
+			auto next = readPrivate(all.at(i), kImageBytes);
 			const auto shown = next.isEmpty() ? QImage() : decode(next);
 			if (shown.isNull()) continue;
 			*place = i;
-			dialog->setProperty("path", all->at(i));
-			view->show(shown, mostOf(all->at(i)));
+			dialog->setProperty("path", all.at(i));
+			view->show(shown);
 			if (*read) (*read)(next);
 			return told();
 		}
@@ -562,72 +537,24 @@ Coming addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const
 		(*ends)[0]->setObjectName("previousPhoto");
 		(*ends)[1] = button("›", QObject::tr("Next photo"), Qt::Key_Right, [=] { step(1); });
 		(*ends)[1]->setObjectName("nextPhoto");
+		told();
 	}
 	button("−", "Zoom out", QKeySequence::ZoomOut, [=] { view->zoom(1. / 1.4); });
 	button(QObject::tr("Fit"), "Fit photo", QKeySequence("Ctrl+0"), [=] { view->fit(); });
 	button("+", "Zoom in", QKeySequence::ZoomIn, [=] { view->zoom(1.4); });
-	toolbar->addWidget(note);
 	toolbar->addStretch();
+	const auto now = [=] { return *place >= 0 ? all.at(*place) : path; };
 	for (const auto &choice : choices) {
 		auto *item = new QPushButton(choice.words);
 		item->setObjectName(choice.name);
 		item->setAutoDefault(false);
 		toolbar->addWidget(item);
-		whole->append(item);
 		QObject::connect(item, &QPushButton::clicked, view, [=, run = choice.run] { run(dialog, now()); });
 	}
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
 	*read = addRecognition(dialog, view, toolbar, bytes);
 #endif
 	button(QObject::tr("Close"), "Close", QKeySequence::Close, [=] { dialog->reject(); });
-	told();
-	const auto open = QPointer<QDialog>(dialog);
-	const auto arrived = std::make_shared<std::function<void(const QString &)>>();
-	*arrived = [=, again = std::weak_ptr(arrived)](const QString &full) {
-		const auto at = open ? all->indexOf(path) : -1;
-		if (at < 0) return;
-		// Not from under a menu or a hand that is marking words.
-		if (QApplication::activePopupWidget() || QApplication::mouseButtons()) {
-			QTimer::singleShot(200, open, [=, same = again.lock()] { if (same) (*same)(full); });
-			return;
-		}
-		auto next = readPrivate(full, kImageBytes);
-		const auto shown = next.isEmpty() ? QImage() : decode(next);
-		if (shown.isNull()) return note->setText(QObject::tr("Couldn’t open the full picture."));
-		(*all)[at] = full;
-		if (*place != at) return;
-		dialog->setProperty("path", full);
-		if (!many) dialog->setWindowTitle(QFileInfo(full).fileName());
-		view->show(shown, 1., true);
-		if (*read) (*read)(next);
-		told();
-	};
-	return { [=](const QString &full) { (*arrived)(full); }, [=](const QString &text) {
-		if (!open) return;
-		note->setText(text);
-		told();
-	} };
-}
-
-// A message that disappears or was deleted takes its picture along.
-void closeWithFile(QDialog *dialog, const QString &path) {
-	dialog->setProperty("path", path);
-	const auto gone = new QTimer(dialog);
-	QObject::connect(gone, &QTimer::timeout, dialog, [=] {
-		// Not from under “Save as…”.
-		if (dialog->findChild<QDialog*>() || QFileInfo::exists(dialog->property("path").toString())) return;
-		dialog->close();
-	});
-	gone->start(1000);
-}
-
-QDialog *window(QWidget *parent, const QString &title) {
-	auto *dialog = new QDialog(parent);
-	dialog->setAttribute(Qt::WA_DeleteOnClose);
-	dialog->setObjectName("filePreview");
-	dialog->setWindowTitle(title);
-	dialog->setContextMenuPolicy(Qt::PreventContextMenu);
-	return dialog;
 }
 
 }
@@ -766,7 +693,11 @@ bool show(QWidget *parent, const QString &path, const QString &title, const QStr
 	if (!text && image.isNull()) {
 		return false;
 	}
-	auto *dialog = window(parent, title.isEmpty() ? QFileInfo(path).fileName() : title);
+	auto *dialog = new QDialog(parent);
+	dialog->setAttribute(Qt::WA_DeleteOnClose);
+	dialog->setObjectName("filePreview");
+	dialog->setWindowTitle(title.isEmpty() ? QFileInfo(path).fileName() : title);
+	dialog->setContextMenuPolicy(Qt::PreventContextMenu);
 	auto *layout = new QVBoxLayout(dialog);
 	if (text) {
 		auto *view = new QPlainTextEdit(dialog);
@@ -784,22 +715,19 @@ bool show(QWidget *parent, const QString &path, const QString &title, const QStr
 		addPhoto(dialog, layout, image, bytes, path, all, choices);
 		dialog->resize(940, 680);
 	}
-	if (title.isEmpty() || !all.isEmpty()) closeWithFile(dialog, path);
+	if (title.isEmpty() || !all.isEmpty()) {
+		// A message that disappears or was deleted takes its picture along.
+		dialog->setProperty("path", path);
+		const auto gone = new QTimer(dialog);
+		QObject::connect(gone, &QTimer::timeout, dialog, [=] {
+			// Not from under “Save as…”.
+			if (dialog->findChild<QDialog*>() || QFileInfo::exists(dialog->property("path").toString())) return;
+			dialog->close();
+		});
+		gone->start(1000);
+	}
 	dialog->show();
 	return true;
-}
-
-Coming coming(QWidget *parent, const QString &little, const QString &title, const QString &note, const QStringList &all,
-		const QList<Choice> &choices) {
-	auto bytes = readPrivate(little, kImageBytes);
-	const auto image = bytes.isEmpty() ? QImage() : decode(bytes);
-	if (image.isNull()) return {};
-	auto *dialog = window(parent, title);
-	const auto result = addPhoto(dialog, new QVBoxLayout(dialog), image, bytes, little, all, choices, note);
-	dialog->resize(940, 680);
-	closeWithFile(dialog, little);
-	dialog->show();
-	return result;
 }
 
 }
