@@ -21,6 +21,7 @@ void ChatWindow::State::loadTranslation(std::function<void(bool)> then) {
 	askQuietly(u"translate_state"_q, {}, [=, this](bool ok, QJsonObject now) {
 		if (ok) translation.state = now;
 		if (ok) showTranslation();
+		else if (translation.state.isEmpty()) translation.again.start(); // Without it no chat offers a translation.
 		const auto first = ok && now.contains(u"first"_q) && !flag(now, "first");
 		const auto chinese = ok && now.contains(u"chinese"_q) && now[u"chinese"].isNull();
 		if (!first && !chinese) {

@@ -518,6 +518,7 @@ private:
 		QPointer<QDialog> question; // All chats of a linked app, or one.
 		QSet<QString> notNow; // Languages the person didn’t want to download.
 		QTimer timer;
+		QTimer again; // Until what was chosen could be read.
 		QNetworkAccessManager *network = nullptr;
 	} translation;
 	// What voice messages say. How it is going, by message; a finished text comes with the message.
