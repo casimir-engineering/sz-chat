@@ -132,7 +132,7 @@ void ChatWindow::State::openQuoted(const QJsonObject &item) {
 
 	auto query = uncut(wanted).left(200);
 	if (!query.isEmpty() && query.back().isHighSurrogate()) query.chop(1);
-	if (query.trimmed().isEmpty() || (grouped && !groupSearch)) return lost();
+	if (query.trimmed().isEmpty() || (grouped && !groupSearch) || !online) return lost();
 	struct Search {
 		QSet<QString> before, after;
 		QStringList fits;
@@ -143,16 +143,12 @@ void ChatWindow::State::openQuoted(const QJsonObject &item) {
 	const auto later = flag(conversation, "has_later");
 	const auto turn = ++quoteTurn;
 	const auto active = chatToken;
-	const auto end = [=] {
-		search->page = nullptr;
-		lost();
-	};
 	search->page = [=, this, held = std::weak_ptr(search)](int offset) {
 		auto params = QJsonObject{ { u"query"_q, query }, { u"limit"_q, kPage }, { grouped ? u"group_id"_q : u"conversation_id"_q, id } };
 		if (offset) params.insert(u"offset"_q, offset);
 		askQuietly(u"search_messages"_q, params, [=, this, search = held.lock()](bool ok, QJsonObject data) {
 			if (!search || turn != quoteTurn || active != chatToken) return;
-			if (!ok) return end();
+			if (!ok) return lost();
 			const auto results = data[u"results"].toArray();
 			for (const auto value : results) {
 				const auto hit = value.toObject();
@@ -166,14 +162,13 @@ void ChatWindow::State::openQuoted(const QJsonObject &item) {
 				for (const auto piece : hit[u"excerpt"].toArray()) text += str(piece.toObject(), "text");
 				if (!same(oneLine(text), wanted)) continue;
 				// It may be newer than the answer, where later messages aren’t loaded and it doesn’t say when it was sent.
-				if (later && !then && !search->before.contains(one)) return end();
+				if (later && !then && !search->before.contains(one)) return lost();
 				search->fits.append(one);
 			}
 			const auto next = data[u"next_offset"].toInt(offset + int(results.size()));
-			if (search->fits.size() > 1) return end();
-			if (flag(data, "more")) return next <= offset || next >= kMostHits || !groupSearch ? end() : search->page(next);
-			if (search->fits.isEmpty()) return end();
-			search->page = nullptr;
+			if (search->fits.size() > 1) return lost();
+			if (flag(data, "more")) return next <= offset || next >= kMostHits || !groupSearch ? lost() : search->page(next);
+			if (search->fits.isEmpty()) return lost();
 			go(search->fits.front());
 		});
 	};
