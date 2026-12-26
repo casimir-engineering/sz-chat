@@ -20,6 +20,7 @@ constexpr auto kSet = 1;
 constexpr auto kInRow = 6;
 constexpr auto kAnimal = 56;
 constexpr auto kCode = 260;
+constexpr auto kPatience = 3000;
 constexpr auto kQuiet = 4; // The white around a code that cameras need, in its squares.
 
 // In the order of the set. Their places never change.
@@ -240,6 +241,11 @@ void ChatWindow::State::showOwnCode() {
 	code->setAccessibleName(tr("My QR code"));
 	code->setAlignment(Qt::AlignCenter);
 	box->addWidget(code, 0, Qt::AlignCenter);
+	const auto asked = new QWidget();
+	const auto question = new QVBoxLayout(asked);
+	question->setContentsMargins(0, 0, 0, 0);
+	asked->hide();
+	box->addWidget(asked);
 	const auto username = ChatHide::personal(label({}, u"name"_q, true));
 	username->setAlignment(Qt::AlignCenter);
 	username->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -257,6 +263,7 @@ void ChatWindow::State::showOwnCode() {
 	foot->addWidget(share);
 	box->addLayout(foot);
 	const auto given = std::make_shared<QString>();
+	const auto drawn = std::make_shared<QJsonObject>(); // Where the library draws the code itself, and what it asks.
 	connect(copy, &QPushButton::clicked, copy, [=] {
 		QApplication::clipboard()->setText(*given);
 		copy->setText(tr("Copied"));
@@ -279,10 +286,14 @@ void ChatWindow::State::showOwnCode() {
 		// Until it is confirmed it could still become another, so nobody gets to see it.
 		const auto open = state == u"waiting" || state == u"setting_up";
 		*given = open ? QString() : str(id, "friends_id");
-		const auto ready = !given->isEmpty();
+		const auto asks = !obj(*drawn, "question").isEmpty();
+		const auto ratio = popup->devicePixelRatioF();
+		const auto image = given->isEmpty() || asks ? QImage() : checks.supported
+			? squaresPicture(*drawn, qRound(kCode * ratio)) : codePicture(*given, qRound(kCode * ratio));
+		const auto ready = !image.isNull();
+		asked->setVisible(asks);
 		if (ready) {
-			const auto ratio = popup->devicePixelRatioF();
-			auto picture = QPixmap::fromImage(codePicture(*given, qRound(kCode * ratio)));
+			auto picture = QPixmap::fromImage(image);
 			picture.setDevicePixelRatio(ratio);
 			code->setPixmap(picture);
 		}
@@ -292,11 +303,40 @@ void ChatWindow::State::showOwnCode() {
 		copy->setVisible(ready);
 		share->setVisible(ready);
 		const auto note = open ? str(id, "note") : QString();
+		words->setVisible(!asks);
 		words->setText(!note.isEmpty() ? note
 			: ready ? tr("Your friend scans this in SZ Chat to send you a friend request.")
 			: tr("Your QR code isn’t ready yet. Connect to the internet and it appears here."));
 		popup->adjustSize();
 	};
+	if (checks.supported) {
+		const auto appear = [=, this] {
+			if (!popup->isHidden() || heldDialog == popup) return;
+			// A call came in between: the page waits behind it, like any other.
+			if (!compact && !currentCall.isEmpty()) heldDialog = popup;
+			else popup->show();
+		};
+		checks.code = [=, this, guard = QPointer<QDialog>(popup)](const QJsonObject &data) {
+			if (!guard) return;
+			const auto before = obj(*drawn, "question");
+			*drawn = data;
+			if (const auto now = obj(data, "question"); now != before) {
+				clear(question);
+				if (!now.isEmpty()) question->addWidget(scanQuestion(now));
+			}
+			if (own.code) own.code();
+			appear();
+		};
+		QTimer::singleShot(kPatience, popup, appear);
+		// The library makes a new code each time this page opens, and forgets it some time after.
+		connect(popup, &QDialog::finished, this, [this] {
+			stop(checks.codeToken);
+			checks.code = nullptr;
+		});
+		stop(checks.codeToken);
+		checks.codeToken = host->subscribe(u"my_code"_q);
+	}
 	own.code();
-	popup->show();
+	// Before the library has given the code, the page would say that it isn’t ready.
+	if (!checks.supported) popup->show();
 }
