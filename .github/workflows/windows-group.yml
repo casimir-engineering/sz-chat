@@ -6,81 +6,27 @@ on:
 permissions:
   contents: read
   actions: read
-# Try 035403
+# Try 041354
 jobs:
-  always:
+  realsmall:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 51998743300 -n installer -D out/release
-          gh run download 51998743300 -n helper -D out/helper
-          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+          gh release download v0.5.0-preview.210 -p SZChat-windows-x64.exe -O out/77.exe --clobber
+          gh release download v0.5.0-preview.212 -p SZChat-windows-x64.exe -O out/78.exe --clobber
+          gh run download 51998743300 -n installer -D out/78
+          cmp out/78.exe out/78/SZChat-windows-x64.exe
+          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 psutil==7.0.0
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/always.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
+          python desktop/SZChat/windows/try/real_small.py out/77.exe out/78.exe out/78/SZChat-windows-x64.tree
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-always, path: shots, retention-days: 3 }
-  always15:
-    runs-on: windows-2022
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { persist-credentials: false }
-      - shell: bash
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          gh run download 51998743300 -n installer -D out/release
-          gh run download 51998743300 -n helper -D out/helper
-          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
-      - shell: pwsh
-        run: |
-          $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/always.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p 1.5
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with: { name: shots-always15, path: shots, retention-days: 3 }
-  order:
-    runs-on: windows-2022
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { persist-credentials: false }
-      - shell: bash
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          gh run download 51998743300 -n installer -D out/release
-          gh run download 51998743300 -n helper -D out/helper
-          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
-      - shell: pwsh
-        run: |
-          $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/order.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with: { name: shots-order, path: shots, retention-days: 3 }
-  quoted:
-    runs-on: windows-2022
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { persist-credentials: false }
-      - shell: bash
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          gh run download 51998743300 -n installer -D out/release
-          gh run download 51998743300 -n helper -D out/helper
-          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
-      - shell: pwsh
-        run: |
-          $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/quoted.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with: { name: shots-quoted, path: shots, retention-days: 3 }
+        with: { name: shots-realsmall, path: shots, retention-days: 3 }
