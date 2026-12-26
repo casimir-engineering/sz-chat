@@ -11,6 +11,8 @@ exec(compile(source[source.index("import os"):source.index('@step("menu")')], "t
 import qrcode
 from PIL import ImageDraw, ImageFont
 
+# Windows' files for reading Chinese, on this test machine only.
+subprocess.run(["powershell", "-NoProfile", "-Command", "Get-WindowsCapability -Online -Name 'Language.OCR*' | ? { $_.Name -match 'zh-CN|en-US' } | % { $_.Name + ' ' + $_.State; if ($_.State -ne 'Installed') { Add-WindowsCapability -Online -Name $_.Name } }"])
 subprocess.run(["powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Runtime.WindowsRuntime; "
                 "[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]::AvailableRecognizerLanguages | % { 'RESULT Windows reads ' + $_.LanguageTag }"])
 
@@ -19,13 +21,15 @@ def clipboard():
     return subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
 
 
-def picture(name, words, code=None, turned=False):
+def picture(name, words, code=None, turned=False, font="arial.ttf", tilt=0):
     image = Image.new("RGB", (1400, 900), "white")
     draw = ImageDraw.Draw(image)
     for n, line in enumerate(words):
-        draw.text((80, 80 + n * 90), line, fill="black", font=ImageFont.truetype("arial.ttf", 56))
+        draw.text((80, 80 + n * 90), line, fill="black", font=ImageFont.truetype(font, 56))
     if code:
         image.paste(qrcode.make(code).convert("RGB").resize((400, 400)), (900, 450))
+    if tilt:
+        image = image.rotate(tilt, fillcolor="white")
     path = work / name
     exif = Image.Exif()
     if turned:  # as a phone held upright saves it
@@ -74,6 +78,27 @@ def _():
 @step("a photo that lies on its side")
 def _():
     look(picture("turned.jpg", ["Pier four opens at noon"], "table 12", turned=True))
+    keyboard.send_keys("{ESC}")
+    time.sleep(1)
+
+
+@step("Chinese")
+def _():
+    look(picture("chinese.jpg", ["明天下午三点我们在仓库门口见面", "请带上钥匙和两箱水"], font="msyh.ttc"))
+    keyboard.send_keys("{ESC}")
+    time.sleep(1)
+
+
+@step("both languages")
+def _():
+    look(picture("both.jpg", ["Harbour Hotel 海港酒店", "Breakfast 早餐 7:00 - 10:00"], font="msyh.ttc"))
+    keyboard.send_keys("{ESC}")
+    time.sleep(1)
+
+
+@step("a tilted photo")
+def _():
+    look(picture("tilted.jpg", ["Meet at the harbour at ten", "Bring water and a hat", "The ferry leaves at noon"], tilt=6))
     keyboard.send_keys("{ESC}")
     time.sleep(1)
 

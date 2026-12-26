@@ -18,6 +18,7 @@
 #include <QtGui/QImageReader>
 #include <QtGui/QPainter>
 #include <QtGui/QPolygonF>
+#include <QtGui/QTransform>
 
 #include <BitMatrix.h>
 #include <MultiFormatWriter.h>
@@ -55,6 +56,13 @@ QList<OcrEngine> readers() {
 
 QList<Line> linesOf(const OcrResult &read, QSize size) {
 	auto result = QList<Line>();
+	// Windows straightens the text first and says where the words are then. This is the way back.
+	auto turned = QTransform();
+	if (const auto angle = read.TextAngle()) {
+		turned.translate(size.width() / 2., size.height() / 2.);
+		turned.rotate(angle.Value());
+		turned.translate(-size.width() / 2., -size.height() / 2.);
+	}
 	for (const auto &found : read.Lines()) {
 		auto line = Line();
 		auto before = QRectF();
@@ -62,7 +70,8 @@ QList<Line> linesOf(const OcrResult &read, QSize size) {
 			const auto said = word.Text();
 			const auto text = QStringView(reinterpret_cast<const char16_t*>(said.c_str()), qsizetype(said.size())).toString();
 			const auto box = word.BoundingRect();
-			const auto place = QRectF(box.X / size.width(), box.Y / size.height(), box.Width / size.width(), box.Height / size.height());
+			const auto there = turned.mapRect(QRectF(box.X, box.Y, box.Width, box.Height));
+			const auto place = QRectF(there.x() / size.width(), there.y() / size.height(), there.width() / size.width(), there.height() / size.height());
 			if (text.isEmpty() || place.isEmpty()) continue;
 			if (!line.text.isEmpty() && !(joined(line.text.back()) && joined(text.front()))) {
 				line.text.append(QChar(u' '));
@@ -75,6 +84,15 @@ QList<Line> linesOf(const OcrResult &read, QSize size) {
 			before = place;
 		}
 		if (!line.text.isEmpty()) result.append(line);
+	}
+	return result;
+}
+
+// How much was found. The wrong language makes two or three letters out of one Chinese sign, so that one counts for three.
+int foundIn(const QList<Line> &lines) {
+	auto result = 0;
+	for (const auto &line : lines) {
+		for (const auto c : line.text) result += !c.isLetterOrNumber() ? 0 : joined(c) || c.script() == QChar::Script_Hangul ? 3 : 1;
 	}
 	return result;
 }
@@ -94,8 +112,7 @@ QList<Line> readText(QImage image) {
 	auto best = 0.;
 	for (const auto &reader : readers()) {
 		auto lines = linesOf(reader.RecognizeAsync(picture).get(), image.size());
-		auto count = 0;
-		for (const auto &line : lines) count += int(std::count_if(line.text.begin(), line.text.end(), [](QChar c) { return c.isLetterOrNumber(); }));
+		const auto count = foundIn(lines);
 		if (count <= best * 1.2) continue;
 		best = count;
 		result = std::move(lines);
