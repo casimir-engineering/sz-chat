@@ -85,7 +85,7 @@ def settings():
 
 
 class Apple:
-    """The few App Store Connect calls needed. Everything is read-only except create_profile."""
+    """The few App Store Connect calls needed. Only create_profile and send change something."""
 
     def __init__(self, saved):
         self.saved = saved
@@ -104,13 +104,13 @@ class Apple:
         s = der[6 + der[3]:]
         return (body + b"." + text(b"".join(int.from_bytes(n, "big").to_bytes(32, "big") for n in (r, s)))).decode()
 
-    def call(self, path, body=None, **query):
+    def call(self, path, body=None, method=None, **query):
         url = "https://api.appstoreconnect.apple.com/v1/" + path
         if query:
             url += "?" + urllib.parse.urlencode({k.replace("__", "[") + ("]" if "__" in k else ""): v
                                                  for k, v in query.items()})
         for attempt in range(4):
-            request = urllib.request.Request(url, headers={"Authorization": "Bearer " + self.token()})
+            request = urllib.request.Request(url, method=method, headers={"Authorization": "Bearer " + self.token()})
             if body:
                 request.data = json.dumps(body).encode()
                 request.add_header("Content-Type", "application/json")
@@ -150,6 +150,58 @@ class Apple:
 
     def builds(self, app):
         return self.call("builds", filter__app=app, sort="-uploadedDate", limit=200)["data"]
+
+    def send(self, package, version, number):
+        """Apple's build uploads: reserve, deliver in the parts Apple asks for, commit, and wait for the first check."""
+        sys.path.insert(0, str(ROOT.parents[1]))
+        import apple_upload
+
+        def ask(*args, **more):
+            for turn in range(5):
+                try:
+                    return self.call(*args, **more)["data"]
+                except Refused as problem:
+                    if "did not answer" not in str(problem) or turn == 4:
+                        raise
+                    time.sleep(5 * (turn + 1))
+
+        upload = ask("buildUploads", {"data": {
+            "type": "buildUploads", "attributes": {"cfBundleShortVersionString": version, "cfBundleVersion": str(number), "platform": "IOS"},
+            "relationships": {"app": {"data": {"type": "apps", "id": self.app()}}}}})
+        size = package.stat().st_size
+        file = ask("buildUploadFiles", {"data": {
+            "type": "buildUploadFiles", "attributes": {"assetType": "ASSET", "fileName": package.name, "fileSize": size, "uti": "com.apple.ipa"},
+            "relationships": {"buildUpload": {"data": {"type": "buildUploads", "id": upload["id"]}}}}})
+        for turn in range(12):
+            parts = file["attributes"].get("uploadOperations") or []
+            if sum(p["length"] for p in parts) == size:
+                break
+            time.sleep(5)
+            file = ask("buildUploadFiles/" + file["id"])
+        else:
+            raise Refused("Apple gave no complete list of addresses for the upload.")
+        print(f"Sending {size / 1e6:.0f} MB to App Store Connect in {len(parts)} parts…", flush=True)
+        try:
+            apple_upload.deliver(package, [{
+                "method": p["method"], "url": p["url"], "offset": p["offset"], "length": p["length"],
+                "headers": [(h["name"], h["value"]) for h in p.get("requestHeaders") or []]} for p in parts])
+        except apple_upload.NotSent as problem:
+            raise Refused(f"The upload failed: {problem}. Send the same package again with --send.") from None
+        ask("buildUploadFiles/" + file["id"], {"data": {"type": "buildUploadFiles", "id": file["id"], "attributes": {"uploaded": True}}},
+            method="PATCH")
+        print("Apple has the package and checks it…", flush=True)
+        for turn in range(120):
+            time.sleep(15)
+            try:
+                state = self.call("buildUploads/" + upload["id"])["data"]["attributes"]["state"]
+            except Refused as problem:
+                print(problem, flush=True)
+                continue
+            if state["state"] == "FAILED":
+                raise Refused("Apple refused the build:\n  " + "\n  ".join(e.get("description", "") for e in state["errors"]))
+            if state["state"] == "COMPLETE":
+                return
+        print("Apple is still checking it; look again later with --status.")
 
     def create_profile(self, identifier, bundle, valid):
         certificate = next((c["id"] for c in self.call("certificates", limit=200)["data"]
@@ -375,10 +427,38 @@ def export(work, made, app_profile, extension_profile):
     return package
 
 
-def altool(saved, action, package):
+def altool(saved, action, package, limit=None):
+    """True, False for Apple's no, or None when only the line failed."""
     # The key is named by its ID; altool reads the file itself.
-    return subprocess.run(["xcrun", "altool", action, str(package), "--api-key", saved["key_id"],
-                           "--api-issuer", saved["issuer_id"], "--p8-file-path", str(saved["key"])]).returncode == 0
+    try:
+        done = subprocess.run(["xcrun", "altool", action, str(package), "--api-key", saved["key_id"],
+                               "--api-issuer", saved["issuer_id"], "--p8-file-path", str(saved["key"])],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit)
+    except subprocess.TimeoutExpired:
+        print("Apple's tool took too long.", flush=True)
+        return None
+    if done.returncode == 0:
+        return True
+    told = done.stdout.decode(errors="replace")
+    if "NSURLErrorDomain" in told or "network connection" in told:
+        print("The connection to Apple broke off.", flush=True)
+        return None
+    print("\n".join(l[:600] for l in told.splitlines() if "X-Amz-" not in l), flush=True)   # those addresses let anyone upload
+    return False
+
+
+def send(saved, apple, package, version, number):
+    """With Apple's tool, or through our own server when the line is too bad for it. That way exists only on the Mac that publishes."""
+    other = (ROOT.parents[1] / "apple_upload.py").is_file()
+    valid = altool(saved, "--validate-app", package, 600 if other else None)
+    require(valid is not False, "Apple's validation found problems (listed above). Nothing was uploaded.")
+    require(valid or other, "Apple could not be reached. Nothing was uploaded. Run the same command again.")
+    sent = altool(saved, "--upload-package", package, 600 if other else None) if valid else None
+    require(sent is not False, "Apple refused the upload (see above).")
+    if not sent:
+        require(other, "The upload failed. Send the same package again with --send.")
+        apple.send(package, version, number)            # Apple checks the package there too
+    print(f"Uploaded build {number}. Apple processes it first; follow it with: python3 -B testflight.py --status")
 
 
 def build(args, saved, apple=None):
@@ -413,12 +493,24 @@ def build(args, saved, apple=None):
         package.replace(final)
         keep(made, OUT / "SZChat.xcarchive")
     print(f"Signed version {info['CFBundleShortVersionString']} ({number}):", final)
-    require(altool(saved, "--validate-app", final), "Apple's validation found problems (listed above). Nothing was uploaded.")
     if not args.upload:
+        valid = altool(saved, "--validate-app", final)
+        require(valid is not False, "Apple's validation found problems (listed above). Nothing was uploaded.")
+        require(valid, f"Apple could not be reached to validate it. Nothing was uploaded; send it with --send '{final}'.")
         print("Apple's validation passed. Nothing was uploaded; add --upload to send it.")
         return
-    require(altool(saved, "--upload-package", final), "The upload failed (see above). Run the same command again.")
-    print(f"Uploaded build {number}. Apple processes it first; follow it with: python3 -B testflight.py --status")
+    send(saved, apple, final, info["CFBundleShortVersionString"], number)
+
+
+def send_again(saved, apple, package):
+    """A package that this script signed and checked earlier."""
+    with zipfile.ZipFile(package) as packed:
+        info = plistlib.loads(packed.read("Payload/SZMessenger.app/Info.plist"))
+    number = int(info["CFBundleVersion"])
+    require(info["CFBundleIdentifier"] == APP and "SZAdHocAccess" not in info, f"{package} is not a TestFlight package of this app.")
+    uploaded = max((int(b["attributes"]["version"]) for b in apple.builds(apple.app()) if b["attributes"]["version"].isdecimal()), default=0)
+    require(number > uploaded, f"Build {uploaded} is already on App Store Connect.")
+    send(saved, apple, package, info["CFBundleShortVersionString"], number)
 
 
 def keep(source, target):
@@ -441,6 +533,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     what = parser.add_mutually_exclusive_group()
     what.add_argument("--upload", action="store_true", help="build, sign, validate and send to App Store Connect")
+    what.add_argument("--send", type=Path, metavar="IPA", help="send a package that was built and signed here before")
     what.add_argument("--check", action="store_true", help="only check that everything on Apple's side exists")
     what.add_argument("--local", action="store_true", help="unsigned build and local checks, without contacting Apple")
     what.add_argument("--status", action="store_true", help="show the latest builds on TestFlight")
@@ -458,6 +551,8 @@ def main():
     apple = Apple(saved)
     if args.status:
         return status(apple)
+    if args.send:
+        return send_again(saved, apple, args.send)
     if args.check:
         signers()
         _, uploaded = prerequisites(apple, args.broadcast == "on")
