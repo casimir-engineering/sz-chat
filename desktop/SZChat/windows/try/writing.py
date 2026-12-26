@@ -91,7 +91,8 @@ def _():
     click("translateWriting")
     typed(" Bring water.")
     time.sleep(8)
-    say("stays what I typed:", field(), "strip:", strip(), "button:", button())
+    say("stays what I typed:", field() == WORDS + " Bring water.", field(), "strip:", strip(), "button:", button())
+    shot("typed-on")
 
 
 @step("another language")
@@ -123,6 +124,8 @@ def _():
     cy.ask("accept_request", conversation_id=asking(cy.wait(box, asking, 120))[-1]["conversation_id"])
     time.sleep(4)
     click("closeAdd")
+    screen.chat("Bo Lindgren")
+    time.sleep(3)  # The list has its new order by then.
     screen.chat("Bo Lindgren")
     fill(WORDS)
     click("translateWriting")
