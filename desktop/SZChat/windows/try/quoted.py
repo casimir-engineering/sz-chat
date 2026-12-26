@@ -140,7 +140,7 @@ def _():
     keyboard.send_keys("{ESC}")
 
 
-for name, text in (("500 bytes", ("https://example.com/" + "aB3-_~%2F" * 80)[:500])):
+for name, text in (("500 bytes", ("https://example.com/" + "aB3-_~%2F" * 80)[:500]),):
     @step("code: " + name)
     def _():
         give(text)
