@@ -130,18 +130,6 @@ void ChatWindow::State::setMuted(const QString &ref, bool on, qint64 until) {
 	});
 }
 
-void ChatWindow::State::muteWithFolder(const QString &ref) {
-	send(u"set_muted"_q, { { u"conversation_id"_q, ref }, { u"muted"_q, false }, { u"with_folder"_q, true } });
-}
-
-void ChatWindow::State::muteLike(QMenu *menu, const QString &ref) {
-	const auto data = row(ref);
-	const auto name = folderMute && flag(data, "always_notify") ? str(folder(str(data, "folder_muted")), "name") : QString();
-	if (name.isEmpty()) return;
-	menu->addAction(tr("With “%1”").arg(QString(name).replace(u'&', u"&&"_q)), this, [=, this] { muteWithFolder(ref); })
-		->setObjectName(u"muteWithFolder"_q);
-}
-
 void ChatWindow::State::setFolderMuted(const QString &folder, bool on, qint64 until) {
 	auto fields = QJsonObject{ { u"folder_id"_q, folder }, { u"muted"_q, on } };
 	if (on && until) fields.insert(u"until_ms"_q, until);
@@ -172,6 +160,14 @@ void ChatWindow::State::folderMuteMenu(QMenu *menu, const QString &key, QPoint p
 	}
 	const auto times = menu->addMenu(tr("Mute"));
 	times->setObjectName(u"muteMenu"_q);
+	folderTimes(times, key, position);
+}
+
+void ChatWindow::State::folderTimes(QMenu *times, const QString &key, QPoint position) {
+	if (alwaysAhead && !alwaysRefs(key).isEmpty()) {
+		times->addAction(tr("Chats that always notify…"), this, [=, this] { alwaysChats(key, position); })->setObjectName(u"alwaysChoose"_q);
+		times->addSeparator();
+	}
 	muteTimes(times, [=, this](qint64 until) { setFolderMuted(key, true, until); });
 	auto words = QStringList();
 	if (std::ranges::any_of(folderState[u"folders"_q].toArray(), [&](const QJsonValue &value) { return parentOf(value[u"id"].toString()) == key; })) {
@@ -217,7 +213,6 @@ void ChatWindow::State::muteAt(QWidget *button, const QStringList &refs, std::fu
 	const auto menu = new QMenu(w);
 	menu->setObjectName(u"muteMenu"_q);
 	menu->setAttribute(Qt::WA_DeleteOnClose);
-	if (refs.size() == 1) muteLike(menu, refs.first());
 	muteTimes(menu, mute);
 	menu->popup(button->mapToGlobal(QPoint(0, button->height())));
 }
@@ -258,9 +253,9 @@ void ChatWindow::State::chatMenu(const QString &ref, QPoint position) {
 	} else {
 		const auto times = menu->addMenu(tr("Mute"));
 		times->setObjectName(u"muteMenu"_q);
-		muteLike(times, ref);
 		muteTimes(times, [=, this](qint64 until) { setMuted(ref, true, until); });
 	}
+	alwaysMenu(menu, ref);
 	const auto away = kept.archived.contains(ref);
 	menu->addAction(away ? tr("Unarchive") : tr("Archive"), this, [=, this] { setArchived(ref, !away); });
 	const auto data = row(ref);

@@ -649,6 +649,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	translation.supported = capabilities.contains(u"translate.v1"_q);
 	sharedMute = capabilities.contains(u"groups.mute"_q);
 	folderMute = capabilities.contains(u"chat.folders.mute"_q);
+	alwaysAhead = folderMute && capabilities.contains(u"chat.notify.always"_q);
 	timedMute = sharedMute && capabilities.contains(u"chats.mute_until"_q);
 	book.listed = plugin.enabled && capabilities.contains(u"contacts.linked"_q);
 	stickers.supported = capabilities.contains(u"stickers"_q);
