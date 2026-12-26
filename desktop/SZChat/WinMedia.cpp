@@ -351,8 +351,9 @@ QJsonObject ChatMedia::poll() {
 			sound.erase(sound.begin(), sound.begin() + kSamples);
 		}
 	}
-	// No video formats are offered, so nobody sends a picture here.
-	auto result = QJsonObject{ { "video_encoders", QJsonArray() }, { "video_decoders", QJsonArray() } };
+	// No video formats are offered, so nobody sends a picture here. "video_ready" also says that
+	// this side runs the call while it is muted or has no microphone.
+	auto result = QJsonObject{ { "video_ready", true }, { "video_encoders", QJsonArray() }, { "video_decoders", QJsonArray() } };
 	if (!packet.isEmpty()) result.insert("audio", QString::fromLatin1(packet.toBase64()));
 	return result;
 }
