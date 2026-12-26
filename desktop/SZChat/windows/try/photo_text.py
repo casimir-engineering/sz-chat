@@ -2,8 +2,17 @@
 
 photo_text.py <new installer> <helper> <folder>"""
 
+import os
 import pathlib
+import subprocess
 import sys
+
+scale = sys.argv[4] if len(sys.argv) > 4 else ""
+if scale:
+    # Larger letters, on a screen as large as a notebook's.
+    subprocess.run(["powershell", "-NoProfile", "-Command", "Set-DisplayResolution -Width 1920 -Height 1080 -Force"])
+    os.environ["QT_SCALE_FACTOR"] = scale
+
 
 sys.argv.insert(1, sys.argv[1])
 source = pathlib.Path(__file__).with_name("translate.py").read_text(encoding="utf-8")
@@ -43,7 +52,7 @@ def look(path):
     bo.ask("send_files", conversation_id=chat, client_token=secrets.token_hex(16), files=[{"path": str(path), "display_name": path.name}])
     time.sleep(8)
     edge = screen.window().element_info.rectangle.left
-    found = [w for w in parts(control_type="Button") if w.is_visible() and w.element_info.rectangle.left > edge + 330 and (w.element_info.name or "").startswith("Picture ") and w.element_info.rectangle.height() > 40]
+    found = [w for w in parts(control_type="Button") if w.is_visible() and w.element_info.rectangle.left > edge + 330 * float(scale or 1) and (w.element_info.name or "").startswith("Picture ") and w.element_info.rectangle.height() > 40]
     say("pictures:", [(w.element_info.name, str(w.element_info.rectangle)) for w in found])
     shot(path.stem + "-chat")
     [w for w in found if path.name in (w.element_info.name or "")][-1].click_input()
@@ -67,8 +76,8 @@ def look(path):
 def _():
     look(picture("sign.jpg", ["Meet at the harbour at ten", "Bring water and a hat"], "https://example.com/walk"))
     view = there("photoView")[0].element_info.rectangle
-    scale = min(view.width() / 1400, view.height() / 900, 1)
-    screen.mouse.click("left", (int(view.mid_point().x + 400 * scale), int(view.mid_point().y + 200 * scale)))
+    by = min(view.width() / 1400, view.height() / 900, float(scale or 1))
+    screen.mouse.click("left", (int(view.mid_point().x + 400 * by), int(view.mid_point().y + 200 * by)))
     time.sleep(1.5)
     shot("code")
     say("the code:", [w.element_info.name for n in ("copyQR", "openQR") for w in there(n)])
