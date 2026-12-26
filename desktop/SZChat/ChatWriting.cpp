@@ -237,7 +237,7 @@ void ChatWindow::State::writingRefused(const QString &chat, const QString &code,
 		return notify(into.isEmpty() ? tr("This is already in that language.") : tr("This is already in %1.").arg(fullLanguage(into)));
 	}
 	notify(code == u"nothing" ? tr("There’s nothing to translate.")
-		: code == u"hidden" ? tr("This message has hidden words that couldn’t be kept hidden, so it wasn’t translated.")
+		: code == u"hidden" ? tr("Not translated: hidden words couldn’t be kept hidden.")
 		: code == u"long" ? tr("This is too long to translate.")
 		: code == u"busy" ? tr("Too many translations right now. Try again in a minute.")
 		: code == u"day" ? tr("That’s all for today. Free translation works again tomorrow.")
