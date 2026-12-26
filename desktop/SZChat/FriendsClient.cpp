@@ -150,7 +150,6 @@ QJsonObject hello(bool calls) {
 	caps.append("notifications.focus");
 #endif
 	caps.append("stickers");
-	caps.append("compare");
 	if (calls) {
 		caps.append("calls.direct");
 		caps.append("calls.group");

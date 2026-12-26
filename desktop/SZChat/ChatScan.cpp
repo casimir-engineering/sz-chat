@@ -18,7 +18,6 @@
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QFileDialog>
 
-#include <algorithm>
 #include <optional>
 
 using namespace ChatUi;
@@ -180,7 +179,7 @@ QPushButton *ChatWindow::State::scanButton() {
 	return result;
 }
 
-void ChatWindow::State::scanCode(QByteArray dropped, const QString &person) {
+void ChatWindow::State::scanCode(QByteArray dropped) {
 	if (dialog) return;
 	const auto popup = new QDialog(w);
 	dialog = popup;
@@ -192,9 +191,7 @@ void ChatWindow::State::scanCode(QByteArray dropped, const QString &person) {
 	const auto box = new QVBoxLayout(popup);
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::inset);
-	// A picture finds somebody, but only the camera can check who they are.
-	const auto onlyCamera = !person.isEmpty();
-	const auto view = label(onlyCamera ? QString() : tr("Drop a picture of the code here"), u"dropArea"_q);
+	const auto view = label(tr("Drop a picture of the code here"), u"dropArea"_q);
 	view->setObjectName(u"scanView"_q);
 	view->setAlignment(Qt::AlignCenter);
 	view->setFixedHeight((st::columnWidth - 2 * st::margin) * 9 / 16);
@@ -209,10 +206,10 @@ void ChatWindow::State::scanCode(QByteArray dropped, const QString &person) {
 		problem->setText(text);
 		problem->setVisible(!text.isEmpty());
 	};
-	const auto finish = [=, this, guard = QPointer<QDialog>(popup)](const QList<ChatImageScan::Code> &codes, bool live) {
+	const auto finish = [=, this, guard = QPointer<QDialog>(popup)](const QStringList &codes) {
 		if (!guard || !guard->isVisible()) return;
 		guard->accept();
-		QTimer::singleShot(0, this, [=, this] { useCodes(codes, live, person); });
+		QTimer::singleShot(0, this, [=, this] { useCodes(codes); });
 	};
 	const auto read = [=, guard = QPointer<QDialog>(popup)](const QByteArray &bytes) {
 		if (!guard) return;
@@ -225,7 +222,7 @@ void ChatWindow::State::scanCode(QByteArray dropped, const QString &person) {
 			const auto result = ChatImageScan::recognize(bytes, false);
 			QMetaObject::invokeMethod(qApp, [=] {
 				if (!guard) return;
-				if (!result.codes.isEmpty()) finish(result.places, false);
+				if (!result.codes.isEmpty()) finish(result.codes);
 				else tell(result.failed ? tr("Couldn’t open this picture.")
 					: tr("No readable QR code in this picture. Try a larger or sharper one."));
 			}, Qt::QueuedConnection);
@@ -246,7 +243,7 @@ void ChatWindow::State::scanCode(QByteArray dropped, const QString &person) {
 				shown.setDevicePixelRatio(ratio);
 				view->setPixmap(shown);
 			},
-			[=](const QList<ChatImageScan::Code> &codes) { finish(codes, true); },
+			finish,
 			[=](bool denied) {
 				live->setEnabled(true);
 				tell(denied ? tr("Allow camera access in System Settings.") : tr("No camera is available."));
@@ -254,11 +251,6 @@ void ChatWindow::State::scanCode(QByteArray dropped, const QString &person) {
 		});
 	});
 	choices->addWidget(live);
-	if (onlyCamera) {
-		popup->show();
-		live->click();
-		return;
-	}
 #endif
 	const auto choose = button(tr("Choose picture…"), u"scanFile"_q);
 	connect(choose, &QPushButton::clicked, popup, [=] {
@@ -284,21 +276,19 @@ void ChatWindow::State::scanCode(QByteArray dropped, const QString &person) {
 	if (!dropped.isNull()) read(dropped);
 }
 
-void ChatWindow::State::useCodes(const QList<ChatImageScan::Code> &found, bool camera, const QString &whose) {
-	if (found.isEmpty()) return;
-	auto codes = QStringList();
-	for (const auto &code : found) codes.append(code.text);
+void ChatWindow::State::useCodes(const QStringList &codes) {
+	if (codes.isEmpty()) return;
 	const auto ready = [this] {
 		if (!online) notify(tr("SZ Chat is still starting. Scan the code again in a moment."));
 		return online;
 	};
-	if (whose.isEmpty()) for (const auto &code : codes) {
+	for (const auto &code : codes) {
 		const auto connection = plugin.extended ? connectionIn(code) : QJsonObject();
 		if (connection.isEmpty()) continue;
 		if (ready()) connectApp(connection);
 		return;
 	}
-	if (whose.isEmpty()) for (const auto &code : codes) {
+	for (const auto &code : codes) {
 		const auto name = feedback.supported ? channelIn(code) : QString();
 		if (name.isEmpty()) continue;
 		if (ready()) addChannel(code, name);
@@ -308,11 +298,9 @@ void ChatWindow::State::useCodes(const QList<ChatImageScan::Code> &found, bool c
 		const auto person = friendsIdIn(code);
 		if (person.isEmpty()) continue;
 		if (!ready()) return;
-		if (!checks.supported) return addFriends(person);
-		const auto same = std::find_if(found.cbegin(), found.cend(), [&](const ChatImageScan::Code &one) { return one.text == code; });
-		return scannedPerson(*same, camera, whose);
+		addFriends(person);
+		return;
 	}
-	if (!whose.isEmpty()) return notify(tr("This isn’t a friend’s QR code."));
 	for (const auto &code : codes) {
 		const auto address = addressIn(code);
 		if (address.isEmpty()) continue;
@@ -361,6 +349,6 @@ void ChatWindow::State::showLink(const QString &address) {
 #else
 
 QPushButton *ChatWindow::State::scanButton() { return nullptr; }
-void ChatWindow::State::scanCode(QByteArray, const QString &) {}
+void ChatWindow::State::scanCode(QByteArray) {}
 
 #endif

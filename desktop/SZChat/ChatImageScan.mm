@@ -33,11 +33,7 @@ void readCodes(VNDetectBarcodesRequest *qr, Result &result) {
 		auto *payload = item.payloadStringValue;
 		if (payload.length) {
 			result.codes.push_back(QString::fromNSString(payload));
-			auto raw = QByteArray();
-			if ([item.barcodeDescriptor isKindOfClass:CIQRCodeDescriptor.class]) {
-				raw = QByteArray::fromNSData(static_cast<CIQRCodeDescriptor*>(item.barcodeDescriptor).errorCorrectedPayload);
-			}
-			result.places.push_back({ result.codes.back(), placeOf(item.boundingBox), raw });
+			result.places.push_back({ result.codes.back(), placeOf(item.boundingBox) });
 		}
 		else result.unreadable = true;
 	}
@@ -232,7 +228,7 @@ Camera::~Camera() {
 	auto result = ChatImageScan::Result();
 	if ([handler performRequests:@[request] error:nil]) ChatImageScan::readCodes(request, result);
 	if (result.codes.isEmpty()) return;
-	const auto codes = result.places;
+	const auto codes = result.codes;
 	[self report:^{ self->_handlers.codes(codes); }];
 }
 

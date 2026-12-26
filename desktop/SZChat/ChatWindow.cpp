@@ -44,7 +44,6 @@ void ChatWindow::hideEvent(QHideEvent *event) {
 	if (_state) {
 		if (event->spontaneous() || !isHidden()) _state->suspendCallVideo();
 		else _state->endCall();
-		_state->leaveCompare();
 	}
 	QMainWindow::hideEvent(event);
 	if (_state) _state->focusAlerts();
@@ -52,7 +51,6 @@ void ChatWindow::hideEvent(QHideEvent *event) {
 
 void ChatWindow::changeEvent(QEvent *event) {
 	if (event->type() == QEvent::WindowStateChange && isMinimized() && _state) {
-		_state->leaveCompare();
 		_state->suspendCallVideo();
 	}
 	QMainWindow::changeEvent(event);
@@ -651,11 +649,9 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	translation.supported = capabilities.contains(u"translate.v1"_q);
 	sharedMute = capabilities.contains(u"groups.mute"_q);
 	folderMute = capabilities.contains(u"chat.folders.mute"_q);
-	alwaysAhead = folderMute && capabilities.contains(u"chat.notify.always"_q);
 	timedMute = sharedMute && capabilities.contains(u"chats.mute_until"_q);
 	book.listed = plugin.enabled && capabilities.contains(u"contacts.linked"_q);
 	stickers.supported = capabilities.contains(u"stickers"_q);
-	checks.supported = capabilities.contains(u"compare"_q);
 	stickers.known = false;
 	stickers.revision = -1;
 	++stickers.connection;
@@ -705,8 +701,6 @@ void ChatWindow::State::onDisconnect(const QString &reason) {
 	nearbyToken.clear();
 	adding.token.clear();
 	profileToken.clear();
-	checks.token.clear();
-	checks.codeToken.clear();
 	info.token.clear();
 	info.preview.clear();
 	settingsToken.clear();
@@ -835,10 +829,6 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 	} else if (key == nearbyToken && view == u"nearby") {
 		nearby = data;
 		renderPeople();
-	} else if (key == checks.token && view == u"compare") {
-		if (checks.page) checks.page(data);
-	} else if (key == checks.codeToken && view == u"my_code") {
-		if (checks.code) checks.code(data);
 	} else if (key == adding.token && view == u"profile") {
 		showOwnId(obj(data, "id"));
 	} else if (key == profileToken && view == u"profile") {

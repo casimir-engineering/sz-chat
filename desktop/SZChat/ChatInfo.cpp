@@ -67,7 +67,6 @@ void ChatWindow::State::buildInfo() {
 		stop(info.preview);
 		info.ref.clear();
 		info.update = info.translate = {};
-		info.always = {};
 		clear(info.box);
 	});
 }
@@ -104,7 +103,6 @@ void ChatWindow::State::openInfo(const QString &ref) {
 	stop(info.preview);
 	info.ref = ref;
 	info.update = info.translate = {};
-	info.always = {};
 	clear(info.box);
 	const auto content = new QWidget();
 	const auto box = new QVBoxLayout(content);
@@ -151,7 +149,6 @@ void ChatWindow::State::addMuteWords(QVBoxLayout *box) {
 	info.quiet->setAlignment(Qt::AlignCenter);
 	info.quiet->setVisible(!info.quiet->text().isEmpty());
 	box->addWidget(info.quiet);
-	addAlways(box, info.ref);
 }
 
 void ChatWindow::State::addDelete(QHBoxLayout *choices) {
@@ -270,7 +267,6 @@ void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
 		const auto why = str(data, "unavailable_reason");
 		const auto over = !linked && (why == u"left" || why == u"removed" || why == u"ended");
 		if (info.mute) info.mute->setVisible(!over);
-		if (info.always) info.always();
 		message->setText(over ? tr("Open chat") : tr("Message")); // Nobody can write there any more.
 		message->setAccessibleName(message->text());
 		const auto last = features.contains(u"leave"_q) ? obj(data, "leave") : QJsonObject();

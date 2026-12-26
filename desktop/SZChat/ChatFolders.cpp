@@ -104,13 +104,6 @@ bool ChatWindow::State::inside(QString folder, const QString &outer) const {
 	return outer.isEmpty();
 }
 
-// The chats of a folder that can be told to go on notifying, also those in the folders inside it.
-QStringList ChatWindow::State::alwaysRefs(const QString &key) const {
-	auto result = chatIds(folder(key), true);
-	result.removeIf([this](const QString &ref) { return !canAlways(ref); });
-	return result;
-}
-
 int ChatWindow::State::loudChats(const QString &key) const {
 	auto result = 0;
 	for (const auto &ref : chatIds(folder(key), true)) {
