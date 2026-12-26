@@ -60,6 +60,11 @@ internal fun tabOf(chats: Set<String>, apps: List<String>): String? =
 
 internal data class Folders(val revision: Long, val items: List<ChatFolder>, val canUndo: Boolean) {
     fun named(id: String?) = items.find { it.id == id }
+    /** The folder that makes [chat] quiet, now or once it is muted: a muted one if it is in one, otherwise the first it is in. */
+    fun around(chat: String): ChatFolder? {
+        val own = items.filter { chat in it.chats }
+        return own.find { it.quiet }?.let { named(it.mutedIn) ?: it } ?: own.firstOrNull()
+    }
     /** The folders directly in this one, or at the top. */
     fun inside(id: String?) = items.filter { it.parent == id }
     /** The folders that [folder] is in, the outermost first. */

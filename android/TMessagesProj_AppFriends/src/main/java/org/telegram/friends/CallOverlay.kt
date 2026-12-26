@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -231,6 +232,7 @@ private fun CallSurface(client: DirectCalls, accept: (DialRequest) -> Unit, lock
 @Composable
 internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialRequest) -> Unit,
                          video: CallVideo? = null, controls: VideoActions? = null, locked: Boolean = false) {
+    WhiteBars()
     val call = client.call
     val group = call?.key?.conference == true
     val hosting = call?.key?.host == true
@@ -319,10 +321,11 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xED142330), contentColor = Color.White)) {
                     Text("Hide video")
                 }
-                Text(name, Modifier.padding(top = 4.dp), color = Color.White, style = Texts.callName, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                CallDuration(started)
-                if (group) Text(people, Modifier.padding(top = 6.dp), color = Color.White, style = Texts.callStatus)
-                CallNews(theirs)
+                Text(name, Modifier.padding(top = 4.dp), color = Color.White, style = Texts.callName.onVideo(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val small = Texts.callStatus.onVideo()
+                CallDuration(started, small)
+                if (group) Text(people, Modifier.padding(top = 6.dp), color = Color.White, style = small)
+                CallNews(theirs, small)
                 Spacer(Modifier.weight(1f))
             } else {
                 // A phone on its side: the buttons must stay on the screen.
@@ -436,13 +439,13 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
 
 /** What is missing from the other side, in a call that is running. */
 @Composable
-private fun CallNews(text: String) {
+private fun CallNews(text: String, style: TextStyle = Texts.callStatus) {
     if (text.isNotEmpty()) Text(text, Modifier.padding(top = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
-        color = Color.White, style = Texts.callStatus, textAlign = TextAlign.Center)
+        color = Color.White, style = style, textAlign = TextAlign.Center)
 }
 
 @Composable
-internal fun CallDuration(start: Long) {
+internal fun CallDuration(start: Long, style: TextStyle = Texts.callStatus) {
     var seconds by remember(start) { mutableLongStateOf((SystemClock.elapsedRealtime() - start) / 1000) }
     LaunchedEffect(start) {
         while (true) {
@@ -451,5 +454,5 @@ internal fun CallDuration(start: Long) {
         }
     }
     Text(String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60),
-        Modifier.padding(top = 6.dp), color = Color.White, style = Texts.callStatus)
+        Modifier.padding(top = 6.dp), color = Color.White, style = style)
 }

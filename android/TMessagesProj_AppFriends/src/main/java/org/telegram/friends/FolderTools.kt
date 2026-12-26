@@ -84,6 +84,8 @@ internal fun FolderTools(store: FolderStore, library: ChatLibrary, folders: List
 /** Muting a folder from a menu, with what it asks. [done]: something was changed. */
 internal class FolderMute(private val store: FolderStore, private val inbox: () -> JSONObject?, private val done: () -> Unit) {
     private var muting by mutableStateOf<ChatFolder?>(null)
+    /** The question waits while the chats are chosen that notify all the same. */
+    private var choosing by mutableStateOf(false)
     /** A folder that is only quiet with the one around it, and that one. */
     private var within by mutableStateOf<Pair<ChatFolder, ChatFolder>?>(null)
 
@@ -120,14 +122,19 @@ internal class FolderMute(private val store: FolderStore, private val inbox: () 
         val change = changing()
         muting?.let { folder ->
             val base = store.state
-            val heard = remember(folder, base) { base?.heardIn(folder, inbox()?.entries("rows").orEmpty()) ?: 0 }
-            MuteChoices({ muting = null }, "Mute “${folder.name}”", listOfNotNull(
+            val rows = inbox()?.entries("rows").orEmpty()
+            val heard = remember(folder, base, rows) { base?.heardIn(folder, rows) ?: 0 }
+            val chats = remember(folder, rows) { rows.filter { it.has("muted") && !incomingRequest(it) && runCatching { chatRef(it) }.getOrNull() in folder.all } }
+            if (choosing) AlwaysChats(folder.name, chats) { choosing = false }
+            else MuteChoices({ muting = null }, "Mute “${folder.name}”", listOfNotNull(
                 "This includes the folders inside it.".takeIf { base?.inside(folder.id).orEmpty().isNotEmpty() }, "Chats you add later are muted too.",
                 when (heard) {
                     0 -> null
                     1 -> "1 of its chats will still notify you, because it is also in a folder that isn’t muted or is set to always notify."
                     else -> "$heard of its chats will still notify you, because they are also in a folder that isn’t muted or are set to always notify."
-                }).joinToString(" ")) { until ->
+                }).joinToString(" "), {
+                    if (chats.isNotEmpty() && notifiesAhead()) ChatOption(R.drawable.msg_notifications, "Chats that always notify") { choosing = true }
+                }) { until ->
                 muting = null
                 change(folder, true, until)
             }

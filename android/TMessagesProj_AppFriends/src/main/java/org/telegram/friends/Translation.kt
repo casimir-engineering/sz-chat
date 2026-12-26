@@ -88,7 +88,8 @@ internal object Translation {
         // While the library starts again there is no account for a moment.
         if (account.isBlank()) return@withLock
         if (account != owner) {
-            state = null
+            // Another account chose something else. At the start it may be loaded already, and nothing would load it again.
+            if (owner.isNotEmpty()) state = null
             question = null
             asks = null
             secret = ""

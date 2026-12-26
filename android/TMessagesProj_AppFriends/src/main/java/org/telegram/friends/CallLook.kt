@@ -1,5 +1,6 @@
 package org.telegram.friends
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,12 +16,19 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.*
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.delay
 import kotlin.math.hypot
 
@@ -62,10 +70,31 @@ internal fun Modifier.callBackground(active: Boolean, weak: Boolean): Modifier {
     }
 }
 
-/** Dark at the top of a video, for the name on it (VoIPFragment, topShadow). */
+/** Dark at the top of a video, for what stands on it (VoIPFragment, topShadow). On its side the screen has little room for it. */
 @Composable
-internal fun VideoShade(modifier: Modifier) = Box(modifier.fillMaxWidth().height(160.dp)
-    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .4f), Color.Transparent))))
+internal fun VideoShade(modifier: Modifier) = Box(modifier.fillMaxWidth().height(minOf(250, LocalConfiguration.current.screenHeightDp / 2).dp)
+    .background(Brush.verticalGradient(0f to Color.Black.copy(alpha = .35f), .6f to Color.Black.copy(alpha = .15f), 1f to Color.Transparent)))
+
+/** For words right on a video: a soft edge keeps them readable on a white picture too. */
+@Composable
+internal fun TextStyle.onVideo(): TextStyle {
+    val blur = with(LocalDensity.current) { 2.dp.toPx() }
+    return copy(shadow = Shadow(Color.Black, blurRadius = blur))
+}
+
+/** The page of a call is dark by day too: clock and signs of the phone stand on it in white. */
+@Composable
+internal fun WhiteBars() {
+    val view = LocalView.current
+    val window = (view.parent as? DialogWindowProvider)?.window ?: LocalActivity.current?.window ?: return
+    // The theme sets them for the window of an activity, again with every change.
+    LaunchedEffect(window, LocalAppearance.current.dark) {
+        WindowCompat.getInsetsController(window, view).run {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+    }
+}
 
 private val PanelTop = HorizontalAlignmentLine(::minOf)
 

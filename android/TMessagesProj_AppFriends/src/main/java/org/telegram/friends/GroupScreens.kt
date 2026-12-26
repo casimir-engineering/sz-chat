@@ -193,6 +193,7 @@ internal fun GroupInfo(id: String, groups: GroupFeed?, back: () -> Unit, deleted
                 else GrowingPlace(large, photo, sign = { if (changeable) ChangeSign(32.dp, "Change picture") { changing = true } }) { picture(Sizes.profilePicture) }
             }
             failed?.let { Text(it, Modifier.padding(horizontal = 30.dp), color = MaterialTheme.colorScheme.error) }
+            if (mutes) AlwaysSection(groupKey(id), hush, feed != null)
             if (summary?.string("state") in setOf("active", "unavailable")) SharedMediaRow("group:$id", title)
             val delete = { deleteChats(chat, deleted) }.takeIf { chat.any(::deletableChat) }
             if (feed != null && data != null) GroupPeopleActions(feed, data, delete) { adding = true }

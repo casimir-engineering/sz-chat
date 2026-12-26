@@ -234,14 +234,12 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
         }
     }
     muting?.let { id ->
-        val hush = Hush(rows.firstOrNull { it.string("conversation_id") == id })
         fun chosen(change: suspend () -> Unit) {
             muting = null
             picked = emptySet()
             mute(change)
         }
-        MuteChoices({ muting = null }, folder = base?.named(hush.folder)?.name.takeIf { hush.always },
-            withFolder = { chosen { MuteTimes.unmute(id, withFolder = true) } }) { until -> chosen { MuteTimes.mute(id, until) } }
+        MuteChoices({ muting = null }) { until -> chosen { MuteTimes.mute(id, until) } }
     }
     LaunchedEffect(swiped) {
         if (swiped != null) {
@@ -290,6 +288,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                             selected = null
                             muting = id
                         }
+                        AlwaysOption(id, remember(selectedRow) { Hush(selectedRow) })
                         if (selectedRow.optInt("unread_count") > 0 && selectedRow.string("kind") != "group") ChatOption(R.drawable.msg_markread, "Mark as read") {
                             change("mark_read", JSONObject(), "Couldn’t mark as read")
                             MessageNotifications.withdraw(context, id)

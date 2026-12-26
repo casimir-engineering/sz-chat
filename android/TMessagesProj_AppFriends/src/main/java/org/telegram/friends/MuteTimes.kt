@@ -3,12 +3,21 @@ package org.telegram.friends
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -21,6 +30,9 @@ import java.time.ZoneId
 /** Whether a folder can be muted. */
 internal fun folderMutes() = "chat.folders.mute" in FriendsHost.helperCapabilities()
 
+/** Whether a chat can be told to always notify before a folder of it is muted. */
+internal fun notifiesAhead() = "chat.notify.always" in FriendsHost.helperCapabilities()
+
 /** What a chat's row or page says of its mute. */
 internal class Hush(chat: JSONObject?) {
     val muted = chat?.optBoolean("muted") == true
@@ -31,8 +43,8 @@ internal class Hush(chat: JSONObject?) {
     /** The chat itself is muted, not only its folder. */
     val itself = if (folder == null) muted else chat?.optBoolean("muted_itself") == true
     val itselfUntil = if (folder == null) until else chat?.optLong("muted_itself_until_ms")?.takeIf { it > 0 }
-    /** Notifies although its folder is muted. */
-    val always = folder != null && chat?.optBoolean("always_notify") == true
+    /** Notifies although its folder is muted, now or once it is. */
+    val always = chat?.optBoolean("always_notify") == true
 }
 
 /** Mutes chats. The library ends a mute by itself; older versions of the app did that, and left a file of the ends. */
@@ -107,13 +119,18 @@ internal object MuteTimes {
     /** [until] null: for good. */
     suspend fun mute(chat: String, until: Long?) = set(chat, true) { until?.let { put("until_ms", it) } }
 
-    /** In a muted folder it notifies from now on all the same, unless it goes [withFolder]. */
-    suspend fun unmute(chat: String, withFolder: Boolean = false) = set(chat, false) { if (withFolder) put("with_folder", true) }
+    /** In a muted folder it notifies from now on all the same. */
+    suspend fun unmute(chat: String) = set(chat, false) { }
+
+    /** Whether it notifies also while its folder is muted, now or later. Ends its own mute. */
+    suspend fun always(chat: String, on: Boolean) = set(chat, false) {
+        if (!on) put("with_folder", true) else if (notifiesAhead()) put("always_notify", true)
+    }
 
     /** As it was when [was] was read. */
     suspend fun restore(chat: String, was: Hush) = when {
         was.itself -> mute(chat, was.itselfUntil?.coerceAtLeast(System.currentTimeMillis() + 1000))
-        else -> unmute(chat, withFolder = !was.always)
+        else -> always(chat, was.always)
     }
 }
 
@@ -128,16 +145,16 @@ private fun endLabel(until: Long): String = when (val day = chatDay(until)) {
 
 internal fun mutedUntil(until: Long) = "Muted until ${endLabel(until)}".asLabel()
 
-/** For how long. [choose] gets the end, or null for always. [folder]: its name, for a chat that can be muted with it. */
+/** For how long. [choose] gets the end, or null for always. [first] stands above the times. */
 @Composable
-internal fun MuteChoices(close: () -> Unit, title: String = "Mute notifications", note: String = "", folder: String? = null,
-                         withFolder: () -> Unit = {}, choose: (Long?) -> Unit) {
+internal fun MuteChoices(close: () -> Unit, title: String = "Mute notifications", note: String = "", first: @Composable () -> Unit = {},
+                         choose: (Long?) -> Unit) {
     val now = remember { System.currentTimeMillis() }
     val morning = remember { LocalDate.now().plusDays(1).atTime(8, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() }
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         Column {
             if (note.isNotEmpty()) Text(note, Modifier.padding(bottom = 8.dp), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (folder != null) ChatOption(R.drawable.msg_folders, "With “$folder”", withFolder)
+            first()
             ChatOption(R.drawable.msg_mute_1h, "For 1 hour") { choose(now + HOUR) }
             ChatOption(R.drawable.msg_mute_period, "For 8 hours") { choose(now + 8 * HOUR) }
             ChatOption(R.drawable.msg_mute_period, "Until ${endLabel(morning)}") { choose(morning) }
@@ -154,11 +171,97 @@ internal val LocalFolderName = compositionLocalOf<(String) -> String?> { { null 
 internal fun muteLine(hush: Hush): String {
     val folder = hush.folder?.let { LocalFolderName.current(it) }
     return when {
-        hush.always && !hush.muted -> "Always notifies"
+        hush.always && hush.folder != null && !hush.muted -> "Always notifies"
         hush.muted && !hush.itself && folder != null -> "Muted with “$folder”"
         hush.until != null -> mutedUntil(hush.until)
         else -> ""
     }
+}
+
+/** The folder of a chat that "Always notify" is about, by the chat's ID in the list. */
+internal val LocalFolderAround = compositionLocalOf<(String) -> String?> { { null } }
+
+/** The name of the folder that [chat] can always notify in spite of. Null: it is in none, or this can't be chosen now. */
+@Composable
+internal fun quietFolder(chat: String, hush: Hush): String? {
+    if (!folderMutes() || hush.folder == null && !notifiesAhead()) return null
+    return hush.folder?.let { LocalFolderName.current(it) } ?: LocalFolderAround.current(chat)
+}
+
+/** "Always notify" as it is now, and what changes it. While that is on its way, it already shows what was chosen. */
+@Composable
+private fun rememberAlways(chat: String, hush: Hush): Pair<Boolean, (Boolean) -> Unit> {
+    // The menu may be closed before it is done.
+    val scope = LocalLifecycleOwner.current.lifecycleScope
+    val context = LocalContext.current
+    var wanted by remember(chat, hush.always, hush.itself) { mutableStateOf<Boolean?>(null) }
+    var busy by remember(chat) { mutableStateOf(false) }
+    return (wanted ?: hush.always) to change@{ on ->
+        if (busy) return@change
+        busy = true
+        wanted = on
+        scope.launch {
+            try { MuteTimes.always(chat, on) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) {
+                wanted = null
+                Toast.makeText(context, "Couldn’t change this. Try again.", Toast.LENGTH_SHORT).show()
+            } finally { busy = false }
+        }
+    }
+}
+
+private fun evenWhen(folder: String) = "Even when “$folder” is muted"
+
+/** In the menu of a chat that is in a folder. */
+@Composable
+internal fun AlwaysOption(chat: String, hush: Hush) {
+    val folder = quietFolder(chat, hush) ?: return
+    val (on, change) = rememberAlways(chat, hush)
+    Row(Modifier.fillMaxWidth().toggleable(on, role = Role.Checkbox, onValueChange = change).heightIn(min = 50.dp).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(R.drawable.msg_notifications), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.padding(start = 18.dp).weight(1f)) {
+            Text("Always notify", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
+            Text(evenWhen(folder), fontSize = 13.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Checkbox(on, null, Modifier.padding(start = 12.dp))
+    }
+}
+
+/** The same on the page of a person or chat. */
+@Composable
+internal fun AlwaysSection(chat: String, hush: Hush, enabled: Boolean = true) {
+    val folder = quietFolder(chat, hush) ?: return
+    val (on, change) = rememberAlways(chat, hush)
+    ContactSection { SettingsSwitch("Always notify", on, note = evenWhen(folder), enabled = enabled, set = change) }
+}
+
+/** The chats of a folder that is to be muted: which of them notify all the same. [rows] have a mute. */
+@Composable
+internal fun AlwaysChats(folder: String, rows: List<JSONObject>, close: () -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val shown = remember(rows, query) { rows.filter { found(query, it.string("title")) } }
+    AlertDialog(onDismissRequest = close, title = { Text("Chats that always notify") }, text = {
+        Column {
+            Text(evenWhen(folder) + ".", Modifier.padding(bottom = 8.dp), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            ListSearch(query, rows.size, Modifier.padding(bottom = 4.dp), "Search chats") { query = it }
+            LazyColumn(Modifier.weight(1f, fill = false)) {
+                if (shown.isEmpty()) item { NothingFound(Modifier) }
+                items(shown, key = { it.string("conversation_id") }) { row ->
+                    val hush = remember(row) { Hush(row) }
+                    val (on, change) = rememberAlways(row.string("conversation_id"), hush)
+                    Row(Modifier.fillMaxWidth().toggleable(on, role = Role.Checkbox, onValueChange = change).padding(vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        ChatAvatar(row, 40.dp)
+                        Text(row.string("title").asLabel(), Modifier.weight(1f).padding(horizontal = 12.dp), fontSize = 16.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                        Checkbox(on, null)
+                    }
+                }
+            }
+        }
+    }, confirmButton = { TextButton(close) { Text("Done") } })
 }
 
 /** After "Unmute" for a chat in a muted folder. */
@@ -191,10 +294,7 @@ internal fun RowScope.MuteButton(chat: String, hush: Hush, enabled: Boolean, rep
             unmutedNotice(context, folder)
         } else asking = true
     }
-    if (asking) MuteChoices({ asking = false }, folder = folder.takeIf { hush.always }, withFolder = {
-        asking = false
-        change { MuteTimes.unmute(chat, withFolder = true) }
-    }) { until ->
+    if (asking) MuteChoices({ asking = false }) { until ->
         asking = false
         change { MuteTimes.mute(chat, until) }
     }

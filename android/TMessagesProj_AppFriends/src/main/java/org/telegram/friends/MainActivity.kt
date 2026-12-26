@@ -551,7 +551,9 @@ private fun MessengerScreens() {
     val settingsData = if (accountPages) nativeView("settings") else null
     LaunchedEffect(account) { Translation.open(account) }
     CompositionLocalProvider(LocalTranslationSettings provides { dismissInput(); page = Page.Translation(page) }, LocalScan provides scan,
-        LocalFolderName provides { id -> folders.state?.named(id)?.name }, LocalCarriers provides carriers, LocalGroups provides groupList?.data,
+        LocalFolderName provides { id -> folders.state?.named(id)?.name },
+        LocalFolderAround provides { chat -> folders.state?.around(if (chat.startsWith("group/")) "group:" + chat.removePrefix("group/") else chat)?.name },
+        LocalCarriers provides carriers, LocalGroups provides groupList?.data,
         LocalShowShared provides { chat, title, kind -> dismissInput(); page = Page.Shared(account, chat, title, kind, page) },
         LocalShowPerson provides { person -> dismissInput(); page = Page.Person(account, page, person) }) { Surface(Modifier.fillMaxSize()) {
         TranslationNotices()

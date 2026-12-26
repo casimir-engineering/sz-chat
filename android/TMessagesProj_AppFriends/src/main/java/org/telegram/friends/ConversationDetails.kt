@@ -248,6 +248,7 @@ internal fun ConversationDetails(
                         alert.entries("actions").forEach { ContactAction(it, ready && !busy) { choose(it, code) } }
                     }
                 }
+                if (row?.has("muted") == true && request == null) AlwaysSection(id, hush, ready && !busy)
                 data?.let { snapshot ->
                     val friendsId = snapshot.string("friends_id")
                     if (friendsId.isNotBlank()) ContactSection {
