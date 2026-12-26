@@ -12,6 +12,7 @@ using namespace ChatUi;
 namespace {
 
 constexpr auto kTurn = 1200;
+constexpr auto kReady = 15000; // The library stays ready longer than this.
 
 bool hasLetters(const QString &text) {
 	const auto all = text.toUcs4();
@@ -78,8 +79,10 @@ void ChatWindow::State::refreshWriting() {
 	const auto off = !str(translation.state, "engine").isEmpty() && !flag(translation.state, "on");
 	const auto busy = !writing.key.isEmpty() && writing.key == draftKey;
 	const auto to = str(here, "write");
-	writing.button->setVisible(!here.isEmpty() && !off && canWriteTranslated() && canTranslate() && writingButton()
-		&& draft.own.isEmpty() && hasLetters(draft.text));
+	const auto offered = !here.isEmpty() && !off && canWriteTranslated() && canTranslate() && writingButton()
+		&& draft.own.isEmpty() && hasLetters(draft.text);
+	writing.button->setVisible(offered);
+	if (offered && !draft.sending) prepareWriting(draft.text);
 	writing.button->setEnabled(online && !draft.sending);
 	const auto name = busy ? tr("Translating…") : to.isEmpty() ? tr("Translate") : tr("Translate to %1").arg(fullLanguage(to));
 	writing.button->setToolTip(name);
@@ -94,6 +97,17 @@ void ChatWindow::State::refreshWriting() {
 	writing.own->setText(ChatWords::preview(draft.own));
 	writing.own->setAccessibleName(ChatWords::spoken(writing.own->text()));
 	writing.doubt->setVisible(draft.doubtful);
+}
+
+// Whoever writes may want it translated next. Told in time, the library is ready by then, and they wait less. It gets none
+// of the words before the click.
+void ChatWindow::State::prepareWriting(const QString &text) {
+	if (!online || !translation.ahead || id.isEmpty()) return;
+	if (writing.readied == draftKey && (writing.before == text || writing.since.elapsed() < kReady)) return;
+	writing.readied = draftKey;
+	writing.before = text;
+	writing.since.start();
+	askQuietly(u"translate_draft_near"_q, { { u"conversation_id"_q, id } }, [](bool, QJsonObject) {});
 }
 
 // The icon goes round while the words are on their way.

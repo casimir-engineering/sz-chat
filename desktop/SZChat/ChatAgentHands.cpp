@@ -566,7 +566,7 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::changeChats(Run run, QStringL
 		co_return made(tr("Marked %1 as read").arg(several(changed)));
 	}
 	struct Before {
-		QStringList pinned, archived, muted, withFolder;
+		QStringList pinned, archived, muted, withFolder, always;
 		QStringList pins;
 		QHash<QString, std::pair<qint64, bool>> ends; // Of those muted for a time, and whether a folder also muted them.
 		bool pin = false, archive = false, mute = false;
@@ -625,6 +625,7 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::changeChats(Run run, QStringL
 			} else {
 				s->setMuted(ref, was->mute);
 			}
+			if (was->mute && flag(before, "always_notify")) was->always.append(ref);
 			if (withFolder) was->withFolder.append(ref);
 			else if (end) was->ends.insert(ref, { end, quietFolder });
 			was->muted.append(ref);
@@ -652,6 +653,7 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::changeChats(Run run, QStringL
 			} else if (s->sharesMute(ref)) {
 				auto fields = QJsonObject{ { u"conversation_id"_q, ref }, { u"muted"_q, !was->mute } };
 				if (end) fields.insert(u"until_ms"_q, end);
+				if (s->alwaysAhead && was->always.contains(ref)) fields.insert(u"always_notify"_q, true);
 				(void)co_await call(again, u"set_muted"_q, fields);
 				if (s->kept.muted.remove(ref)) {
 					s->saveKept();

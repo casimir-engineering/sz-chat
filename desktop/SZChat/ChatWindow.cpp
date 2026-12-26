@@ -417,6 +417,12 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	connect(qApp, &QGuiApplication::applicationStateChanged, this, &State::watchVisible);
 	translation.timer.setSingleShot(true);
 	connect(&translation.timer, &QTimer::timeout, this, &State::reportVisible);
+	translation.again.setSingleShot(true);
+	translation.again.setInterval(5000);
+	connect(&translation.again, &QTimer::timeout, this, [this] {
+		translation.again.setInterval(std::min(translation.again.interval() * 2, 60000));
+		if (translation.state.isEmpty()) loadTranslation();
+	});
 	messages->setContentsMargins(st::margin, st::inset, st::margin, st::inset);
 	messages->setSpacing(st::bubbleGap);
 	backdrop->addWidget(history);
@@ -550,6 +556,9 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	nextPlaces.clear();
 	translation.quiet.clear();
 	translation.state = {};
+	translation.again.stop();
+	writing.readied.clear();
+	translation.again.setInterval(5000);
 	translation.arriving.clear();
 	translation.work = -1;
 	forgetContacts();
@@ -640,6 +649,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	translation.supported = capabilities.contains(u"translate.v1"_q);
 	sharedMute = capabilities.contains(u"groups.mute"_q);
 	folderMute = capabilities.contains(u"chat.folders.mute"_q);
+	alwaysAhead = folderMute && capabilities.contains(u"chat.notify.always"_q);
 	timedMute = sharedMute && capabilities.contains(u"chats.mute_until"_q);
 	book.listed = plugin.enabled && capabilities.contains(u"contacts.linked"_q);
 	stickers.supported = capabilities.contains(u"stickers"_q);
@@ -652,6 +662,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	presence.here = presence.answering = false;
 	presence.chat.clear();
 	translation.single = translation.supported && capabilities.contains(u"translate.v2"_q);
+	translation.ahead = translation.single && capabilities.contains(u"translate.near"_q);
 	translationSettingsButton->setVisible(translation.supported);
 	voiceText.supported = capabilities.contains(u"voice.text.v1"_q) && ChatListener::offered();
 	languagesButton->setVisible(voiceText.supported || (translation.supported && ChatTranslator::offered()));
