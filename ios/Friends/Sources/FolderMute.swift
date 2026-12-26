@@ -11,7 +11,7 @@ extension Friends {
         chat.flag("muted") && !chat.flag("muted_itself") ? mutingFolder(chat) : nil
     }
 
-    /// For a chat that always notifies: the folder it could be muted with again.
+    /// For a chat that always notifies: the muted folder that would keep it quiet.
     func alwaysNotifies(despite chat: JSON) -> ChatFolder? {
         !chat.flag("muted") && chat.flag("always_notify") ? mutingFolder(chat) : nil
     }
@@ -81,12 +81,16 @@ struct MuteFolderQuestion: ViewModifier {
     @Binding var asking: Bool
     let choose: (ChatFolder, Date?) -> Void
     @EnvironmentObject private var core: Friends
+    @State private var listing: ChatFolder?
 
     func body(content: Content) -> some View {
         content.alert("Mute “\(folder?.name ?? "")”",isPresented:$asking,presenting:folder) { folder in
+            if core.exceptsAhead { Button { listing = folder } label: { Words("Chats that always notify") } }
             MuteTimes.choices { choose(folder,$0) }
             Button("Cancel",role:.cancel) {}
         } message: { folder in if asking { Text(verbatim:FolderMute.note(folder,core)) } }
+        // Back to the question, unless the folder went away meanwhile.
+        .coveredSheet(item:$listing,onDismiss:{ asking = core.folderBook?.folder(folder?.id) != nil }) { AlwaysNotifyChats(folder:$0) }
     }
 }
 

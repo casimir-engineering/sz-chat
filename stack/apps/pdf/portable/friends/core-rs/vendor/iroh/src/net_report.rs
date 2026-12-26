@@ -150,6 +150,8 @@ pub(crate) struct Client {
     ///
     /// Sometimes it is useful to look at past reports to decide what to do.
     reports: Reports,
+    /// szf: see [`Self::skip_measuring`].
+    skip_measuring: bool,
 }
 
 #[cfg(not(wasm_browser))]
@@ -295,6 +297,7 @@ impl Client {
             #[cfg(not(wasm_browser))]
             tls_config: opts.tls_config,
             captive_portal_check: opts.user_config.captive_portal_check,
+            skip_measuring: false,
         }
     }
 
@@ -302,6 +305,11 @@ impl Client {
     #[cfg(not(wasm_browser))]
     pub(crate) fn forget_v4(&mut self) {
         self.qad_conns.forget_v4();
+    }
+
+    /// szf: whether the next report leaves out how far the relays are, and the look for a sign-in page (`crate::szf`, change 18).
+    pub(crate) fn skip_measuring(&mut self, skip: bool) {
+        self.skip_measuring = skip;
     }
 
     /// Generates a [`Report`].
@@ -355,8 +363,12 @@ impl Client {
         let (actor, mut probe_rx) = reportgen::Client::new(
             self.reports.last.clone(),
             self.relay_map.clone(),
-            self.probes.clone(),
-            self.captive_portal_check,
+            if self.skip_measuring {
+                self.probes.iter().copied().filter(|probe| *probe != Probe::Https).collect()
+            } else {
+                self.probes.clone()
+            },
+            self.captive_portal_check && !self.skip_measuring,
             if_state.clone(),
             shutdown_token.child_token(),
             #[cfg(not(wasm_browser))]

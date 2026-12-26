@@ -1748,6 +1748,15 @@ impl Endpoint {
         self.inner.relays_moved().await;
     }
 
+    /// szf: the person waits for something: each relay is asked whether it is still there, and one that says nothing
+    /// gets a second connection beside the first (`crate::szf`, change 20).
+    pub async fn ask_relays(&self) {
+        if self.is_closed() {
+            return;
+        }
+        self.inner.ask_relays().await;
+    }
+
     // # Methods to update internal state.
 
     /// Sets the initial user-defined data to be published in Address Lookups for this endpoint.

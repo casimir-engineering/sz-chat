@@ -812,6 +812,8 @@ impl DirectAddrUpdateState {
         if why == UpdateReason::Fresh {
             net_reporter.forget_v4();
         }
+        // szf: with one relay there is nothing to choose (`crate::szf`, change 18).
+        net_reporter.skip_measuring(self.relay_map.len() == 1);
         trace!("requesting net_report report");
         let sock = self.sock.clone();
 
@@ -1329,6 +1331,11 @@ impl EndpointInner {
         self.actor_sender.send(ActorMessage::RelaysMoved).await.ok();
     }
 
+    /// szf: the relays are asked whether they are still there (`crate::szf`, change 20).
+    pub(crate) async fn ask_relays(&self) {
+        self.actor_sender.send(ActorMessage::AskRelays).await.ok();
+    }
+
     /// szf: the sockets go out another way (`crate::szf`, change 14).
     pub(crate) async fn sockets_moved(&self) {
         self.actor_sender.send(ActorMessage::SocketsMoved).await.ok();
@@ -1431,6 +1438,8 @@ enum ActorMessage {
     SocketsMoved,
     // szf: relay connections go out another way (`crate::szf`, change 19).
     RelaysMoved,
+    // szf: the relays are asked whether they are still there (`crate::szf`, change 20).
+    AskRelays,
     // szf: tries go out from another port, whose number is told (`crate::szf`, change 15).
     TryElsewhere(oneshot::Sender<u16>),
 }
@@ -1626,6 +1635,13 @@ impl Actor {
                 reason = self.direct_addr_done_rx.recv() => {
                     match reason {
                         Some(()) => {
+                            // szf: reports that measure no relay can be the same twice, which wakes nobody, and the
+                            // local addresses may be others by now (`crate::szf`, change 18).
+                            #[cfg(not(wasm_browser))]
+                            if self.only_relay().is_some() {
+                                let report = self.sock.net_report.get().0;
+                                self.update_direct_addresses(report.as_ref());
+                            }
                             // check if a new run needs to be scheduled
                             let state = self.local_interfaces_watcher.get();
                             self.direct_addr_update_state.try_run(state.into());
@@ -1906,6 +1922,7 @@ impl Actor {
                 None => {}
             },
             ActorMessage::RelaysMoved => self.transports_network_change.reopen_relays(),
+            ActorMessage::AskRelays => self.transports_network_change.ask_relays(),
             ActorMessage::SocketsMoved => {
                 self.re_stun(UpdateReason::LinkChangeMajor);
                 self.notify_quic_network_change(false);

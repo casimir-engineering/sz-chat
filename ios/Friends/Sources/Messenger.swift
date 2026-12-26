@@ -879,7 +879,8 @@ struct ChatList: View {
             }
             if mutable(row) {
                 if row.flag("muted") { Button { core.unmute([row]) } label: { Label("Unmute",systemImage:"bell").shown() } }
-                else { Menu { MuteTimes.choices(folder:core.alwaysNotifies(despite:row),follow:{ MuteTimes.shared.follow(id) }) { MuteTimes.shared.mute(id,until:$0) } } label: { Label("Mute",systemImage:"bell.slash").shown() } }
+                else { Menu { MuteTimes.choices { MuteTimes.shared.mute(id,until:$0) } } label: { Label("Mute",systemImage:"bell.slash").shown() } }
+                AlwaysNotifyButton(chat:row)
             }
             Button { core.archive([id],!showArchive) } label: { Label(showArchive ? "Unarchive" : "Archive",systemImage:"archivebox").shown() }
             if core.supportsFolders, id != "you" {

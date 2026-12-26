@@ -34,10 +34,11 @@ struct InfoActions<Buttons: View>: View {
                 if failed { Words("Couldn’t change this. Try again.").foregroundStyle(.red) }
                 else if let line = line(chat,muted) { Text(verbatim:line).shown().foregroundStyle(.secondary) }
             }.font(.footnote).multilineTextAlignment(.center)
+            if let mute { AlwaysNotifyRow(chat:chat,id:mute) }
         }
         .onChange(of:muted) { _,now in wanted = nil; if now { told = nil } }
         .alert("Mute notifications",isPresented:$asking) {
-            MuteTimes.choices(folder:core.alwaysNotifies(despite:chat),follow:{ change(true,follow:true) }) { change(true,until:$0) }
+            MuteTimes.choices { change(true,until:$0) }
             Button("Cancel",role:.cancel) {}
         }
     }
@@ -52,14 +53,13 @@ struct InfoActions<Buttons: View>: View {
         return told ?? (core.alwaysNotifies(despite:chat) != nil ? "Always notifies" : nil)
     }
 
-    private func change(_ value: Bool, until: Date? = nil, follow: Bool = false) {
+    private func change(_ value: Bool, until: Date? = nil) {
         guard let id = mute else { return }
         let words = value ? nil : FolderMute.words([core.mutingFolder(chat)].compactMap { $0 },chats:1)
         wanted = value
         failed = false
         let refused = { wanted = nil; failed = true }
         let done = { if chat.flag("muted") == value { wanted = nil }; told = words }
-        if follow { MuteTimes.shared.follow(id,failure:refused,done:done) }
-        else if value { MuteTimes.shared.mute(id,until:until,failure:refused,done:done) } else { MuteTimes.shared.unmute(id,failure:refused,done:done) }
+        if value { MuteTimes.shared.mute(id,until:until,failure:refused,done:done) } else { MuteTimes.shared.unmute(id,failure:refused,done:done) }
     }
 }

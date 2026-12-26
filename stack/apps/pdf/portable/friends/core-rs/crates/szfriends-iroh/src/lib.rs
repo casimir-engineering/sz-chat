@@ -395,6 +395,17 @@ pub fn sockets_moved() {
     shared.handle.spawn(async move { endpoint.sockets_moved().await });
 }
 
+/// The person does something, or what they sent stays without an answer: is the relay still there? One that says nothing
+/// gets a second connection beside the first (iroh `szf.rs`, change 20). At rest there is none to ask.
+pub fn ask_relays() {
+    if !running() {
+        return;
+    }
+    let Ok(shared) = shared() else { return };
+    let endpoint = shared.endpoint.clone();
+    shared.handle.spawn(async move { endpoint.ask_relays().await });
+}
+
 /// The port direct tries go out from while that is not the endpoint's own ([`try_elsewhere`]); 0 for none.
 static TRIES_FROM: AtomicU16 = AtomicU16::new(0);
 

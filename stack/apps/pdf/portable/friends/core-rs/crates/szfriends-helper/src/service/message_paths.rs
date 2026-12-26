@@ -15,6 +15,8 @@ const SLOW: Duration = Duration::from_secs(10);
 /// word or push wakes it.
 #[cfg(feature = "online")]
 const LATE: Duration = Duration::from_secs(1);
+/// Nor their system: the lines it may go over are asked whether they are still there.
+const ASKED: Duration = Duration::from_secs(1);
 /// A session that answers and confirms nothing at all for this long is still renewed once.
 const STUCK: Duration = Duration::from_secs(60);
 
@@ -31,6 +33,8 @@ pub(in crate::service) struct Receipt {
     sent: Instant,
     deadline: Instant,
     paths: Vec<u64>,
+    /// The lines were asked because of it ([`State::unanswered_messages`]).
+    asked: bool,
     /// The host was given it as well.
     #[cfg(feature = "online")]
     late: bool,
@@ -38,7 +42,7 @@ pub(in crate::service) struct Receipt {
 
 impl Receipt {
     pub(super) fn new(path: u64) -> Self {
-        Self { sent: Instant::now(), deadline: Instant::now() + CONFIRMED, paths: vec![path],
+        Self { sent: Instant::now(), deadline: Instant::now() + CONFIRMED, paths: vec![path], asked: false,
             #[cfg(feature = "online")]
             late: false }
     }
@@ -102,6 +106,36 @@ impl State {
             if let Some(device) = self.sessions.map.get(&path).and_then(|s| s.channel.remote_identity().copied()) {
                 self.probe_device(&device, None);
             }
+        }
+    }
+
+    /// The person does something, or waits for an answer: the lines this device has to others, to the relay and to the
+    /// host, are asked whether they are still there. One that died without a word was noticed after 15 to 40 s; now one
+    /// that says nothing for a second or two gets another beside it. Asked only then, never at rest.
+    pub(in crate::service) fn ask_lines(&self) {
+        crate::nearby::around::ask_relay();
+        #[cfg(feature = "online")]
+        if let Some(online) = &self.online {
+            online.check_host();
+        }
+    }
+
+    /// Whether a message waits for its first [`ASKED`]: the look after it comes in time, not up to a second later.
+    pub(in crate::service) fn message_just_sent(&self) -> bool {
+        self.sessions.map.values().any(|s| s.receipts.values().any(|r| !r.asked))
+    }
+
+    /// A message that reached nobody within [`ASKED`]: the lines are asked, once for each and once for all together.
+    pub(in crate::service) fn unanswered_messages(&mut self) {
+        let mut paths = Vec::new();
+        for receipt in self.sessions.map.values_mut().flat_map(|s| s.receipts.values_mut()) {
+            if !receipt.asked && receipt.sent.elapsed() >= ASKED {
+                receipt.asked = true;
+                paths.extend(receipt.paths.last().copied());
+            }
+        }
+        if paths.into_iter().any(|path| !self.answers(path)) {
+            self.ask_lines();
         }
     }
 
@@ -217,8 +251,8 @@ impl State {
         for (head, wire) in due {
             let last = self.sessions.map.get(&head).and_then(|s| s.receipts.get(&wire)?.paths.last().copied());
             let answers = last.is_some_and(|path| self.answers(path));
-            if let (false, Some(online)) = (answers, &self.online) {
-                online.check_host();
+            if !answers {
+                self.ask_lines();
             }
             let Some(s) = self.sessions.map.get_mut(&head) else { continue };
             let Some(mut receipt) = s.receipts.remove(&wire) else { continue };

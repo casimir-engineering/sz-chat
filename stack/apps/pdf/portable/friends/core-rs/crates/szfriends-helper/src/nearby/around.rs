@@ -52,6 +52,12 @@ pub fn go_around(index: Option<u32>, direct: bool, relayed: bool) -> bool {
     }
 }
 
+/// Whether the relay is still there is asked now, and a connection opened beside one that says nothing.
+pub fn ask_relay() {
+    #[cfg(feature = "quic")]
+    szfriends_iroh::ask_relays();
+}
+
 /// Whether this build and platform can bind iroh's sockets to an interface (protocol 3 on an Apple platform).
 pub fn can_go_around() -> bool {
     #[cfg(feature = "quic")]

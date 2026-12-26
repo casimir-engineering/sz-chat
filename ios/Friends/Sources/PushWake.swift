@@ -437,10 +437,13 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
 extension Friends {
     /// While the app is closed, the host decides what rings here. Many people close it right after muting a chat, so
     /// iOS is asked to let it run until the host knows.
-    /// `withFolder`: not muted itself, but it does what its folders do.
-    func mute(_ id: String, _ muted: Bool, until: Date? = nil, withFolder: Bool = false, showResultMessage: Bool = true,
+    /// `withFolder`: not muted itself, but it does what its folders do. `always`: notifies whatever they do.
+    func mute(_ id: String, _ muted: Bool, until: Date? = nil, withFolder: Bool = false, always: Bool = false, showResultMessage: Bool = true,
               failure: ((JSON) -> Void)? = nil, done: ((JSON) -> Void)? = nil) {
-        setMuted("set_muted", withFolder ? ["conversation_id": id, "with_folder": true] : ["conversation_id": id], muted, until: until,
+        var what: JSON = ["conversation_id": id]
+        if withFolder { what["with_folder"] = true }
+        if always && exceptsAhead { what["always_notify"] = true }
+        setMuted("set_muted", what, muted, until: until,
                  showResultMessage: showResultMessage, failure: failure, done: done)
     }
 

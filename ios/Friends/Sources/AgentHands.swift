@@ -748,12 +748,12 @@ extension Friends {
         return Outcome(line:"Marked \(several(chats)) as read")
     }
 
-    /// `follows`: not muted itself, only by its folder.
-    private func mute(_ chat: String, _ on: Bool, until: Date? = nil, follows: Bool = false) async throws {
+    /// `follows`: not muted itself, only by its folder. `always`: notifies whatever its folders do.
+    private func mute(_ chat: String, _ on: Bool, until: Date? = nil, follows: Bool = false, always: Bool = false) async throws {
         try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void,Error>) in
             if follows { MuteTimes.shared.follow(chat,failure:{ next.resume(throwing:Friends.Refusal(code:"failed")) }) { next.resume() } }
             else if on { MuteTimes.shared.mute(chat,until:until,failure:{ next.resume(throwing:Friends.Refusal(code:"failed")) }) { next.resume() } }
-            else { MuteTimes.shared.unmute(chat,failure:{ next.resume(throwing:Friends.Refusal(code:"failed")) }) { next.resume() } }
+            else { MuteTimes.shared.unmute(chat,always:always,failure:{ next.resume(throwing:Friends.Refusal(code:"failed")) }) { next.resume() } }
         }
     }
 
@@ -789,7 +789,7 @@ extension Friends {
         let hours = given["muted"] as? Bool == false ? nil : given["mute_hours"] as? Int
         if let muted = hours == nil ? given["muted"] as? Bool : true {
             let until = hours.map { Date().addingTimeInterval(Double($0) * 3600) }
-            var changed = [(chat: String, was: Bool, end: Date?, follows: Bool)]()
+            var changed = [(chat: String, was: Bool, end: Date?, follows: Bool, always: Bool)]()
             for chat in chats {
                 let row = try row(chat)
                 if isGroup(chat) && !core.mutesGroups { skipped.append("\(refs.chat(chat)) is a group, and groups can’t be muted here yet"); continue }
@@ -797,11 +797,11 @@ extension Friends {
                 let now = row["muted"] == nil && LinkedChat.isRef(chat) ? try await core.glance(chat) : row, was = now.flag("muted"), end = MuteTimes.end(now)
                 if was == muted && (!muted || until == end) { continue }
                 do { try await mute(chat,muted,until:until) } catch { skipped.append("\(refs.chat(chat)) couldn’t be changed"); continue }
-                changed.append((chat,was,end,core.onlyMuted(with:now) != nil))
+                changed.append((chat,was,end,core.onlyMuted(with:now) != nil,now.flag("always_notify")))
             }
             if !changed.isEmpty {
                 lines.append((muted ? "Muted " : "Notifications on for ") + several(changed.map(\.chat)) + (hours.map { $0 == 1 ? " for 1 hour" : " for \($0) hours" } ?? ""))
-                back.append { for one in changed { try await self.mute(one.chat,one.was,until:one.end,follows:one.follows) } }
+                back.append { for one in changed { try await self.mute(one.chat,one.was,until:one.end,follows:one.follows,always:one.always) } }
             }
         }
         var told: JSON = ["done":!lines.isEmpty]

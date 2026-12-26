@@ -71,11 +71,11 @@ final class MuteTimes {
         }
     }
 
-    func unmute(_ id: String, failure: @escaping () -> Void = { Friends.shared.notice = "Couldn’t unmute this chat. Try again." },
+    func unmute(_ id: String, always: Bool = false, failure: @escaping () -> Void = { Friends.shared.notice = "Couldn’t unmute this chat. Try again." },
                 done: @escaping () -> Void = {}) {
         let own = Friends.shared.folderAccount
         if account == own { hold(id) }
-        Friends.shared.mute(id,false,showResultMessage:false,failure:{ _ in failure() }) { [weak self] _ in
+        Friends.shared.mute(id,false,always:always,showResultMessage:false,failure:{ _ in failure() }) { [weak self] _ in
             if let self, self.account == own { self.forget(id) }
             done()
         }
@@ -85,6 +85,12 @@ final class MuteTimes {
     func follow(_ id: String, failure: @escaping () -> Void = { Friends.shared.notice = "Couldn’t mute this chat. Try again." },
                 done: @escaping () -> Void = {}) {
         Friends.shared.mute(id,false,withFolder:true,showResultMessage:false,failure:{ _ in failure() }) { _ in done() }
+    }
+
+    /// Whether the chat notifies although its folder is muted. That ends a mute of its own.
+    func always(_ id: String, _ on: Bool, failure: @escaping () -> Void = { Friends.shared.notice = "Couldn’t change this. Try again." },
+                done: @escaping () -> Void = {}) {
+        if on { unmute(id,always:true,failure:failure,done:done) } else { follow(id,failure:failure,done:done) }
     }
 
     /// "Until 14:32", "Until tomorrow, 08:00".
@@ -105,10 +111,8 @@ final class MuteTimes {
     }
 
     /// For how long. The buttons fit a menu and a question.
-    /// `folder`: the muted one a chat can be muted with again.
-    @ViewBuilder static func choices(folder: ChatFolder? = nil, follow: @escaping () -> Void = {}, _ choose: @escaping (Date?) -> Void) -> some View {
+    @ViewBuilder static func choices(_ choose: @escaping (Date?) -> Void) -> some View {
         let morning = morning
-        if let folder { Button(action:follow) { Text(verbatim:"With “\(folder.name)”") } }
         Button { choose(Date().addingTimeInterval(3600)) } label: { Text("For 1 hour").shown() }
         Button { choose(Date().addingTimeInterval(8 * 3600)) } label: { Text("For 8 hours").shown() }
         Button { choose(morning) } label: { Text(verbatim:words(morning)).shown() }

@@ -101,6 +101,11 @@ impl State {
             return reply.error("not_ready", None, json!({}));
         };
         let kind = frame["type"].as_str().unwrap_or_default().to_owned();
+        // The person is there and does something others are to hear of, or came back to see what is new.
+        let came = kind == "set_active" && frame["active"] == true && !self.is_in_front(client);
+        if came || matches!(kind.as_str(), "send_message" | "send_files" | "open_conversation" | "call_start" | "call_accept") {
+            self.ask_lines();
+        }
         if kind == "send_sticker" || super::stickers::CALLS.contains(&kind.as_str()) {
             if self.removed_computer() || !connection.client().is_some_and(|c| super::mesh::chat_app(&c.app_id)) {
                 return reply.error("not_allowed", None, json!({}));

@@ -215,24 +215,23 @@ impl SnapshotBuilder {
         highlight_item_id: Option<&str>,
         now: f64,
     ) -> Vec<Value> {
-        self.items_from(&|_| person, items, highlight_item_id, now)
+        let mut ordered: Vec<&ItemFacts> = items.iter().collect();
+        szfriends_wire::order::sort_by(&mut ordered, |a, b| a.item_id.cmp(&b.item_id));
+        self.items_from(&|_| person, ordered, highlight_item_id, now)
     }
 
     /// [`Self::items_for_person`] where `from` says whose each item is: a linked group's come from several people.
+    /// Of two of the same moment the one given first comes first: in a linked chat its app decides.
     pub(crate) fn items_from<'p>(
         &self,
         from: &dyn Fn(&ItemFacts) -> &'p PersonFacts,
-        items: &[ItemFacts],
+        mut ordered: Vec<&ItemFacts>,
         highlight_item_id: Option<&str>,
         now: f64,
     ) -> Vec<Value> {
         let s = &self.strings;
-        let mut ordered: Vec<&ItemFacts> = items.iter().collect();
         szfriends_wire::order::sort_by(&mut ordered, |a, b| {
-            a.sent_at
-                .partial_cmp(&b.sent_at)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.item_id.cmp(&b.item_id))
+            a.sent_at.partial_cmp(&b.sent_at).unwrap_or(std::cmp::Ordering::Equal)
         });
         let mut result = Vec::new();
         let mut previous: Option<f64> = None;

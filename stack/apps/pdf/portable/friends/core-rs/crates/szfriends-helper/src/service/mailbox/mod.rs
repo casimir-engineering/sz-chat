@@ -214,6 +214,8 @@ impl Mailbox {
                     wake_key: r["wake_key"].as_str().map(str::to_owned), dir,
                     waiting: std::mem::take(&mut self.waiting), paused: std::mem::take(&mut self.paused), soon: self.soon,
                     stalled: self.stalled, ..Self::default() };
+            } else if r["op"] == "look" {
+                self.prompt(0.0);
             } else if r["op"] == "new" {
                 state.rest_interrupted();
                 self.prompt(0.0);

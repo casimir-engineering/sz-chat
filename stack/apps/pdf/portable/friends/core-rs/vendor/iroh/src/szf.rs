@@ -96,11 +96,20 @@
 //!    reach it, once a report has measured one. On a line that loses every fourth packet the report often measures
 //!    none, and until the next one, 20 s or more later, nobody could reach the endpoint over the relay. With one relay
 //!    there is nothing to choose, at the start and when the list changes (an app that rests takes its relay out, and back
-//!    in when it is wanted).
+//!    in when it is wanted). Nor is it measured (`net_report.rs`): each report did so with three connections over
+//!    HTTPS, a full one with a fourth that looks for a sign-in page on the way, and every try from another port (change 15) and every move of the sockets (change 14) asks for a report,
+//!    every few seconds while no direct way opens.
 //! 19. **The relay connection opens anew when told** ([`crate::Endpoint::relays_moved`], `socket/transports/relay/actor.rs`):
 //!    the application sends the relay's connection around a VPN or through it. Taking the relay out of the list and
 //!    back in ended a connection only when nothing had gone over it for a minute, so one in use stayed on the way it
 //!    was opened on. It ends now and is dialled again at once, and so is one still being dialled.
+//! 20. **A relay asked when it matters** ([`crate::Endpoint::ask_relays`], `socket/transports/relay/actor.rs`): a
+//!    connection that dies without a word was noticed after 15 to 20 s, and what the person sent waited for that. Now
+//!    the application says when the person does something. A relay that said nothing in the last second is asked then,
+//!    and without a word within three round trips (1 to 2 s) a second connection is dialled beside the first, which
+//!    stays in use: whichever speaks first is kept. A relay's word drops the dial, a dial that comes up takes over, and
+//!    QUIC sends again what was lost. One question and one dial at a time, and none unless the application asks. A dial
+//!    or a pause between dials does not make the person wait either.
 
 use std::{
     net::{IpAddr, SocketAddr},

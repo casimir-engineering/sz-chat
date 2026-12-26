@@ -28,6 +28,7 @@ final class WriteTranslated: ObservableObject {
     private let chat: String
     private var round: UUID?
     private var asked = ""
+    private var ready = -Double.infinity
     /// The language of the last tap, for when a question comes before it.
     private var to: String?
     private var core: Friends { .shared }
@@ -53,6 +54,14 @@ final class WriteTranslated: ObservableObject {
             case .refused(let code, let pair): refused(code,pair)
             }
         }
+    }
+
+    /// While the button is there, every now and then.
+    func near() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - ready >= 15 else { return }
+        ready = now
+        own.near(chat)
     }
 
     /// Whoever types on keeps what they typed.
@@ -167,6 +176,7 @@ struct WriteTranslatedButton: View {
                 if writer.busy { ProgressView() }
             }
             .padding(6).contentShape(Rectangle())
+            .onAppear(perform:writer.near).onChange(of:draft.body) { _,_ in writer.near() }
             .onTapGesture(perform:begin)
             .onLongPressGesture(minimumDuration:0.4) { if !writer.busy { writer.choosing = true } }
             .accessibilityElement(children:.ignore).accessibilityAddTraits(.isButton)

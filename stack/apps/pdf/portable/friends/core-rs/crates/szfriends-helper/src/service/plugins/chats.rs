@@ -21,7 +21,7 @@ const REQUEST: &str = "request:";
 /// Chats a list shows at first, and with every "earlier".
 const LISTED: usize = 300;
 /// An answer waits this long for its app.
-const PATIENCE: i64 = 24 * 3600 * 1000;
+pub(super) const PATIENCE: i64 = 24 * 3600 * 1000;
 /// Accepting a request takes no longer, or it failed.
 const ANSWERED_WITHIN: i64 = 180_000;
 /// The features of a chat that work here.
@@ -242,6 +242,7 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
     let extra = &row.extra;
     facts.kind = ItemKind::Message;
     facts.outgoing = row.own();
+    let written = (facts.sent_at * 1000.0) as i64;
     facts.sent_at = row.ts as f64 / 1000.0;
     facts.mailbox_label = None;
     facts.via_assistant = false;
@@ -266,7 +267,7 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
         let sent = !row.twin.is_empty() || matches!(row.result.as_str(), "sent" | "submitted");
         let failed = matches!(row.result.as_str(), "failed" | "expired" | "gone")
             || facts.outbox_state == Some(OutboxState::Failed)
-            || now() - row.ts > PATIENCE;
+            || now() - written > PATIENCE;
         facts.outbox_state = Some(match (sent, failed, facts.outbox_state) {
             (true, ..) => OutboxState::Delivered,
             (_, true, _) => OutboxState::Failed,
@@ -564,6 +565,7 @@ pub(super) fn shelf(state: &State, builder: &SnapshotBuilder, id: &str, shelf: &
             break;
         }
     }
+    items.reverse(); // oldest first, as a page has them
     let facts: Vec<ItemFacts> = items.iter().map(|item| item.facts.clone()).collect();
     let data = builder.linked_conversation(&chat, &items, false, false, None, 0, unix_now());
     Ok(Some(super::shelf::timed(data, &facts)))

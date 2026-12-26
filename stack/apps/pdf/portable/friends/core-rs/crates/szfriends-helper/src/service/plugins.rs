@@ -478,6 +478,10 @@ impl<'a> Item<'a> {
             )
             .map_err(internal)?;
         }
+        if self.kind == EVENT && !outgoing && !self.history && self.rev == 0 {
+            self.keep_below(c, &app)?;
+        }
+        let ts = if self.kind == REPLY && outgoing { self.below(c, &app)? } else { self.ts };
         // The same message read again by a newer version only gains what that version knows.
         c.execute(
             "INSERT INTO szp_items(seq,app,thread,event,kind,outgoing,title,sender,body,ts,replyable,target,status,
@@ -495,7 +499,7 @@ impl<'a> Item<'a> {
                 self.title,
                 self.sender,
                 self.body,
-                self.ts,
+                ts,
                 self.replyable,
                 self.target,
                 self.status,
@@ -523,6 +527,32 @@ impl<'a> Item<'a> {
             )
             .map_err(internal)?;
         }
+        Ok(())
+    }
+
+    /// The place a correction gives its message. One without a time of the message carries the moment it was made, as
+    /// its version does: that says nothing about the place.
+    fn moved(&self) -> Option<i64> {
+        (self.rev - self.ts > 60_000).then_some(self.ts)
+    }
+
+    /// What was written here stands below all that is there until the app says where it belongs (`settled`).
+    fn below(&self, c: &Connection, app: &str) -> Result<i64> {
+        let newest = "SELECT coalesce(max(ts),0) FROM szp_items WHERE app=?1 AND thread=?2 AND kind=outgoing";
+        let newest: i64 = c.query_row(newest, params![app, self.thread], |r| r.get(0)).map_err(internal)?;
+        // Not one of long ago that another device tells of.
+        Ok(if now() - self.ts < 60_000 { self.ts.max(newest + 1) } else { self.ts })
+    }
+
+    /// Something new came: what the app has not answered yet goes on standing below it.
+    fn keep_below(&self, c: &Connection, app: &str) -> Result<()> {
+        c.execute(
+            "UPDATE szp_items SET ts=?3+1 WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1 AND ts<=?3 AND twin=''
+            AND (SELECT sent_at FROM messages m WHERE m.seq=szp_items.seq)>?4 AND NOT EXISTS(SELECT 1 FROM szp_items r
+            WHERE r.app=?1 AND r.thread=?2 AND r.kind=2 AND r.outgoing=0 AND r.event=szp_items.event)",
+            params![app, self.thread, self.ts, (now() - chats::PATIENCE) as f64 / 1000.0],
+        )
+        .map_err(internal)?;
         Ok(())
     }
 
@@ -563,11 +593,16 @@ impl<'a> Item<'a> {
     fn settled(&self, c: &Connection, app: &str, outgoing: bool, search: &str) -> Result<bool> {
         if !outgoing {
             if !self.reply.is_empty() {
-                c.execute(
-                    "UPDATE szp_items SET twin=?1 WHERE app=?2 AND thread=?3 AND kind=1 AND outgoing=1 AND event=?4",
-                    params![self.event, app, self.thread, self.reply],
-                )
-                .map_err(internal)?;
+                // It stands where the app has it: the app's time replaces the one it was written at.
+                let named = c.execute(
+                    "UPDATE szp_items SET ts=coalesce((SELECT ts FROM szp_items WHERE app=?2 AND thread=?3 AND kind=0
+                    AND outgoing=0 AND event=?1),?5),twin=?1
+                    WHERE app=?2 AND thread=?3 AND kind=1 AND outgoing=1 AND event=?4 AND twin<>?1",
+                    params![self.event, app, self.thread, self.reply, self.ts],
+                );
+                if named.map_err(internal)? > 0 {
+                    self.keep_below(c, app)?;
+                }
             }
             let reply = "FROM szp_items WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1 AND twin=?3";
             if exists(c, &format!("SELECT 1 {reply}"), params![app, self.thread, self.event])? {
@@ -592,9 +627,9 @@ impl<'a> Item<'a> {
                 let extra = media::keep_sent(&self.extra, &before, body == self.body, rev == 0);
                 let extra = extra.as_ref().unwrap_or(&self.extra);
                 c.execute(
-                    "UPDATE szp_items SET body=?4,search=?5,rev=?6,extra=?7 WHERE app=?1 AND thread=?2 AND kind=1
-                    AND outgoing=1 AND twin=?3 AND rev<=?6",
-                    params![app, self.thread, self.event, self.body, search, self.rev, extra],
+                    "UPDATE szp_items SET body=?4,search=?5,rev=?6,extra=?7,ts=coalesce(?8,ts)
+                    WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1 AND twin=?3 AND rev<=?6",
+                    params![app, self.thread, self.event, self.body, search, self.rev, extra, self.moved()],
                 )
                 .map_err(internal)?;
                 return Ok(true);
@@ -624,8 +659,8 @@ impl<'a> Item<'a> {
         }
         let changed = c
             .execute(
-                "UPDATE szp_items SET title=?5,sender=?6,body=?7,search=?8,rev=?9,extra=?10,seen=max(seen,?11) WHERE app=?1 AND thread=?2
-                AND kind=0 AND outgoing=?3 AND event=?4 AND rev<=?9",
+                "UPDATE szp_items SET title=?5,sender=?6,body=?7,search=?8,rev=?9,extra=?10,seen=max(seen,?11),
+                ts=coalesce(?12,ts) WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=?3 AND event=?4 AND rev<=?9",
                 params![
                     app,
                     self.thread,
@@ -637,7 +672,8 @@ impl<'a> Item<'a> {
                     search,
                     self.rev,
                     extra,
-                    gone
+                    gone,
+                    self.moved()
                 ],
             )
             .map_err(internal)?;
@@ -653,20 +689,20 @@ impl<'a> Item<'a> {
     fn absorb(&self, c: &Connection, app: &str) -> Result<()> {
         let args = params![app, self.thread, self.event];
         let own = "FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0 AND mine=1 AND twin=?3";
-        let found: Option<(String, String, String, i64, String)> = c
-            .query_row(&format!("SELECT event,body,search,rev,extra {own}"), args, |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        let found: Option<(String, String, String, i64, String, i64)> = c
+            .query_row(&format!("SELECT event,body,search,rev,extra,ts {own}"), args, |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
             })
             .optional()
             .map_err(internal)?;
-        let Some((event, body, search, rev, copied)) = found else { return Ok(()) };
+        let Some((event, body, search, rev, copied, ts)) = found else { return Ok(()) };
         c.execute(&format!("DELETE {own}"), args).map_err(internal)?;
         let extra = media::with_copy(&self.extra, &copied, rev > 0);
         c.execute(
             "UPDATE szp_items SET twin=?4,body=CASE WHEN ?7>0 THEN ?5 ELSE body END,
-            search=CASE WHEN ?7>0 THEN ?6 ELSE search END,rev=?7,extra=coalesce(?8,extra)
+            search=CASE WHEN ?7>0 THEN ?6 ELSE search END,rev=?7,extra=coalesce(?8,extra),ts=?9
             WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1 AND event=?3",
-            params![app, self.thread, self.event, event, body, search, rev, extra],
+            params![app, self.thread, self.event, event, body, search, rev, extra, ts],
         )
         .map_err(internal)?;
         Ok(())

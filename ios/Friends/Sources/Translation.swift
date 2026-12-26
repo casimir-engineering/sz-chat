@@ -114,6 +114,12 @@ final class Translation: ObservableObject {
         }
     }
 
+    /// Somebody writes what they may want translated: the library gets ready, so that they wait less.
+    func near(_ chat: String) {
+        guard core.ready, core.offered.contains("translate.near") else { return }
+        core.call("translate_draft_near",["conversation_id":GroupChat.rawID(chat) ?? chat],showResultMessage:false,failure:{ _ in }) { _ in }
+    }
+
     func visible(_ items: [String], in chat: String) { ask("translate_visible",["item_ids":items],chat) }
     func retry(_ item: String, in chat: String) { ask("translate_retry",["item_id":item],chat) }
 
