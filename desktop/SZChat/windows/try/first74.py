@@ -13,8 +13,9 @@ exec(compile(source[start_:end_], "translate.py", "exec"))
 
 @step("the first click")
 def _():
-    write(SENTENCE)
-    bubble("Das Wetter")
+    # From 76 on, only messages with Chinese characters are offered.
+    write("明天下午三点我们在仓库门口见面。")
+    bubble("明天")
     time.sleep(2)
     say("bar:", [n for n in names() if n.startswith("Translate to")])
     click("translateTurn")
@@ -24,7 +25,7 @@ def _():
     yes = [b for b in parts(control_type="Button") if b.element_info.name in ("Translate", "Turn on", "OK") and b.is_visible()]
     if yes:
         yes[-1].click_input()
-    say("translated:", until(["weather"], 40))
+    say("translated:", until(["three", "3 p", "3:00", "warehouse"], 40))
     shot("then")
 
 
