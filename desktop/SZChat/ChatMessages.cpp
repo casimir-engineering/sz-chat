@@ -146,14 +146,16 @@ void ChatWindow::State::bringPhoto(const QString &key, const QJsonObject &item) 
 		comingPhotos.erase(photo);
 		return arrived(path);
 	}
-	// Offered again, so it isn’t on its way any more. A second click in the chat opens it anew.
+	// Failed, or offered again: it isn’t on its way any more. A second click in the chat opens it anew.
+	auto ended = str(item, "state") == u"failed" && !getting.contains(key);
 	for (const auto value : item[u"actions"].toArray()) {
 		const auto command = value[u"action"].toString();
-		if (command != u"accept_offer" && command != u"fetch_from_device" && command != u"fetch_from_friend") continue;
-		const auto note = photo->window.note;
-		comingPhotos.erase(photo);
-		return note(tr("Couldn’t load the full picture."));
+		ended |= command == u"accept_offer" || command == u"fetch_from_device" || command == u"fetch_from_friend";
 	}
+	if (!ended) return;
+	const auto note = photo->window.note;
+	comingPhotos.erase(photo);
+	note(tr("Couldn’t load the full picture."));
 }
 
 void ChatWindow::State::saveFile(const QJsonObject &item, QWidget *over) {
