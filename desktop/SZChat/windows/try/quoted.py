@@ -42,7 +42,7 @@ def pane():
 
 
 def down():
-    keyboard.send_keys("{ESC}")
+    time.sleep(0.2)
     if there_ := [w for w in parts() if (w.element_info.automation_id or "").split(".")[-1] in ("jumpLatest", "scrollDown", "toBottom") and w.is_visible()]:
         there_[0].click_input()
         time.sleep(1.5)
