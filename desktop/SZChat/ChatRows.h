@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ChatFind.h"
 #include "ChatStyle.h"
 
 #include <QtWidgets/QLayout>
@@ -33,7 +34,7 @@ inline bool eligible(const QJsonObject &row) {
 }
 
 inline bool matches(const QJsonObject &row, const QString &query) {
-	return query.isEmpty() || str(row, "title").contains(query, Qt::CaseInsensitive)
+	return query.isEmpty() || ListSearch::matches(str(row, "title"), query)
 		|| str(row, "subtitle").contains(query, Qt::CaseInsensitive);
 }
 

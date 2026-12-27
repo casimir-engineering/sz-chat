@@ -1,4 +1,5 @@
 #include "ChatFind.h"
+#include "ChatSpokenNames.h"
 #include "ChatStyle.h"
 
 #include <QtCore/QPointer>
@@ -81,7 +82,7 @@ ListSearch *ListSearch::above(QListWidget *list, QVBoxLayout *box, const QString
 bool ListSearch::matches(const QString &text, const QString &query) {
 	const auto inside = folded(text);
 	const auto words = folded(query).split(u' ', Qt::SkipEmptyParts);
-	return std::all_of(words.cbegin(), words.cend(), [&](const QString &word) { return inside.contains(word); });
+	return std::all_of(words.cbegin(), words.cend(), [&](const QString &word) { return inside.contains(word) || SpokenNames::find(word, inside); });
 }
 
 void ListSearch::expect(int count) {
