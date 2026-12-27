@@ -170,6 +170,15 @@ pub(super) fn extra(v: &Value, kind: i32) -> String {
             }
         }
     }
+    if kind == RESULT {
+        // Said again, otherwise than before; and why it failed, in the app's words.
+        if let Some(turn) = v["turn"].as_u64().filter(|n| *n > 0) {
+            out["turn"] = json!(turn);
+        }
+        if let Some(why) = line(v, "words", 200).filter(|_| v["status"] == "failed").and_then(|why| undirected(why)) {
+            out["words"] = json!(why);
+        }
+    }
     if matches!(kind, EVENT | REPLY) {
         if let Ok(id) = ident(v, "sender_id") {
             out["sender_id"] = json!(id);

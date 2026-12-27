@@ -328,7 +328,17 @@ impl State {
             client.connection.send(&json!({"type":"call_changed"}));
         }
     }
+    /// Files give way to a call, whomever they are for, on a connection's first moment too.
+    pub(super) fn files_give_way(&mut self) {
+        let call = self.calls.using_media();
+        #[cfg(feature = "quic")]
+        szfriends_iroh::set_beside_call(call);
+        for session in self.sessions.map.values_mut() {
+            session.channel.set_bulk_yields(call && session.link.far());
+        }
+    }
     pub(super) fn calls_tick(&mut self) {
+        self.files_give_way();
         self.pump_pipes();
         self.trim_pipes();
         self.dial_tick();

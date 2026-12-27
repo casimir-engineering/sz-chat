@@ -173,6 +173,8 @@ pub struct SecureChannel {
     pub(super) transmit: VecDeque<(LinkWrite, bool)>,
     pub(super) outstanding: VecDeque<(usize, bool)>,
     pub(super) in_flight: usize,
+    /// The link has no room for a file's next part.
+    pub(super) file_waits: bool,
     pub(super) close_written: bool,
     pub(super) closing_error: Option<SessionError>,
     pub(super) link_closed: bool,
@@ -238,6 +240,7 @@ impl SecureChannel {
             transmit: VecDeque::new(),
             outstanding: VecDeque::new(),
             in_flight: 0,
+            file_waits: false,
             close_written: false,
             closing_error: None,
             link_closed: false,
@@ -299,6 +302,19 @@ impl SecureChannel {
     /// While live: the route's efficient write size as the driver measures it ([`ChannelConfig::preferred_write_size`]).
     pub fn set_preferred_write_size(&mut self, size: usize) {
         self.config.preferred_write_size = size;
+    }
+
+    /// The link has no room for a file's next part beside a call, or has it again; nothing else waits.
+    pub fn file_waits(&mut self, waits: bool, now: Duration) {
+        self.file_waits = waits;
+        if !waits {
+            self.pump_writes(now);
+        }
+    }
+
+    /// While live: whether files give way to a call ([`ChannelConfig::bulk_yields`]).
+    pub fn set_bulk_yields(&mut self, yields: bool) {
+        self.config.bulk_yields = yields;
     }
 
     /// Before `start`: the random source (tests and the transcript replays).

@@ -4,6 +4,7 @@
 
 use serde_json::{json, Value};
 
+use super::items::without_final_period;
 use super::facts::{event, failure, ItemFacts, ItemKind, OutboxState, PersonFacts, Relation, TransferState};
 use super::mention_view::MentionDirectory;
 use super::text::{composed_range16, from_utf16, is_space_or_newline, utf16};
@@ -33,6 +34,14 @@ pub fn kind_of_file(name: &str) -> &'static str {
         "avif" | "bmp" | "gif" | "heic" | "heif" | "jpeg" | "jpg" | "png" | "tiff" | "webp" => "photo",
         "3gp" | "avi" | "m4v" | "mkv" | "mov" | "mp4" | "mpeg" | "mpg" | "webm" => "video",
         _ => "file",
+    }
+}
+
+/// "Not sent", with the reason where the linked app gave one.
+pub(super) fn with_why(label: String, item: &ItemFacts) -> String {
+    match item.failure_reason.as_deref().and_then(|reason| reason.strip_prefix(failure::SAID)) {
+        Some(why) => format!("{} · {why}", without_final_period(&label)),
+        None => label,
     }
 }
 

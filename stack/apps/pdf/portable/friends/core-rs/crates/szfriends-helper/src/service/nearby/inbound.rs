@@ -243,6 +243,7 @@ impl State {
                 // Still a friend here: they removed us, which we are never told, and ask again (PROTOCOL.md
                 // remove_friend), or they repeat a request we accepted. Either way they wait for an answer: it is an
                 // acceptance, as accept_request sends, and the conversation goes on. Queued before the ACK.
+                self.forget_list_refused(&p.conversation_id);
                 let _ = self.store.ensure_own_presence_secret();
                 if !self.queue_answer(&p.conversation_id, serde_json::json!({"frame": "accept"})) {
                     return; // no ACK: the requester's outbox tries again

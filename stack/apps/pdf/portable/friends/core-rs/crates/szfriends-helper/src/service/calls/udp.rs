@@ -32,6 +32,13 @@ impl Carrier {
             Self::Iroh(datagrams) => (datagrams.send)(packet),
         }
     }
+    /// Which of the connection's ways is in use.
+    fn way(&self) -> Option<String> {
+        match self {
+            Self::Socket(_) => None,
+            Self::Iroh(datagrams) => (datagrams.way)(),
+        }
+    }
     fn receive(&self, buffer: &mut [u8]) -> Option<usize> {
         match self {
             Self::Socket(socket) => socket.recv(buffer).ok(),
@@ -45,6 +52,51 @@ impl Carrier {
         }
     }
 }
+/// The way there and back by the last echoes, and its shortest in the last 10 to 20 s: a line that is too full makes it
+/// longer, a radio that loses packets does not.
+#[derive(Default)]
+struct Trips {
+    /// Each way the connection took: its name, and its shortest of this span and the one before. A relay takes longer than
+    /// a direct way without being full.
+    ways: Vec<(Option<String>, (Duration, Duration), Instant)>,
+    /// The last echoes: how long, and whether that was clearly longer than this way's shortest.
+    last: VecDeque<(Duration, bool)>,
+}
+impl Trips {
+    /// As many late ones in a row are the way itself: the pictures gave way twice meanwhile, and it got no shorter.
+    const STAYS: usize = 6;
+    fn heard(&mut self, way: Option<String>, took: Duration) {
+        let now = Instant::now();
+        let at = self.ways.iter().position(|(known, _, _)| *known == way).unwrap_or_else(|| {
+            if self.ways.len() >= 8 {
+                self.ways.remove(0);
+            }
+            self.ways.push((way, (took, took), now));
+            self.ways.len() - 1
+        });
+        let (_, shortest, span) = &mut self.ways[at];
+        if span.elapsed() >= Duration::from_secs(10) {
+            (*span, *shortest) = (now, (shortest.1, took));
+        }
+        shortest.1 = shortest.1.min(took);
+        let late = took > shortest.0.min(shortest.1) * 5 / 4 + Duration::from_millis(60);
+        self.last.push_back((took, late));
+        if self.last.len() > Self::STAYS {
+            self.last.pop_front();
+        }
+        if self.last.len() == Self::STAYS && self.last.iter().all(|(_, late)| *late) {
+            let least = self.last.iter().map(|(took, _)| *took).min().unwrap_or(took);
+            (*span, *shortest) = (now, (least, least));
+            self.last.clear();
+        }
+    }
+    /// All of the last three took clearly longer; `None` before three came.
+    fn crowded(&self) -> Option<bool> {
+        (self.last.len() >= 3).then(|| self.last.iter().rev().take(3).all(|(_, late)| *late))
+    }
+}
+/// A picture's packet goes a second time after this: what loses one rarely loses the other.
+const SECOND: Duration = Duration::from_millis(30);
 pub(super) struct Path {
     carrier: Carrier,
     id: [u8; 16],
@@ -54,8 +106,12 @@ pub(super) struct Path {
     top: u64,
     seen: u64,
     /// Probes still without an echo, the oldest first: on a long line several are under way at once.
-    probes: VecDeque<(Instant, u64)>,
+    probes: VecDeque<(Instant, u64, Option<String>)>,
     probed: Option<Instant>,
+    trips: Trips,
+    /// When sound or pictures last lost anything beside the stream.
+    lost: Option<Instant>,
+    again: VecDeque<(Instant, u8, Vec<u8>)>,
     confirmed: Option<Instant>,
     /// The newest probe was answered before the next one left: only on such a line do pictures leave the stream, which
     /// repairs a lost piece by itself. Beside it a lost piece costs a whole new picture, on a long line for seconds.
@@ -87,6 +143,9 @@ impl Path {
             seen: 0,
             probes: VecDeque::new(),
             probed: None,
+            trips: Trips::default(),
+            lost: None,
+            again: VecDeque::new(),
             confirmed: None,
             near: None,
             degraded: None,
@@ -131,6 +190,8 @@ impl Path {
             self.rx = Some(Zeroizing::new(offer[2..].try_into().unwrap()));
             (self.top, self.seen) = (0, 0);
             self.confirmed = None;
+            self.trips = Trips::default();
+            self.again.clear();
         }
     }
     /// How long an echo may take, and how long one stands for the path. Over iroh the stream takes the same way as
@@ -162,6 +223,9 @@ impl Path {
     // just this sending direction to the existing authenticated stream.
     // Continue reading datagrams and answering probes throughout.
     pub fn degraded(&mut self, loss: u8) -> bool {
+        if (2..=100).contains(&loss) {
+            self.lost = Some(Instant::now());
+        }
         let stays = matches!(self.carrier, Carrier::Iroh(_)) && self.sound_alone();
         if !(15..=100).contains(&loss) || !self.ready() || stays {
             return false;
@@ -219,8 +283,19 @@ impl Path {
     pub fn audio(&mut self, p: &[u8]) -> bool {
         self.sound() && self.send(AUDIO, p)
     }
-    pub fn video(&mut self, p: &[u8], v2: bool) -> bool {
-        self.pictures() && self.send(if v2 { VIDEO2 } else { VIDEO }, p)
+    /// `small`: a low rate, which may go twice where packets are lost and the line has room.
+    pub fn video(&mut self, p: &[u8], v2: bool, small: bool) -> bool {
+        let kind = if v2 { VIDEO2 } else { VIDEO };
+        let sent = self.pictures() && self.send(kind, p);
+        let losing = self.lost.is_some_and(|at| at.elapsed() < Duration::from_secs(15));
+        if sent && small && losing && self.crowded() == Some(false) && self.again.len() < 64 {
+            self.again.push_back((Instant::now() + SECOND, kind, p.to_vec()));
+        }
+        sent
+    }
+    /// Whether more is sent than the line carries; `None` before enough echoes came.
+    pub fn crowded(&self) -> Option<bool> {
+        self.trips.crowded()
     }
     pub fn tile(&mut self, data: &[u8]) -> bool {
         self.pictures() && self.send(TILE, data)
@@ -230,6 +305,11 @@ impl Path {
         let mut came = false;
         if self.rx.is_none() {
             return came;
+        }
+        while self.again.front().is_some_and(|(at, _, _)| *at <= Instant::now()) {
+            if let Some((_, kind, picture)) = self.again.pop_front() {
+                self.send(kind, &picture);
+            }
         }
         // One spare byte exposes truncation. A bounded receive burst drains two video polls
         // plus voice and path control, even when the UI missed a poll.
@@ -244,9 +324,10 @@ impl Path {
                     self.send(ECHO, &n.to_be_bytes());
                 }
                 ECHO if p.len() == 9 => {
-                    let of = self.probes.iter().position(|(_, q)| q.to_be_bytes() == p[1..]);
+                    let of = self.probes.iter().position(|(_, q, _)| q.to_be_bytes() == p[1..]);
                     let newest = of.is_some_and(|i| i + 1 == self.probes.len());
-                    if let Some((sent, _)) = of.and_then(|i| self.probes.drain(..=i).next_back()) {
+                    if let Some((sent, _, way)) = of.and_then(|i| self.probes.drain(..=i).next_back()) {
+                        self.trips.heard(way, sent.elapsed());
                         if sent.elapsed() < self.patience().0 {
                             self.confirmed = Some(Instant::now());
                         }
@@ -265,7 +346,7 @@ impl Path {
         if self.probed.is_none_or(|t| t.elapsed() >= Duration::from_millis(240)) {
             self.send(PROBE, &[]);
             self.probed = Some(Instant::now());
-            self.probes.push_back((Instant::now(), self.counter));
+            self.probes.push_back((Instant::now(), self.counter, self.carrier.way()));
             if self.probes.len() > 8 {
                 self.probes.pop_front();
             }

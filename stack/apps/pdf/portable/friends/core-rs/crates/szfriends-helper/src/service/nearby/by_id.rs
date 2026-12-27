@@ -276,6 +276,7 @@ impl State {
         // one) no longer holds the answer back.
         self.nearby.failures.remove(&friend.conversation_id);
         self.nearby.retry_after.remove(&friend.conversation_id);
+        self.forget_list_refused(&friend.conversation_id);
         if !answering {
             let _ = self.store.ensure_own_presence_secret();
             self.queue_answer(&friend.conversation_id, serde_json::json!({"frame": "accept"}));

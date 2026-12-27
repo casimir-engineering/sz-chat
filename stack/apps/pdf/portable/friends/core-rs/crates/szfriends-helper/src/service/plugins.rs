@@ -511,10 +511,11 @@ impl<'a> Item<'a> {
             self.keep_below(c, &app)?;
         }
         if self.kind == RESULT && !outgoing {
-            // It was handed over, and only now the app knows whether it went out.
+            // It was handed over, and only now the app knows whether it went out. Or what it said before was wrong.
             c.execute(
-                "UPDATE szp_items SET status=?4 WHERE app=?1 AND thread=?2 AND kind=2 AND outgoing=0 AND event=?3 AND status='submitted'",
-                params![app, self.thread, self.event, self.status],
+                "UPDATE szp_items SET status=?4,extra=?5,ts=?6 WHERE app=?1 AND thread=?2 AND kind=2 AND outgoing=0
+                AND event=?3 AND (status='submitted' OR (instr(?5,'\"turn\":')>0 AND ts<=?6))",
+                params![app, self.thread, self.event, self.status, self.extra, self.ts],
             )
             .map_err(internal)?;
         }

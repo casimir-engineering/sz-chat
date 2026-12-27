@@ -549,9 +549,13 @@ impl State {
         let video_radio = video.radio;
         let writer_busy = video_radio && self.audio_backlog(call.link) >= 192;
         video.tx.sample_writer(writer_busy);
+        if let Some(path) = call.udp.as_ref().filter(|_| video.tx.source != 0) {
+            video.tx.rate.line(Instant::now(), path.crowded());
+        }
+        let small = video.tx.kbps(udp) <= 480;
         video.poll(v, out, udp, |direct, step, bytes| {
             if direct {
-                call.udp.as_mut().is_some_and(|path| path.video(&bytes, step == FRAME2))
+                call.udp.as_mut().is_some_and(|path| path.video(&bytes, step == FRAME2, small))
             } else if video_radio && matches!(step, FRAME | FRAME2) && self.audio_backlog(call.link) >= 192 {
                 false
             } else {

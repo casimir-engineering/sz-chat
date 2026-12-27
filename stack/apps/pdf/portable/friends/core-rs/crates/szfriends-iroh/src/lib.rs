@@ -40,7 +40,7 @@ pub use around::{
 };
 pub use around::{can_connect_around, connect_around, keep_relay_addresses, relay_around, relay_news, CAN_GO_AROUND};
 pub use config::{IDLE_TIMEOUT, KEEP_ALIVE};
-pub use stream::{QuicReader, QuicStream, QuicWriter, Via};
+pub use stream::{beside_call, set_beside_call, QuicReader, QuicStream, QuicWriter, Via};
 pub use subnets::on_local_network;
 
 /// An iroh endpoint id: the device's iroh public key.

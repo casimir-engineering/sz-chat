@@ -123,7 +123,11 @@ impl SecureChannel {
             if self.in_flight > 0 && self.in_flight + next.len() > self.in_flight_budget() {
                 return;
             }
-            if !from_control && self.bulk_queue.len() > 1 && self.config.crypto_batches {
+            let yields = !from_control && self.config.bulk_yields;
+            if yields && (self.in_flight > 0 || self.file_waits) {
+                return;
+            }
+            if !from_control && !yields && self.bulk_queue.len() > 1 && self.config.crypto_batches {
                 // While writes are on the link, bulk frames wait until two fit, so they are sealed together.
                 let two: usize = self.bulk_queue.iter().take(2).map(|f| f.len() + NOISE_TAG_LEN + 2).sum();
                 if self.in_flight > 0 && self.in_flight + two > self.in_flight_budget() {

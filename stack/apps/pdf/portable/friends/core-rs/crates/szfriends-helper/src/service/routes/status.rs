@@ -19,12 +19,14 @@ use crate::service::State;
 const COALESCE: Duration = Duration::from_millis(250);
 /// Measurements go out at most this often while a transfer moves.
 const MEASURED_EVERY: Duration = Duration::from_secs(1);
+/// How long a device with another iroh endpoint than the one bound to it has to name the new one.
+const NAME_WITHIN: Duration = Duration::from_secs(10);
 /// How often, at most, the sessions are looked at for a STATUS due.
 const CHECK_EVERY: Duration = Duration::from_millis(100);
 
 // The two public builds shipped together. No URL, credential, contact identifier
 // or device platform is transmitted. Unverified remote numbers are never forwarded.
-const SZCHAT_RELEASE: [u32; 2] = [106, 117];
+const SZCHAT_RELEASE: [u32; 2] = [107, 118];
 
 impl super::RoutesArea {
     /// Whether the app at the other end of session `id` shows `what` (`status::shows`).
@@ -214,8 +216,10 @@ impl State {
     }
 
     /// Friends protocol 3: each session over iroh, once its handshake authenticated the peer, is checked against the
-    /// endpoint bound to that identity in the book; one whose iroh peer is another endpoint is closed. Lanes are not:
-    /// the group's token proves them, and one over mobile data comes from a second endpoint (`cellular.rs`).
+    /// endpoint bound to that identity in the book. A device set up again has another one, and says so only in its
+    /// STATUS, a round trip later: `learn_endpoint` takes it, or closes the session if the device names another than
+    /// this connection's. One that names none in time is closed here. Lanes are not checked: the group's token proves
+    /// them, and one over mobile data comes from a second endpoint (`cellular.rs`).
     pub(super) fn check_iroh_bindings(&mut self) {
         let due: Vec<(u64, [u8; 32], [u8; 32])> = self
             .sessions
@@ -226,13 +230,20 @@ impl State {
             .filter(|(id, s)| !(s.meta.purpose == crate::service::nearby::Purpose::Lane && self.is_cellular_lane(**id)))
             .filter_map(|(id, s)| Some((*id, s.meta.iroh_peer?, *s.channel.remote_identity()?)))
             .collect();
+        let now = monotonic_now();
         for (id, peer, identity) in due {
-            if let Some(session) = self.sessions.map.get_mut(&id) {
-                session.meta.iroh_checked = true;
-            }
+            let Some(session) = self.sessions.map.get_mut(&id) else { continue };
             let bound = crate::nearby::quic::book::get(&identity).map(|p| p.id);
-            if bound.is_some_and(|bound| bound != peer) {
-                log!("session {id}: its iroh peer is not the endpoint bound to the identity it proved: closed");
+            if bound.is_none_or(|bound| bound == peer) {
+                session.meta.iroh_checked = true;
+                continue;
+            }
+            if session.meta.iroh_unnamed.is_none() {
+                log!("session {id}: its iroh peer is not the endpoint bound to the identity it proved: it has to name it");
+            }
+            if now.saturating_sub(*session.meta.iroh_unnamed.get_or_insert(now)) >= NAME_WITHIN {
+                session.meta.iroh_checked = true;
+                log!("session {id}: its device named no endpoint: closed");
                 self.close(id, szfriends_core::wire::CloseReason::Normal);
             }
         }

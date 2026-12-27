@@ -307,7 +307,7 @@ impl SnapshotBuilder {
                     s.text_with("linked.transfer.too_big", &[("app", app)])
                 }
                 TransferState::Failed if not_downloaded(item) => s.text("linked.transfer.failed"),
-                TransferState::Failed => s.text("linked.status.failed"),
+                TransferState::Failed => super::previews::with_why(s.text("linked.status.failed"), item),
                 _ => s.text_with(&status_key, &values),
             },
             _ if item.read && self.audience().has(super::PRESENCE) => s.text("message.status.read"),

@@ -168,15 +168,23 @@ struct Row {
     twin: String,
     extra: Value,
     result: String,
+    /// The app said so after it had counted as sent: that stands above the message being there.
+    failed_after: bool,
+    /// Why, in the app's words.
+    why: Option<String>,
     edited: bool,
     rev: i64,
 }
 const ROW: &str = "SELECT i.seq,i.event,i.kind,i.outgoing,i.mine,i.sender,i.body,i.ts,i.twin,i.extra,
  COALESCE((SELECT status FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event AND r.kind=2
- AND r.outgoing=0),''),i.rev FROM szp_items i";
+ AND r.outgoing=0),''),i.rev,(SELECT extra FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event
+ AND r.kind=2 AND r.outgoing=0 AND r.status='failed') FROM szp_items i";
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     let extra: Value = serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or_default();
+    let said = r.get::<_, Option<String>>(12)?.and_then(|said| serde_json::from_str::<Value>(&said).ok()).unwrap_or_default();
     Ok(Row {
+        failed_after: said["turn"].is_u64(),
+        why: said["words"].as_str().map(str::to_owned),
         seq: r.get(0)?,
         event: r.get(1)?,
         reply: r.get::<_, i32>(2)? == REPLY,
@@ -219,7 +227,8 @@ fn says_own(app: &str) -> String {
 /// The person's own message `i` went out, in SQL: the same as `item` shows. `?1` is the time now.
 pub(super) fn went() -> String {
     format!(
-        "(i.twin<>'' OR EXISTS(SELECT 1 FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event AND r.kind=2
+        "(i.twin<>'' AND NOT EXISTS(SELECT 1 FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event AND r.kind=2
+        AND r.outgoing=0 AND r.status='failed' AND instr(r.extra,'\"turn\":')>0) OR EXISTS(SELECT 1 FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event AND r.kind=2
         AND r.outgoing=0 AND (r.status='sent' OR (r.status='submitted' AND (NOT {}
         OR EXISTS(SELECT 1 FROM messages m WHERE m.seq=i.seq AND ?1-CAST(m.sent_at*1000 AS INTEGER)>{PATIENCE}))))))",
         says_own("i.app")
@@ -287,7 +296,7 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
         let unsure = row.result == "submitted"
             && !late
             && exists(state.store.connection(), &format!("SELECT 1 WHERE {}", says_own("?1")), [&app.facts.id]).unwrap_or(false);
-        let sent = !row.twin.is_empty() || matches!(row.result.as_str(), "sent" | "submitted") && !unsure;
+        let sent = !row.twin.is_empty() && !row.failed_after || matches!(row.result.as_str(), "sent" | "submitted") && !unsure;
         let failed = matches!(row.result.as_str(), "failed" | "expired" | "gone")
             || facts.outbox_state == Some(OutboxState::Failed)
             || late;
@@ -297,7 +306,7 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
             (.., Some(state @ (OutboxState::Queued | OutboxState::Connecting))) => state,
             _ => OutboxState::Sending,
         });
-        facts.failure_reason = None;
+        facts.failure_reason = row.why.as_ref().filter(|_| !sent && failed).map(|why| format!("{}{why}", szfriends_core::presentation::failure::SAID));
     }
     let (file, sent_here) = media::way(state, row.reply, &row.twin, row.rev, extra);
     if file.is_object() {
@@ -310,7 +319,6 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
                 Some(OutboxState::Failed) => Shown::Failed,
                 _ => facts.transfer_state.filter(|s| *s == Shown::Sending).unwrap_or(Shown::Queued),
             });
-            facts.failure_reason = None;
         } else if row.reply {
             use szfriends_core::presentation::TransferState as Shown;
             // Got here again, an own file is what it was before: sent, with its original to open.

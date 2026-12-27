@@ -46,6 +46,8 @@ pub struct LinkMeta {
     /// the one bound to the identity the session authenticated (`routes::status`).
     pub iroh_peer: Option<[u8; 32]>,
     pub iroh_checked: bool,
+    /// Since when its peer is another than the one bound to that identity, and its device has not named one yet.
+    pub iroh_unnamed: Option<std::time::Duration>,
     pub purpose: Purpose,
     pub dialed_route: RouteMethod,
     pub endpoint: Option<(Method, String)>,
@@ -88,6 +90,8 @@ pub struct LinkMeta {
     pub first_contact_chain_sent: bool,
     /// Our chain went to the friend on this session.
     pub chain_sent: bool,
+    /// Its hash, and when, for a friend that closes over it (chain.rs).
+    pub list_sent: Option<([u8; 32], std::time::Duration)>,
     pub pending_chain: Option<szfriends_core::identity::chain::DeviceChain>,
     /// The name the racer knows the dialed peer by when it is not a conversation: "dev-" and one of our devices' keys.
     pub race_name: Option<String>,

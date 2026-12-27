@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use serde_json::{json, Map, Value};
 
 use super::facts::{ItemFacts, ItemKind, OutboxState, PersonFacts};
+use super::previews::with_why;
 use super::SnapshotBuilder;
 
 /// A message shows its time only this long after the one before it: a burst reads as one exchange.
@@ -86,7 +87,10 @@ impl SnapshotBuilder {
                 key = "message.status.sending".into();
             }
         }
-        let label = self.strings.text_with(&key, &[("first", &self.first_name_for_person(person))]);
+        let mut label = self.strings.text_with(&key, &[("first", &self.first_name_for_person(person))]);
+        if person.linked && outbox == OutboxState::Failed {
+            label = with_why(label, item);
+        }
         Some(json!({"state": state, "label": label}))
     }
 
