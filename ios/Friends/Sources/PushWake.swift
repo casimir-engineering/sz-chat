@@ -80,6 +80,9 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
     private var retryAt: TimeInterval = 0
     private var retry: DispatchWorkItem?
     private var retries = 0
+    /// When the host said yes last. It can lose an address later, and an app that runs on for days wouldn't notice.
+    private var confirmed = Date.distantPast
+    private var due = false
     /// iOS lets the app run on in the background until the host knows how to wake it.
     private var finishing = UIBackgroundTaskIdentifier.invalid
     private var mayRegister: Bool { presenting || finishing != .invalid }
@@ -130,6 +133,12 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
         retry = nil
         retryAt = 0
         retries = 0
+        if active, sent?.messages != nil || sent?.calls != nil, abs(confirmed.timeIntervalSinceNow) > 6 * 3600 {
+            due = true
+            // The address itself may be used up. A new one from iOS goes to the host as soon as it is here.
+            if messageRequested { UIApplication.shared.registerForRemoteNotifications() }
+            if let now = registry?.pushToken(for: .voIP) { callToken = encodedToken(now) }
+        }
         if active { permissionsChanged() }
         sync()
         // Many people open the app for a moment only, or leave right after the question about notifications.
@@ -191,6 +200,7 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
         finished = false
         request = nil
         sent = nil
+        due = false
     }
 
     /// The service waits a few seconds for the host itself, so the first tries follow each other closely.
@@ -280,9 +290,9 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
         let desired = TokenSet(target: local.target, messages: messages ? messageToken : nil, calls: calls ? callToken : nil, sound: PrivateNotifications.sounds)
         if desired.calls != sent?.calls, callsRegistered { callsRegistered = false }
         let nothing = !messages && !calls && local.messageToken == nil && local.callToken == nil && sent == nil
-        finished = nothing || (!messages || messageToken != nil) && (!calls || callToken != nil) && sent == desired
+        finished = nothing || (!messages || messageToken != nil) && (!calls || callToken != nil) && sent == desired && !due
         if finished { finishedLater() }
-        guard mayRegister, sent != desired, request == nil, ProcessInfo.processInfo.systemUptime >= retryAt else { return }
+        guard mayRegister, sent != desired || due, request == nil, ProcessInfo.processInfo.systemUptime >= retryAt else { return }
         let hasTokens = desired.messages != nil || desired.calls != nil
         let hadTokens = local.messageToken != nil || local.callToken != nil ||
             sent?.messages != nil || sent?.calls != nil
@@ -311,6 +321,8 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
             self.request = nil
             self.retries = 0
             self.sent = desired
+            self.confirmed = Date()
+            self.due = false
             saved.messages = desired.messages != nil && desired.messages == self.messageToken && self.messageRequested
             saved.calls = desired.calls != nil && desired.calls == self.callToken && self.ringWhileLocked
             saved.messageToken = desired.messages
