@@ -6,6 +6,7 @@ import pathlib
 import struct
 import sys
 
+only_quit = "quit" in sys.argv
 source = pathlib.Path(__file__).with_name("needs.py").read_text(encoding="utf-8")
 exec(compile(source[:source.index("taps, asked = [], store.asked")], "needs.py", "exec"))
 import io
@@ -100,7 +101,15 @@ def moving(name, count, size):
 
 
 moving("large.gif", 24, (500, 500))
-moving("huge.gif", 100, (640, 640))
+slow = []
+for turn in range(500):  # Large and long, yet a small file: it takes a while to make it smaller.
+    one = Image.new("P", (1600, 1600), 0)
+    one.putpalette([20, 40, 90, 240, 200, 40] + [0] * 762)
+    ImageDraw.Draw(one).ellipse((turn * 2, turn * 2, turn * 2 + 500, turn * 2 + 500), fill=1)
+    slow.append(one)
+slow[0].save(work / "huge.gif", save_all=True, append_images=slow[1:], duration=80, loop=0, optimize=False)
+say("huge.gif", (work / "huge.gif").stat().st_size, "bytes")
+del slow
 frames = [Image.new("RGB", (300, 300), color) for color in ("red", "green", "blue", "gold")]
 frames[0].save(work / "noted.webp", save_all=True, append_images=frames[1:], duration=200, loop=0, exif=notes(), xmp=b"<x>SECRETNOTE</x>")
 say("notes in the files before:", [b"SECRETNOTE" in (work / n).read_bytes() for n in ("photo.jpg", "noted.webp")])
@@ -136,39 +145,40 @@ def make_from(place):
     click(text="Add to stickers", kind="MenuItem")
 
 
-# A photo
-make_from(arrives("photo.jpg", "p1"))
-must("page to cut it after:", until(lambda: there("addCut"), 20))
-time.sleep(1)
-shot("cut")
-there("cutSquare")[0].click_input()
-time.sleep(0.5)
-shot("cut-square")
-there("addCut")[0].click_input()
-must("photo added after:", until(lambda: told("Added to your stickers"), 20))
-shot("photo-added")
-time.sleep(1)
-kept = stickers()
-say("files:", [(str(f.relative_to(base)), f.stat().st_size) for f in kept][-6:])
-first = Image.open(kept[-1])
-color = first.convert("RGB").getpixel((5, 5))
-say("sticker:", first.format, first.size, "red:", color, "wanted:", want, "profile:", bool(first.info.get("icc_profile")))
-must("square, small enough:", first.size[0] == first.size[1] <= 512)
-must("not paler than the photo:", all(abs(a - b) <= 8 for a, b in zip(color, want)))
-must("without the notes:", b"SECRETNOTE" not in kept[-1].read_bytes())
-time.sleep(5)
+if not only_quit:
+    # A photo
+    make_from(arrives("photo.jpg", "p1"))
+    must("page to cut it after:", until(lambda: there("addCut"), 20))
+    time.sleep(1)
+    shot("cut")
+    there("cutSquare")[0].click_input()
+    time.sleep(0.5)
+    shot("cut-square")
+    there("addCut")[0].click_input()
+    must("photo added after:", until(lambda: told("Added to your stickers"), 20))
+    shot("photo-added")
+    time.sleep(1)
+    kept = stickers()
+    say("files:", [(str(f.relative_to(base)), f.stat().st_size) for f in kept][-6:])
+    first = Image.open(kept[-1])
+    color = first.convert("RGB").getpixel((5, 5))
+    say("sticker:", first.format, first.size, "red:", color, "wanted:", want, "profile:", bool(first.info.get("icc_profile")))
+    must("square, small enough:", first.size[0] == first.size[1] <= 512)
+    must("not paler than the photo:", all(abs(a - b) <= 8 for a, b in zip(color, want)))
+    must("without the notes:", b"SECRETNOTE" not in kept[-1].read_bytes())
+    time.sleep(5)
 
-# A moving one above 2 MB
-make_from(arrives("large.gif", "p2"))
-say("says that it is made after:", until(lambda: there("makingSticker") or told("Making the sticker"), 10))
-shot("making")
-must("large one added after:", until(lambda: told("Added to your stickers"), 180))
-time.sleep(1)
-kept = stickers()
-second = Image.open(kept[-1])
-say("sticker:", second.format, second.size, "pictures:", getattr(second, "n_frames", 1), "bytes:", kept[-1].stat().st_size)
-must("it moves and fits:", second.format == "WEBP" and second.n_frames > 1 and kept[-1].stat().st_size <= 2_000_000)
-time.sleep(5)
+    # A moving one above 2 MB
+    make_from(arrives("large.gif", "p2"))
+    say("says that it is made after:", until(lambda: there("makingSticker") or told("Making the sticker"), 10))
+    shot("making")
+    must("large one added after:", until(lambda: told("Added to your stickers"), 180))
+    time.sleep(1)
+    kept = stickers()
+    second = Image.open(kept[-1])
+    say("sticker:", second.format, second.size, "pictures:", getattr(second, "n_frames", 1), "bytes:", kept[-1].stat().st_size)
+    must("it moves and fits:", second.format == "WEBP" and second.n_frames > 1 and kept[-1].stat().st_size <= 2_000_000)
+    time.sleep(5)
 
 
 def choose(name):
@@ -186,20 +196,21 @@ def choose(name):
     keyboard.send_keys("{ENTER}")
 
 
-# From the file dialog
-count = len(stickers())
-choose("noted.webp")
-must("chosen one added after:", until(lambda: len(stickers()) > count, 20))
-time.sleep(2)
-shot("panel-after")
-third = stickers()[-1]
-say("sticker:", Image.open(third).format, Image.open(third).size, "pictures:", Image.open(third).n_frames)
-must("moving one without the notes:", b"SECRETNOTE" not in third.read_bytes() and Image.open(third).n_frames == 4)
+if not only_quit:
+    # From the file dialog
+    count = len(stickers())
+    choose("noted.webp")
+    must("chosen one added after:", until(lambda: len(stickers()) > count, 20))
+    time.sleep(2)
+    shot("panel-after")
+    third = stickers()[-1]
+    say("sticker:", Image.open(third).format, Image.open(third).size, "pictures:", Image.open(third).n_frames)
+    must("moving one without the notes:", b"SECRETNOTE" not in third.read_bytes() and Image.open(third).n_frames == 4)
 
 # Quitting meanwhile
 choose("huge.gif")
 must("is being made after:", until(lambda: there("makingSticker") or told("Making the sticker"), 20))
-time.sleep(3)
+time.sleep(1)
 must("still being made:", bool(there("makingSticker") or told("Making the sticker")))
 shot("making-huge")
 kernel = ctypes.WinDLL("kernel32")
