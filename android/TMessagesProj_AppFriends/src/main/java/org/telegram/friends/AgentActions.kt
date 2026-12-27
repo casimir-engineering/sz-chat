@@ -309,7 +309,7 @@ internal class AgentHands(
         val wanted = plain(name.trim().trim('“', '”', '"')).removePrefix("the ").removeSuffix(" folder").trim()
         val core = letters(wanted)
         val hits = all.filter { it.name == name }.ifEmpty { all.filter { core.isNotEmpty() && letters(it.name) == core } }
-            .ifEmpty { all.filter { wanted.isNotEmpty() && found(wanted, it.name) } }
+            .ifEmpty { all.filter { wanted.isNotEmpty() && foundWritten(wanted, it.name) } }
             .ifEmpty { all.filter { letters(it.name).let { own -> own.length > 2 && own in core } } }
             .ifEmpty { all.filter { nearly(letters(it.name), core) } }
         return hits.singleOrNull() ?: throw ToolFailure(when {
@@ -532,7 +532,7 @@ internal class AgentHands(
                 else -> true
             } && (folder == null || ref in folder.chats) &&
                 // The person can still speak of someone they blocked by name, such as to unblock them.
-                (!isBlocked(row) || own && found(query!!, row.string("title")))
+                (!isBlocked(row) || own && foundWritten(query!!, row.string("title")))
         }
     }
 
@@ -542,7 +542,7 @@ internal class AgentHands(
         val said = said(query)
         var hidden = 0
         val rows = matching(given).filter { row -> query == null || when {
-            said || named(chatRef(row)) -> found(query, row.string("title"))
+            said || named(chatRef(row)) -> foundWritten(query, row.string("title"))
             else -> { hidden++; false }
         } }
         val from = given["from"] as Int? ?: 0

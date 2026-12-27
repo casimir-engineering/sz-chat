@@ -9,6 +9,7 @@ A packed build is kept in ~/.sz-chat-adhoc/releases/BUILD and never remade: rais
 To ship together with new Android or Mac builds, add the two files from that folder to their release instead.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -50,6 +51,14 @@ def live():
 
 
 def packed():
+    """One at a time: all use the same build folder."""
+    (PRIVATE / "releases").mkdir(parents=True, exist_ok=True)
+    with (PRIVATE / "releases/.lock").open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        return pack()
+
+
+def pack():
     number = int(re.search(r'CURRENT_PROJECT_VERSION: "(\d+)"', (ROOT / "ios/Friends/project.yml").read_text())[1])
     stage = PRIVATE / "releases" / str(number)
     if (stage / ios.MANIFEST).exists():

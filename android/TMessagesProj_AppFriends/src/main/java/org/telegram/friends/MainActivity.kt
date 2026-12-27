@@ -247,6 +247,7 @@ private fun MessengerScreens() {
     val pending by FriendsHost.pendingOpen.collectAsState()
     val ready by FriendsHost.ready.collectAsState()
     WarmConversations(ready)
+    LaunchedEffect(ready) { if (ready) SpokenNames.load() }
     val groupList = groups(ready, account)
     val plugins = remember(account) { PluginStore() }
     val folders = remember(account) { FolderStore(account).apply { apps = { plugins.tabs } } }

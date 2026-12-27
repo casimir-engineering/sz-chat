@@ -31,12 +31,17 @@ private val marks = Regex("\\p{Mn}+")
 internal fun plain(text: String): String =
     Normalizer.normalize(text, Normalizer.Form.NFKD).replace(marks, "").lowercase(Locale.ROOT)
 
-/** Each word of [query] is somewhere in [texts]. */
-internal fun found(query: String, vararg texts: String): Boolean {
+/** Each word of [query] is somewhere in [texts], as it is written or, for Chinese, as it is spoken. */
+internal fun found(query: String, vararg texts: String): Boolean = found(query, texts) { word -> texts.any { SpokenNames.find(word, it) } }
+
+/** Each word of [query] is written somewhere in [texts]. */
+internal fun foundWritten(query: String, vararg texts: String): Boolean = found(query, texts) { false }
+
+private inline fun found(query: String, texts: Array<out String>, spoken: (String) -> Boolean): Boolean {
     val words = plain(query).split(' ').filter(String::isNotEmpty)
     if (words.isEmpty()) return true
     val all = texts.joinToString(" ", transform = ::plain)
-    return words.all { it in all }
+    return words.all { it in all || spoken(it) }
 }
 
 /** The search field above a list. [count] is the size of the whole list: a short one needs no search. */
