@@ -15,6 +15,7 @@ pub mod codec;
 mod engine;
 pub mod exchange;
 mod files;
+mod fill;
 mod purge;
 mod revocation;
 

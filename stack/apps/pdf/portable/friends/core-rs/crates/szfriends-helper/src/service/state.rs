@@ -24,7 +24,8 @@ impl State {
         let _ = szfriends_core::store::carried::prepare(store.connection());
         let _ = szfriends_core::store::stickers::prepare(store.connection());
         let _ = szfriends_core::store::presence::prepare(store.connection());
-        let devices = devices::DeviceArea::new(&identity, store.state_dir().join("received"));
+        let mut devices = devices::DeviceArea::new(&identity, store.state_dir().join("received"));
+        devices.engine.begin_apart(&store);
         let responses = std::sync::Mutex::new(input.clone());
         let responder: crate::notify::Responder = Arc::new(move |response| {
             let _ = responses.lock().unwrap_or_else(|e| e.into_inner()).send(Input::Notify(response));

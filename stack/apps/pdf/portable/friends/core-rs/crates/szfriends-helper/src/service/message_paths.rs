@@ -4,7 +4,11 @@
 //! durable peer ACK clears the entry. Calls and file transfers are separate.
 use super::*;
 use std::time::Duration;
-use szfriends_core::{nearby::rank, store::OutboxState, wire::Pattern};
+use szfriends_core::{
+    nearby::rank,
+    store::{apart, OutboxState},
+    wire::Pattern,
+};
 
 /// A message not confirmed within this is sent again, on another path when there is one.
 const CONFIRMED: Duration = Duration::from_secs(2);
@@ -166,10 +170,26 @@ impl State {
         }
     }
 
+    /// The session that takes `entry`: the one carrying the conversation, or where that device may not have it, one with
+    /// another of the person's devices that may (`store/apart.rs`).
+    pub(in crate::service) fn target_for(&self, entry: &OutboxEntry) -> Option<u64> {
+        let live = self.sessions.live_for(&entry.conversation_id);
+        let conn = self.store.connection();
+        let Some(rule) = apart::of_entry(conn, entry) else { return live };
+        let may = |id: &u64| {
+            let device = self.sessions.map.get(id).and_then(|s| s.channel.remote_identity());
+            device.is_some_and(|device| apart::friend_may(conn, &entry.conversation_id, rule, device))
+        };
+        live.filter(may).or_else(|| {
+            let open = self.sessions.open_for(&entry.conversation_id);
+            open.into_iter().filter(|id| self.head_of(*id) == *id).find(may)
+        })
+    }
+
     /// Whether a live session carries `entry`, so that the mailbox need not: not once it waits there unconfirmed.
     #[cfg(feature = "online")]
     pub(in crate::service) fn goes_directly(&self, entry: &OutboxEntry) -> bool {
-        let head = self.sessions.live_for(&entry.conversation_id).and_then(|id| self.sessions.map.get(&id));
+        let head = self.target_for(entry).and_then(|id| self.sessions.map.get(&id));
         head.is_some_and(|s| {
             !s.receipts.iter().any(|(wire, r)| {
                 let token = s.expecting.get(wire).map(|t| t.strip_prefix("owner:").unwrap_or(t));

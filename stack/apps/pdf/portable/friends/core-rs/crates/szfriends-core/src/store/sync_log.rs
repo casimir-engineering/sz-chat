@@ -213,6 +213,21 @@ pub fn mark_applied(conn: &Connection, author: &[u8; 32], seq: u64) -> Result<()
     Ok(())
 }
 
+/// The content of an event that is here without it; it is applied anew.
+pub(crate) fn fill_body(conn: &Connection, event: &LogEvent) -> Result<bool> {
+    let sql = "UPDATE sync_events SET body=?3,applied=0 WHERE author=?1 AND seq=?2 AND body IS NULL AND header=?4";
+    Ok(conn.execute(sql, params![event.author.to_vec(), clamp(event.seq), event.body, event.header])? > 0)
+}
+
+/// Those of a kind that depended on something missing are applied once more.
+pub(crate) fn apply_again(conn: &Connection, kind: i64, scope: &str, subject: Option<&str>) -> Result<()> {
+    conn.execute(
+        "UPDATE sync_events SET applied=0 WHERE kind=?1 AND body IS NOT NULL AND scope=?2 AND (?3 IS NULL OR subject=?3)",
+        params![kind, scope, subject],
+    )?;
+    Ok(())
+}
+
 pub fn drop_body(conn: &Connection, author: &[u8; 32], seq: u64) -> Result<()> {
     conn.execute(
         "UPDATE sync_events SET body = NULL WHERE author = ?1 AND seq = ?2",

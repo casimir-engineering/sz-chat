@@ -24,7 +24,7 @@ const CHECK_EVERY: Duration = Duration::from_millis(100);
 
 // The two public builds shipped together. No URL, credential, contact identifier
 // or device platform is transmitted. Unverified remote numbers are never forwarded.
-const SZCHAT_RELEASE: [u32; 2] = [105, 116];
+const SZCHAT_RELEASE: [u32; 2] = [106, 117];
 
 impl super::RoutesArea {
     /// Whether the app at the other end of session `id` shows `what` (`status::shows`).
@@ -74,6 +74,7 @@ impl State {
         if arrived {
             self.learn_captions();
             self.learn_ends();
+            self.learn_apart();
             self.learn_compares();
             self.routes.events += 1;
             self.schedule_group_devices(); // who takes part in groups with several devices (groups.rs)
@@ -120,6 +121,28 @@ impl State {
             if szfriends_core::store::linked::note_compares(self.store.connection(), &device).unwrap_or(false) {
                 self.changed();
             }
+        }
+    }
+
+    /// This device's app leaves out translation and voice to text where a linked app wants neither.
+    pub(in crate::service) fn keeps_apart(&self) -> bool {
+        self.clients.values().any(|c| c.audience.has(crate::service::plugins::AI))
+    }
+
+    /// Own devices that get such an app's messages (`store/apart.rs`), and friends' for an app that sends some.
+    fn learn_apart(&mut self) {
+        let does = |(id, status): (&u64, &Status)| {
+            let does = status.shows & szfriends_core::wire::status::shows::APART != 0;
+            does.then(|| self.sessions.map.get(id)?.channel.remote_identity().copied()).flatten()
+        };
+        let devices: Vec<[u8; 32]> = self.routes.received.iter().filter_map(does).collect();
+        let mut news = false;
+        for device in devices {
+            news |= szfriends_core::store::apart::note(self.store.connection(), &device).unwrap_or(false);
+        }
+        if news {
+            self.changed();
+            self.pump_sync(); // what waited for this word
         }
     }
 
@@ -262,6 +285,9 @@ impl State {
             status.szchat_release = Some(SZCHAT_RELEASE);
         }
         status.shows |= szfriends_core::wire::status::shows::ENDS;
+        if self.keeps_apart() {
+            status.shows |= szfriends_core::wire::status::shows::APART;
+        }
         if self.shows_captions() {
             status.shows |= szfriends_core::wire::status::shows::CAPTIONS;
         }

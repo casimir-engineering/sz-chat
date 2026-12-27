@@ -7,6 +7,7 @@
 //! ([`Store::identity_of`] feeds `IdentityManager::load_or_create`).
 
 mod add_by_id;
+pub mod apart;
 pub mod attestation;
 mod batch;
 mod block_index;

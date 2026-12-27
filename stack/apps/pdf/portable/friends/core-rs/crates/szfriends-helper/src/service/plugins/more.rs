@@ -264,7 +264,9 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
             let level = v["level"].as_i64().unwrap_or(1).clamp(1, 1000);
             c.execute("UPDATE szp_apps SET level=max(level,?2) WHERE app=?1 AND level<?2", params![app, level])
                 .map_err(internal)?;
-            ends::take_can(c, &app, v)?;
+            let every = v["can"].as_array().is_some_and(|can| can.iter().any(|one| one == "expires"));
+            let names = szfriends_core::store::apart::listed(c, peer, &v["devices"], every).map_err(internal)?;
+            ends::take_can(c, &app, v, names)?;
         }
         "read" if !outgoing && !thread.is_empty() && !event.is_empty() => ends::take_read(c, &app, thread, event, v)?,
         "members" if !outgoing && !thread.is_empty() => {

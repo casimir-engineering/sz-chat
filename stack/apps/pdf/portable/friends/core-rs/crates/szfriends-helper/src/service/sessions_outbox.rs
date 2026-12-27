@@ -79,7 +79,7 @@ impl State {
             }
             let target = match answer_transfer(&entry) {
                 Some(transfer) => self.sessions.for_transfer(&conversation, &transfer),
-                None => self.sessions.live_for(&conversation),
+                None => self.target_for(&entry),
             };
             if target != Some(id) {
                 continue;

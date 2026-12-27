@@ -99,6 +99,9 @@ pub mod shows {
     pub const ENDS: u32 = 1 << 3;
     /// Comparing by scan and by three words: COMPARE goes to nobody else.
     pub const COMPARE: u32 = 1 << 4;
+    /// Leaves out translation and voice to text where a linked app wants neither, and passes its messages on only to
+    /// devices that say the same.
+    pub const APART: u32 = 1 << 5;
 }
 
 /// `vpn` flag bits.

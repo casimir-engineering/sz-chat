@@ -14,7 +14,6 @@
 //!   discovery, served by the DNS client with its own mDNS rules (ADR 0015 § 15).
 //! - [`firewall`]: what Defender Firewall would do with a listener, read through `INetFwPolicy2` (§ 15).
 //! - [`known_folders`]: the person's Downloads folder (`SHGetKnownFolderPath`), where received files go.
-//! - [`power`]: whether the computer runs on mains or its battery, and how full that is (`GetSystemPowerStatus`).
 //!
 //! The decisions over these facts are pure functions in `szfriends-contract::pipe`. On macOS, [`macos`]: the
 //! Objective-C glue for signatures, the Keychain, sleep, wake and network changes (build.rs compiles it). Everywhere,
@@ -32,7 +31,7 @@ pub mod tcp_info;
 mod windows;
 
 #[cfg(windows)]
-pub use windows::{dnssd, dpapi, events, firewall, known_folders, lock, pipe, power, token};
+pub use windows::{dnssd, dpapi, events, firewall, known_folders, lock, pipe, token};
 
 #[cfg(all(windows, feature = "testing"))]
 pub use windows::testing;

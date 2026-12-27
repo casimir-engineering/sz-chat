@@ -166,7 +166,8 @@ pub fn compared_by(conn: &Connection, root: &[u8; 32]) -> bool {
     devices(conn, root).is_some_and(|all| all.iter().any(|d| linked::compares(conn, d)))
 }
 
-fn devices(conn: &Connection, root: &[u8; 32]) -> Option<Vec<[u8; 32]>> {
+/// The devices in `root`'s profile.
+pub fn devices(conn: &Connection, root: &[u8; 32]) -> Option<Vec<[u8; 32]>> {
     match super::devices::chain_for_root(conn, root) {
         Ok(Some(chain)) => Some(chain.authorized_devices().map(|d| d.device_key).collect()),
         Ok(None) => Some(vec![*root]),

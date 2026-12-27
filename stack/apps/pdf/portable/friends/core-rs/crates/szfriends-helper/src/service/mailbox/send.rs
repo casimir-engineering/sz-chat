@@ -1,7 +1,7 @@
 //! Resume exactly the same encrypted bytes after a process restart. The only
 //! persistent extra copy at the sender is ciphertext, removed after upload.
 use super::*;
-use szfriends_core::store::{calls, changes, linked, OutboxState};
+use szfriends_core::store::{apart, calls, changes, linked, OutboxState};
 use szfriends_identity::Identity;
 
 /// Beside a sealed item on disk: its frame carries our connection key's signature.
@@ -48,6 +48,9 @@ impl Upload {
         if current.kind == OutboxKind::Change && !change_goes(&state.store, &current, &self.root) {
             return None;
         }
+        if !somebody_may(&state.store, &current, &self.root) {
+            return None;
+        }
         if current.kind == OutboxKind::Group {
             if !takes_group_event(&state.store, &current, &self.root) {
                 return None;
@@ -78,6 +81,13 @@ pub(super) fn change_goes(store: &szfriends_core::store::Store, entry: &OutboxEn
     }
 }
 
+/// An app's message that comes with a condition goes to those of the person's devices that keep it, if there is one.
+fn somebody_may(store: &szfriends_core::store::Store, entry: &OutboxEntry, root: &Key) -> bool {
+    let conn = store.connection();
+    let Some(rule) = apart::of_entry(conn, entry) else { return true };
+    roster(store, root).is_some_and(|all| all.iter().any(|d| apart::friend_may(conn, &entry.conversation_id, rule, d)))
+}
+
 /// A member's device that would not know a change never gets one.
 pub(super) fn takes_group_event(store: &szfriends_core::store::Store, entry: &OutboxEntry, root: &Key) -> bool {
     !szfriends_core::store::groups::changes::is_change(entry.payload.as_deref())
@@ -90,6 +100,7 @@ impl Mailbox {
         entry.item_id.as_ref().is_some_and(|id| self.stored.contains(id))
             || self.rechecks.contains_key(&entry.entry_id)
             || (entry.kind == OutboxKind::Change && !root.is_some_and(|root| change_goes(store, entry, root)))
+            || root.is_some_and(|root| !somebody_may(store, entry, root))
     }
 
     pub(super) fn start_upload(&mut self, state: &State, root: Key, entry: OutboxEntry) -> Option<Value> {
@@ -153,6 +164,12 @@ impl Mailbox {
         if calls::Unanswered::queued(entry).is_some() {
             // Its devices from before would keep it as nothing they know. `partial` says that some are left out.
             keys.retain(|(device, _)| linked::takes_changes(state.store.connection(), device));
+            if keys.is_empty() || !some && keys.len() < expected_all {
+                return None;
+            }
+        }
+        if let Some(rule) = apart::of_entry(state.store.connection(), entry) {
+            keys.retain(|(device, _)| apart::friend_may(state.store.connection(), &entry.conversation_id, rule, device));
             if keys.is_empty() || !some && keys.len() < expected_all {
                 return None;
             }

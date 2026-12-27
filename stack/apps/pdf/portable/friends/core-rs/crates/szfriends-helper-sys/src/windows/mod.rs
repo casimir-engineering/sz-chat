@@ -7,7 +7,6 @@ pub mod firewall;
 pub mod known_folders;
 pub mod lock;
 pub mod pipe;
-pub mod power;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod token;

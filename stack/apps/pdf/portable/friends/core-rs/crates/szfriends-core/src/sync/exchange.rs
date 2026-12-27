@@ -10,6 +10,8 @@
 //! 6 NONE    id length u8 | id
 //! 7 WANT BLOCKS    id length u8 | id | shift u8 | ranges   (ADR 0018 § 4; fast-transfer sessions only)
 //! 8 BLOCKS FOLLOW  id length u8 | id | root (32) | shift u8; HASHES and PARTs follow on the session
+//! 9 LACK    old u8 | (author (32) | seq u64)*              (only to a device that `store/apart.rs` knows; `fill.rs`)
+//! 10 FILL   last u8 | (0 | author (32) | seq u64  or  1 | header length u16 | header | body length u32 | body)*
 //! ```
 //!
 //! Sans-IO: what to send collects in [`SyncExchange::take_messages`].
@@ -21,6 +23,7 @@ use std::path::PathBuf;
 use super::codec::{decode_vector, encode_vector, vector_covers, Event};
 use super::engine::SyncEngine;
 use super::{label_is_valid, SyncError, BODY_MAX, FILE_PART_MAX, MESSAGE_MAX, WINDOW};
+use crate::store::apart;
 use crate::store::sync_files::SyncFile;
 use crate::store::sync_log::Vector;
 use crate::store::Store;
@@ -37,6 +40,8 @@ const ACK: u8 = 3;
 const WANT: u8 = 4;
 const PART: u8 = 5;
 const NONE: u8 = 6;
+const LACK: u8 = 9;
+const FILL: u8 = 10;
 
 struct Copy {
     file: SyncFile,
@@ -62,6 +67,8 @@ pub struct SyncExchange {
     since: std::time::Instant,
     /// Something waits for what the other device says it can.
     held: bool,
+    /// Up to where the other device was asked for content that is missing here (-1: not yet), and whether it has yet to answer.
+    asked: (i64, bool),
     sent: Vector,
     peer_vector: Option<Vector>,
     outstanding: usize,
@@ -88,14 +95,8 @@ impl std::fmt::Debug for SyncExchange {
     }
 }
 
-/// How long another device of the person has to say that messages go away there at their end.
+/// How long another device of the person has to say that it keeps what a message comes with.
 const TELLS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// A linked app's message that disappears by itself. A device that does not know that would keep it.
-fn ends(body: &[u8]) -> bool {
-    let has = |what: &[u8]| body.windows(what.len()).any(|at| at == what);
-    has(b"\nSZP2 {") && has(b"\"expires\":{")
-}
 
 fn put_id(out: &mut Vec<u8>, transfer_id: &str) {
     out.push(transfer_id.len() as u8);
@@ -139,6 +140,7 @@ impl SyncExchange {
             peer_key,
             since: std::time::Instant::now(),
             held: false,
+            asked: (-1, false),
             sent: Vector::new(),
             peer_vector: None,
             outstanding: 0,
@@ -256,6 +258,7 @@ impl SyncExchange {
     pub fn moved(&mut self, engine: &mut SyncEngine, store: &Store) {
         self.sent = self.peer_vector.clone().unwrap_or_default();
         self.outstanding = 0;
+        self.asked = (-1, false);
         let by_parts = self.copy.as_ref().is_some_and(|c| c.blocks.is_none());
         if by_parts {
             if let Some(copy) = self.copy.as_mut() {
@@ -294,6 +297,8 @@ impl SyncExchange {
             WANT => self.receive_want(engine, store, message),
             PART => self.receive_part(engine, store, message),
             NONE => self.receive_none(engine, store, message),
+            LACK => self.receive_lack(engine, store, message),
+            FILL => self.receive_fill(engine, store, message),
             copies::SYNC_WANT_BLOCKS | copies::SYNC_BLOCKS_FOLLOW if self.fast => {
                 self.receive_blocks_message(engine, store, message)
             }
@@ -318,6 +323,9 @@ impl SyncExchange {
         let vector = (message.len() >= 2 && message[1] == 1).then(|| Self::vector_in(message, 2)).flatten();
         let vector = vector.ok_or(SyncError::Malformed("a HELLO that does not decode"))?;
         self.hello_received = true;
+        if engine.withheld_ready(store) {
+            let _ = apart::note_first(&store.conn, &self.peer_key, &vector);
+        }
         engine.note_device_holds(store, &self.peer_key, &vector);
         self.sent.clear();
         self.learn_peer_holds(&vector);
@@ -407,7 +415,8 @@ impl SyncExchange {
             let mut count: u16 = 0;
             for event in &events {
                 let mut body = event.body.as_ref();
-                if body.is_some_and(|body| ends(body)) && !crate::store::linked::takes_ends(&store.conn, &self.peer_key) {
+                let rule = engine.rule_of(store, event);
+                if rule.any() && !apart::may(&store.conn, rule, &self.peer_key) {
                     // It says soon that it can, or it is an older one: that gets it as one that is gone already.
                     if self.since.elapsed() < TELLS_WITHIN {
                         self.held = true;
@@ -436,6 +445,7 @@ impl SyncExchange {
             self.outstanding += 1;
             self.outgoing.push(message);
         }
+        self.ask_missing(engine, store);
         // A copy nobody wants any more (Cancel after Get) stops; what arrived waits for another Get.
         if let Some(copy) = &self.copy {
             if !engine.files_wanted(store).iter().any(|f| f.transfer_id == copy.file.transfer_id) {
@@ -448,3 +458,5 @@ impl SyncExchange {
 
 #[path = "exchange_copies.rs"]
 mod own_copies;
+#[path = "exchange_fill.rs"]
+mod own_fill;
