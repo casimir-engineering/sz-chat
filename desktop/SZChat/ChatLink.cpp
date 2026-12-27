@@ -103,6 +103,20 @@ void ChatWindow::State::refreshLink() {
 	}
 	linkLine->setVisible(!linkLine->text().isEmpty() && needOf(app).isEmpty());
 	if (linkSheet.update) linkSheet.update();
+	showUnderName();
+}
+
+void ChatWindow::State::sayUnderName(const QString &text) {
+	underName = text;
+	showUnderName();
+}
+
+void ChatWindow::State::showUnderName() {
+	if (id.isEmpty()) return;
+	const auto link = id.startsWith(u"app:"_q) ? str(linkOf(id.section(u':', 1, 1)), "state") : QString();
+	const auto waiting = link == u"starting" || link == u"down";
+	subtitle->setText(waiting ? tr("Waiting for connection…") : underName);
+	subtitle->setVisible(!subtitle->text().isEmpty());
 }
 
 // The dot on an app’s tab. On another tab a green one has nothing to explain.

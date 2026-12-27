@@ -175,9 +175,23 @@ void ChatWindow::State::saveFile(const QJsonObject &item, QWidget *over) {
 
 void ChatWindow::State::removeItems(const QStringList &keys) {
 	const auto count = int(keys.size());
+	// What is still waiting, or wasn’t sent, the others don’t have.
+	auto waiting = 0, failed = 0;
+	for (const auto value : shownItems()) {
+		const auto item = value.toObject();
+		if (!keys.contains(itemKey(item))) continue;
+		const auto sign = signOf(item);
+		waiting += sign == u"waiting" ? 1 : 0;
+		failed += sign == u"failed" ? 1 : 0;
+	}
+	const auto others = failed == count ? QString()
+		: waiting + failed == count ? (count == 1 ? tr("If it’s already on its way, the others in this chat still get it.")
+			: tr("What is already on its way still reaches the others in this chat."))
+		: waiting + failed ? tr("Only from SZ Chat. The others in this chat still have what was sent.")
+		: tr("Only from SZ Chat. The others in this chat still have it.");
 	if (!linkedChat() || !count || !confirm(count == 1 ? tr("Delete this message?") : tr("Delete %1 messages?").arg(count),
 		channelChat() ? tr("Only on this Mac. The others in the channel still have it.")
-			: tr("Only from SZ Chat. The others in this chat still have it."), tr("Delete"))) return;
+			: others, tr("Delete"))) return;
 	for (const auto &key : keys) {
 		send(u"delete_message_here"_q, { { u"conversation_id"_q, id }, { u"item_id"_q, key } });
 	}

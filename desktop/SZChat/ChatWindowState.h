@@ -509,6 +509,10 @@ private:
 	QPointer<QLabel> tabNote; // Under a tab, for a moment.
 	std::function<void()> tabCode; // While the code of a linked app is open.
 	void refreshLink();
+	// The line under the open chat’s name. While its app has no connection, that stands there instead.
+	void sayUnderName(const QString &text);
+	void showUnderName();
+	QString underName;
 	void answerNeed(const QString &app);
 	void renderConnections();
 	void openConnectedApp();
