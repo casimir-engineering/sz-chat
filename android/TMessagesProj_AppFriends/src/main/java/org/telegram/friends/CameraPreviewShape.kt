@@ -19,10 +19,9 @@ internal data class CameraPreviewShape(
         val width = if (quarterTurn) naturalHeight else naturalWidth
         val height = if (quarterTurn) naturalWidth else naturalHeight
         val scale = minOf(viewWidth / width, viewHeight / height)
-        // Camera2 has already oriented the texture and mirrored the front camera
-        // along the natural display's horizontal axis. A quarter turn exchanges
-        // the mirror axes, so compensate by reversing both axes in that case.
-        val degrees = (360 - displayDegrees + if (front && quarterTurn) 180 else 0) % 360
+        // Camera2 has already oriented the texture for the phone held upright and mirrored
+        // the front camera. Like a mirror, it stays with the glass when the phone turns.
+        val degrees = (360 - displayDegrees) % 360
         return CameraPreviewFit(scale * naturalWidth / viewWidth, scale * naturalHeight / viewHeight, degrees)
     }
 }

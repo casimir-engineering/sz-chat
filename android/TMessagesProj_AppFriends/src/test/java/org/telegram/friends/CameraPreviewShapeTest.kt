@@ -10,7 +10,7 @@ class CameraPreviewShapeTest {
             CameraPreviewShape(640, 480, sensorDegrees = 270, front = true),
             CameraPreviewShape(640, 480, sensorDegrees = 90, front = false),
         )) {
-            val expectedAngles = if (shape.front) listOf(0, 90, 180, 270) else listOf(0, 270, 180, 90)
+            val expectedAngles = listOf(0, 270, 180, 90)
             for ((index, display) in listOf(0, 90, 180, 270).withIndex()) {
                 val fit = shape.fit(90f, 100f, display)
                 assertEquals(expectedAngles[index], fit.degrees)

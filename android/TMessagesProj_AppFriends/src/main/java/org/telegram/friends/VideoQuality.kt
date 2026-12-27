@@ -22,6 +22,8 @@ private val tiers = listOf(
     VideoTier(2400, 24, 18, 1600 * 900, 1920 * 1080, 0f, 0f, 0),
     VideoTier(3200, 30, 24, 1920 * 1080, 1920 * 1080, 0f, 0f, 0),
 )
+/** What a home line carries well at 1080p. The library names the rate for each call. */
+private const val MAX_RATE = 8000
 internal fun videoTier(kbps: Int) = tiers.lastOrNull { it.rate <= kbps } ?: tiers.first()
 internal fun frameRate(source: Source, kbps: Int) = when (source) {
     Source.Camera -> videoTier(kbps).cameraFps
@@ -43,7 +45,9 @@ private val bluetoothFrameLimits = listOf(2240, 3360, 5040, 7840, 11200, 15680)
 internal data class VideoPlan(
     val kbps: Int = INITIAL_RATE, val paused: Boolean = false,
     val probing: Boolean = false, val stream: Boolean = false,
-    val bluetooth: Boolean = false, val frameBytes: Int = VIDEO_LIMIT,
+    val bluetooth: Boolean = false, val frameBytes: Int = VIDEO_LIMIT_BEFORE,
+    /** The largest picture that goes now. It changes with the way a call takes. */
+    val maxBytes: Int = VIDEO_LIMIT_BEFORE,
 ) {
     // The IP limits fit two or three datagrams. Keep the Bluetooth-only
     // protocol field separate so an IP probe never changes transport.
@@ -52,7 +56,7 @@ internal data class VideoPlan(
         bluetooth -> frameBytes
         kbps < 48 -> 2200
         kbps < 96 -> 3300
-        else -> VIDEO_LIMIT
+        else -> maxBytes
     }
     fun needsKeyAfter(previous: VideoPlan) =
         previous.bluetooth != bluetooth || previous.paused != paused ||
@@ -81,10 +85,11 @@ internal data class VideoPlan(
                 return VideoPlan(bluetoothTiers[index].rate, paused, probe, stream = true, bluetooth = true,
                     frameBytes = if (advertised > 0) minOf(advertised, limit) else limit)
             }
-            val stream = transport == "tcp" || transport == "ice" ||
-                (transport == "mixed" && rate <= 480)
-            return VideoPlan(if (probe) 32 else rate.coerceIn(32, if (stream) 480 else 3200),
-                paused, probe, stream)
+            // The library names the right rate for each way. Slow ones keep the smaller picture.
+            val stream = transport in setOf("tcp", "ice", "mixed") && rate <= 480
+            return VideoPlan(if (probe) 32 else rate.coerceIn(32, MAX_RATE),
+                paused, probe, stream,
+                maxBytes = fields.optInt("video_max_bytes", VIDEO_LIMIT_BEFORE).coerceIn(4096, VIDEO_LIMIT))
         }
     }
 }
@@ -172,14 +177,85 @@ internal class CaptureChanges(private val source: Source) {
 
 // One frame slot per publisher. A congestion pause invalidates both the
 // queued frame and any unconsumed work from its encoder generation.
+/** Keeps key pictures under the size that goes: a lower rate at once, then a smaller picture; up again step by step. */
+internal class PictureSizeLimit {
+    var kbps = Int.MAX_VALUE
+        private set
+    /** How often the picture was halved. */
+    var halvings = 0
+        private set
+    private var sizeWait = SIZE_WAIT
+    private var grown = false
+    private var changed = 0L
+    private var wait = FIRST_WAIT
+    private var raised = false
+
+    fun pixels(wanted: Int) = wanted shr halvings
+
+    fun reset() { kbps = Int.MAX_VALUE; halvings = 0; wait = FIRST_WAIT; raised = false; sizeWait = SIZE_WAIT; grown = false }
+
+    /** Whether the picture has to be smaller too. */
+    fun exceeded(now: Long, rate: Int, wanted: Int, bytes: Int, largest: Int): Boolean {
+        // The larger picture does not fit yet: back to the one that did, at once.
+        if (grown && now - changed < SIZE_WAIT) {
+            grown = false
+            halvings++
+            sizeWait = (sizeWait * 2).coerceAtMost(LONGEST_SIZE_WAIT)
+            changed = now
+            return true
+        }
+        grown = false
+        val fits = (rate * 0.85 * largest / bytes).toInt()
+        // The encoder needs a moment to follow a lower rate.
+        if (kbps != Int.MAX_VALUE && !raised && now - changed < SETTLES) return false
+        // Too large again after a step up: the scene is still as detailed, so try less often.
+        if (raised) wait = (wait * 2).coerceAtMost(LONGEST_WAIT)
+        val lowest = (wanted / 4).coerceIn(96, 480)
+        val smaller = rate <= lowest && halvings < 3
+        if (smaller) halvings++
+        kbps = minOf(fits, rate * 3 / 4).coerceAtLeast(lowest)
+        raised = false
+        changed = now
+        return smaller
+    }
+
+    /** Whether the rate or the picture grew: first the rate, then the picture, one step at a time. */
+    fun relaxed(now: Long, wanted: Int): Boolean {
+        if (kbps == Int.MAX_VALUE) {
+            if (halvings == 0 || now - changed < sizeWait) return false
+            halvings--
+            grown = true
+            changed = now
+            return true
+        }
+        if (now - changed < wait) return false
+        changed = now
+        kbps = kbps * 5 / 4
+        raised = true
+        if (kbps >= wanted) kbps = Int.MAX_VALUE
+        return true
+    }
+
+    private companion object {
+        const val SETTLES = 500L
+        const val FIRST_WAIT = 5_000L
+        const val LONGEST_WAIT = 40_000L
+        const val SIZE_WAIT = 10_000L
+        const val LONGEST_SIZE_WAIT = 80_000L
+    }
+}
+
 internal class OutgoingFrames(initial: VideoPlan) {
     private var waiting = initial.paused
     private var epoch = 0L
-    private var pending: CompressedFrame? = null
+    // Each picture needs the one before it, so those that a slow call can't take yet wait in order.
+    // On a slow line every picture is late already: only one waits there.
+    private val pending = ArrayDeque<CompressedFrame>()
+    private var limit = if (initial.constrained) 1 else 4
     private var requireKey = true
     @Synchronized fun block(): Long {
         waiting = true
-        pending = null
+        pending.clear()
         requireKey = true
         return ++epoch
     }
@@ -188,12 +264,21 @@ internal class OutgoingFrames(initial: VideoPlan) {
     }
     @Synchronized fun put(frame: CompressedFrame): Boolean {
         if (waiting) return true
-        if (!frame.key && (requireKey || pending != null)) return false
-        pending = frame
+        if (!frame.key && (requireKey || pending.size >= limit)) { requireKey = true; return false }
+        if (frame.key) pending.clear()
+        pending.addLast(frame)
         requireKey = false
         return true
     }
-    @Synchronized fun take() = pending.also { pending = null }
+    @Synchronized fun limit(plan: VideoPlan) { limit = if (plan.constrained) 1 else 4 }
+    /** The next picture, if it is still [usable]. If it isn't, those after it aren't either. */
+    @Synchronized fun take(usable: (CompressedFrame) -> Boolean = { true }): CompressedFrame? {
+        val next = pending.removeFirstOrNull() ?: return null
+        if (usable(next)) return next
+        pending.clear()
+        requireKey = true
+        return null
+    }
 }
 
 internal class FilterStrength {

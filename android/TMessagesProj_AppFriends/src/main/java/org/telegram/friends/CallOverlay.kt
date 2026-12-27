@@ -224,7 +224,7 @@ private fun CallSurface(client: DirectCalls, accept: (DialRequest) -> Unit, lock
     val video = client.video
     val group = client.call?.key?.conference == true
     val canSend = client.call?.reconnecting != true || video?.source != Source.Off
-    val controls = if ((video?.ready == true && canSend) || video?.prompt == true) videoActions(video, group) else null
+    val controls = if (video != null && ((video.ready && canSend) || video.source != Source.Off || video.prompt)) videoActions(video, group) else null
     StartCamera(client, controls)
     CallContent(client, peer, accept, video, controls)
 }
@@ -375,7 +375,7 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
                     client.micUnavailable -> "Microphone unavailable. Tap Unmute to retry."
                     video?.sendingPaused == true && sending != null && sending.source != Source.Off ->
                         (if (sending.source == Source.Screen) "Sharing paused" else "Video paused") +
-                            (if (client.muted) " · Microphone off" else " · Weak connection")
+                            (if (client.muted) " · Microphone off" else if (video.waiting) " · Voice call continues" else " · Weak connection")
                     unsent && video?.cameraReducing == true -> "Adjusting camera video for Bluetooth…"
                     unsent && unseen -> "${if (group) "The others" else who.ifBlank { "They" }} can’t see you right now."
                     unsent && theirs.isEmpty() -> "Connecting video…"

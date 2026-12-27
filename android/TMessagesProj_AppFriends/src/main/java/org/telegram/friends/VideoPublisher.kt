@@ -152,7 +152,7 @@ internal class VideoPublisher(
                     (!software || maxOf(it.width, it.height) <= (if (softwareHd && kbps >= 720) 1280 else 640))
             }
             val ratio = if (kbps < 160 || plan.stream) 4.0 / 3 else 16.0 / 9
-            val budget = if (plan.stream && kbps >= 160) 640 * 480 else videoTier(kbps).cameraPixels
+            val budget = sizeLimit.pixels(if (plan.stream && kbps >= 160) 640 * 480 else videoTier(kbps).cameraPixels)
             val preferred = if (plan.stream || kbps < 160) eligible else eligible.filter {
                 maxOf(it.width, it.height) >= 960 && validSize(it.width, it.height) &&
                     device.caps.areSizeAndRateSupported(it.width, it.height, fps.toDouble())
@@ -169,7 +169,7 @@ internal class VideoPublisher(
             val short = ((long.toDouble() * minOf(width, height) / maxOf(width, height) / 8).roundToInt() * 8).coerceAtLeast(160)
             if (width > height) Size(long, short) else Size(short, long)
         }
-        return encoderFormat(coding, device, sizes, width.toDouble() / height, screenPixelBudget(kbps), fps)
+        return encoderFormat(coding, device, sizes, width.toDouble() / height, sizeLimit.pixels(screenPixelBudget(kbps)), fps)
     }
 
     @Suppress("DEPRECATION")
@@ -183,6 +183,7 @@ internal class VideoPublisher(
         })
         changes.configured(SystemClock.elapsedRealtime())
         configured = plan
+        configuredHalvings = sizeLimit.halvings
         if (unavailable || plan.paused) return
         val spec = try { format() } catch (_: Exception) { encoderFailure(); return }
         lateinit var active: CallEncoder
@@ -213,6 +214,14 @@ internal class VideoPublisher(
             }
         }, {
             if (encoder === active) encoderFailure()
+        }, largest = { plan.maxBytes }, tooLarge = { bytes ->
+            // A detailed scene at a high rate. The next key picture has to fit.
+            if (encoder === active) {
+                val smaller = sizeLimit.exceeded(SystemClock.elapsedRealtime(), targetRate(), kbps, bytes, plan.maxBytes)
+                if (BuildConfig.DEBUG) android.util.Log.i("SZChat.Calls", "video tx too large bytes=$bytes largest=${plan.maxBytes} next=${targetRate()}")
+                if (smaller) handler.post { if (!closed && encoder === active) attempt { configure() } }
+                else runCatching { active.setRate(targetRate()) }
+            }
         })
         encoder = active
         val tier = plan.tier
@@ -388,12 +397,15 @@ internal class VideoPublisher(
         codecFailed(coding)
     }
 
-    private fun targetRate() = frameBudget.payloadKbps(plan, source)
+    private val sizeLimit = PictureSizeLimit()
+    private var configuredHalvings = 0
+    private fun targetRate() = minOf(frameBudget.payloadKbps(plan, source), sizeLimit.kbps)
 
     fun feedback(selected: Coding, next: VideoPlan, idr: Boolean) {
         attempt {
             val previous = plan
             val codecChanged = coding != selected
+            if (codecChanged || next.maxBytes > previous.maxBytes) sizeLimit.reset()
             if (codecChanged) {
                 coding = selected
                 unavailable = false
@@ -429,7 +441,7 @@ internal class VideoPublisher(
             if (refresh && (projection != null || camera != null)) {
                 configure()
             } else if (previous != plan) {
-                if (previous.kbps != kbps || previous.paused) {
+                if (previous.kbps != kbps || previous.paused || previous.maxBytes != next.maxBytes) {
                     try { encoder?.setRate(targetRate()) } catch (_: Exception) {
                         if (warmCamera) configure() else encoderFailure()
                         return
@@ -437,6 +449,9 @@ internal class VideoPublisher(
                 }
                 filter?.update(plan, fps)
             }
+            val grew = sizeLimit.relaxed(now, kbps)
+            if (sizeLimit.halvings < configuredHalvings && encoder != null) configure()
+            else if (grew) runCatching { encoder?.setRate(targetRate()) }
             if (updateHints(now) && idr) encoder?.requestKey()
         }
     }

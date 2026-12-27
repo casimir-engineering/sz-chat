@@ -71,7 +71,7 @@ internal fun Instrumentation.checkCameraPreview(activity: MainActivity) {
                         // of the preview size and the aspect-fit scaling.
                         val vector = floatArrayOf(1f, 0f)
                         view.getTransform(Matrix()).mapVectors(vector)
-                        val expected = (if (front) turns else (4 - turns) % 4)
+                        val expected = (4 - turns) % 4
                         val direction = when (expected) {
                             0 -> vector[0] > 0f && abs(vector[1]) < .001f
                             1 -> vector[1] > 0f && abs(vector[0]) < .001f

@@ -97,6 +97,8 @@ internal class CallEncoder(
     private val degrees: () -> Int,
     private val output: (CompressedFrame) -> Boolean,
     private val failed: () -> Unit,
+    private val largest: () -> Int = { VIDEO_LIMIT_BEFORE },
+    private val tooLarge: (Int) -> Unit = {},
 ) : MediaCodec.Callback() {
     private var codec: MediaCodec? = null
     private var surface: Surface? = null
@@ -180,6 +182,12 @@ internal class CallEncoder(
         if (codec !== this.codec) return
         try {
             if (info.size == 0) return
+            // The other side refuses a larger picture. Leave room for the codec's headers.
+            if (info.size > largest() - 2048) {
+                tooLarge(info.size)
+                requestKey()
+                return
+            }
             val part = runCatching { assembler.append(requireNotNull(codec.getOutputBuffer(index)).copyBytes()) }.getOrNull()
             if (part == null) {
                 if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
@@ -215,6 +223,28 @@ internal class CallEncoder(
         surface?.release()
         surface = null
     }
+}
+
+/** About a quarter of a second at 30 pictures a second. */
+internal const val VIDEO_QUEUE = 8
+
+/** Pictures on their way to the decoder's thread. [take] says how to hand one over, or that there is no room.
+ * On the main thread, but for [done]. */
+internal class PictureQueue {
+    enum class Entry { Next, AfterLoss, Full }
+    private val waiting = java.util.concurrent.atomic.AtomicInteger()
+    private var lost = false
+
+    fun take(key: Boolean): Entry {
+        // A key picture ends a loss, so it always gets a place.
+        if (!key && waiting.get() >= VIDEO_QUEUE) { lost = true; return Entry.Full }
+        waiting.incrementAndGet()
+        val after = lost && !key
+        lost = false
+        return if (after) Entry.AfterLoss else Entry.Next
+    }
+
+    fun done() { waiting.decrementAndGet() }
 }
 
 internal class DecoderStartup {
@@ -263,7 +293,8 @@ internal class CallDecoder(
     private var surface: Surface? = null
     private var configuration: List<ByteArray> = emptyList()
     private val free = ArrayDeque<Int>()
-    private var pending: ByteArray? = null
+    // Pictures that arrived together wait here in order. Each needs the one before it.
+    private val pending = ArrayDeque<ByteArray>()
     private var needsKey = true
     private var size: Pair<Int, Int>? = null
     private var rotation = 0
@@ -380,13 +411,14 @@ internal class CallDecoder(
                     if (codec == null) return
                 }
                 needsKey = false
-            } else if (coding != frame.coding || needsKey || pending != null ||
+                pending.clear() // A key picture needs none of those before it.
+            } else if (coding != frame.coding || needsKey || pending.size >= VIDEO_QUEUE ||
                 (frame.size != null && size != frame.size)) {
                 lost()
                 return
             }
             rotation = frame.degrees
-            pending = unit.bytes
+            pending.addLast(unit.bytes)
             feed()
         } catch (_: Exception) { fallback(frame.coding, "configure_or_input") }
     }
@@ -395,16 +427,17 @@ internal class CallDecoder(
 
     private fun feed() {
         if (!authorized(coding ?: return)) return
-        val bytes = pending ?: return
         val instance = codec ?: return
-        val index = free.removeFirstOrNull() ?: return
-        pending = null
-        val buffer = requireNotNull(instance.getInputBuffer(index))
-        buffer.clear()
-        buffer.put(bytes)
-        instance.queueInputBuffer(index, 0, bytes.size, System.nanoTime() / 1000, 0)
-        if (BuildConfig.DEBUG) queued++
-        startupProgress.queued(SystemClock.elapsedRealtime())
+        while (pending.isNotEmpty() && free.isNotEmpty()) {
+            val bytes = pending.removeFirst()
+            val index = free.removeFirst()
+            val buffer = requireNotNull(instance.getInputBuffer(index))
+            buffer.clear()
+            buffer.put(bytes)
+            instance.queueInputBuffer(index, 0, bytes.size, System.nanoTime() / 1000, 0)
+            if (BuildConfig.DEBUG) queued++
+            startupProgress.queued(SystemClock.elapsedRealtime())
+        }
     }
 
     override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
@@ -467,7 +500,7 @@ internal class CallDecoder(
 
     private fun releaseCodec() {
         free.clear()
-        pending = null
+        pending.clear()
         size = null
         needsKey = true
         rendered = false

@@ -29,6 +29,9 @@ internal class CallVideo(
     private var transmit by mutableStateOf<Coding?>(null)
     @Volatile private var receive: Coding? = null
     val ready get() = transmit != null
+    /** Video is on here, but the other side can't take it at the moment. It goes on by itself. */
+    var waiting by mutableStateOf(false)
+        private set
     var canReceive by mutableStateOf(false)
         private set
     var source by mutableStateOf(Source.Off)
@@ -41,7 +44,6 @@ internal class CallVideo(
         private set
     private var lastRendered = 0L
     private var reconnecting = false
-    private var resumeUntil = 0L
     val remote get() = offer.source
     var galleryAvailable by mutableStateOf(false)
         private set
@@ -106,8 +108,7 @@ internal class CallVideo(
     private var grant: ProjectionService.Grant? = null
     private var announceOff = false
     private var lastFeedback = 0L
-    private val decoding = AtomicBoolean()
-    private val skipped = AtomicBoolean()
+    private val arriving = PictureQueue()
     @Volatile private var decoder: CallDecoder? = null
     // The first offer and its keyframe arrive in the same poll, before
     // Compose creates the TextureView. Keep only that one compressed key
@@ -261,7 +262,7 @@ internal class CallVideo(
     fun suspendMedia() {
         if (reconnecting) return
         reconnecting = true
-        resumeUntil = 0L
+        refusedSince = 0L
         resetViewing()
         latest.block()
         val paused = plan.copy(paused = true, probing = false)
@@ -271,6 +272,36 @@ internal class CallVideo(
         val codec = transmit ?: return
         val active = publisher ?: return
         sender.post { active.feedback(codec, paused, false) }
+    }
+
+    // The library names no codec for a moment when the connection breaks. The camera closes with its
+    // preview and starts again when a codec is named. A shared screen can't be started again without
+    // asking, so it is only paused.
+    private fun pauseSending(codec: Coding?) {
+        latest.block()
+        clearCameraStatus()
+        if (source != Source.Screen) return
+        val active = publisher
+        if (active != null && codec != null) {
+            val paused = plan.copy(paused = true, probing = false)
+            sender.post { active.feedback(codec, paused, false) }
+        }
+    }
+
+    private var refusedSince = 0L
+    /** Ends video once the other side has said for a while that it can't show any. A break never does. */
+    private fun refused(now: Boolean): Boolean {
+        if (!now) { refusedSince = 0L; return false }
+        val time = SystemClock.elapsedRealtime()
+        if (refusedSince == 0L) refusedSince = time
+        if (time - refusedSince < 10_000) return false
+        val previous = source
+        stop()
+        interrupted = previous
+        main.removeCallbacks(clearInterruption)
+        main.postDelayed(clearInterruption, 8000)
+        stopped()
+        return true
     }
 
     private val clearInterruption = Runnable { interrupted = Source.Off }
@@ -288,7 +319,7 @@ internal class CallVideo(
         if (disposed || awaiting != mode || mode == Source.Off) return
         main.removeCallbacks(abandonPrompt)
         awaiting = Source.Off
-        if (!ready || reconnecting) return
+        if ((!ready && mode == Source.Screen) || reconnecting) return
         if (!granted) {
             if (mode == Source.Camera) fail("Camera access is required to start video.")
             return
@@ -298,6 +329,7 @@ internal class CallVideo(
         source = mode
         if (mode == Source.Camera) {
             front = true
+            if (!ready) { waiting = true; sendingPaused = true }
             return
         }
         try {
@@ -361,6 +393,7 @@ internal class CallVideo(
     fun cameraPreview(texture: SurfaceTexture?) {
         if (disposed || source != Source.Camera) return
         if (texture == null) { discardPublisher(); return }
+        if (!ready) return
         val lens = front
         val active = publisher()
         sender.post { active.startCamera(lens, texture) }
@@ -388,6 +421,8 @@ internal class CallVideo(
     fun stop() {
         if (source != Source.Off) announceOff = true
         source = Source.Off
+        waiting = false
+        refusedSince = 0L
         txFrames = 0
         txBytes = 0
         txSize = "-"
@@ -408,6 +443,7 @@ internal class CallVideo(
     fun append(fields: JSONObject) {
         if (disposed) return
         support.advertise(fields)
+        fields.put("video_max_bytes", VIDEO_LIMIT)
         if (conferenceMedia) gallery?.layout?.append(fields) ?: sources.append(fields)
         if (reconnecting) return
         val now = SystemClock.elapsedRealtime()
@@ -416,7 +452,7 @@ internal class CallVideo(
             announceOff = false
         } else if (source != Source.Off) {
             if (plan.bluetooth) fields.put("video_kind", source.tag)
-            if (!plan.paused) latest.take()?.takeIf {
+            if (!plan.paused) latest.take {
                 it.coding == transmit && it.coding in support.send && it.source == source &&
                     it.byteCount <= plan.pictureLimit
             }?.let {
@@ -462,13 +498,6 @@ internal class CallVideo(
             return
         }
         val send = if (support.stale(fields, transmit, true)) transmit else support.selected(fields, true)
-        // The first active poll after a handover may still be negotiating
-        // codecs. Do not revoke an existing projection on that transient reply.
-        if (reconnecting && send == null && source != Source.Off) {
-            val now = SystemClock.elapsedRealtime()
-            if (resumeUntil == 0L) resumeUntil = now + 4000
-            if (now < resumeUntil) return
-        }
         reconnecting = false
         val receiving = if (support.stale(fields, receive, false)) receive else support.selected(fields, false)
         canReceive = receiving != null
@@ -483,21 +512,17 @@ internal class CallVideo(
         }
         if (receiving == null && gallery == null) offered(Source.Off)
         val changed = transmit != send
+        val before = transmit
         if (changed) {
             transmit = send
-            if (send == null && source != Source.Off) {
-                val previous = source
-                stop()
-                interrupted = previous
-                main.removeCallbacks(clearInterruption)
-                main.postDelayed(clearInterruption, 8000)
-                stopped()
-                if (disposed) return
-            }
+            if (send == null && source != Source.Off) pauseSending(before)
         }
+        waiting = send == null && source != Source.Off
+        if (refused(waiting && fields.opt("video_refused") == true)) return
         val prior = plan
         plan = VideoPlan.read(fields)
-        sendingPaused = plan.paused
+        latest.limit(plan)
+        sendingPaused = plan.paused || waiting
         if (changed || prior.bluetooth != plan.bluetooth || plan.paused && !prior.paused) clearCameraStatus()
         val active = publisher
         if (active != null && send != null) {
@@ -549,11 +574,11 @@ internal class CallVideo(
         val player = decoder
         // Count admission separately from codec progress without storing or decoding hidden video.
         val packet = if (player != null) ReceivedFrame.from(fields, receiving) else null
-        val startDecode = packet != null && decoding.compareAndSet(false, true)
+        val entry = packet?.let { arriving.take(it.key == true) }
         if (BuildConfig.DEBUG) {
             rxPackets++
             if (player != null && packet == null) rxMetadataRejected++
-            if (startDecode) rxHandedToDecoder++
+            if (entry != null && entry != PictureQueue.Entry.Full) rxHandedToDecoder++
             val now = SystemClock.elapsedRealtime()
             if (rxLogAt == 0L || now - rxLogAt >= 2000) {
                 Log.i("SZChat.Calls", "video rx packets=$rxPackets metadataRejected=$rxMetadataRejected " +
@@ -565,15 +590,15 @@ internal class CallVideo(
             }
         }
         if (player == null || packet == null) return
-        if (!startDecode) { skipped.set(true); requestKey.set(true); return }
+        if (entry == PictureQueue.Entry.Full) { requestKey.set(true); return }
         handler.post {
             try {
                 if (decoder === player && receive == packet.coding) {
-                    if (skipped.getAndSet(false)) player.lost()
+                    if (entry == PictureQueue.Entry.AfterLoss) player.lost()
                     player.receive(packet)
                 }
             }
-            finally { decoding.set(false) }
+            finally { arriving.done() }
         }
     }
 

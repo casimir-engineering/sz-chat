@@ -380,6 +380,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     CompareLine(data?.optJSONObject("compare_waiting")) { compare(id, header?.string("title").orEmpty()) }
                 }
             }
+            if (!search.visible) UpdateNotice(data)
             if (!search.visible && composer != null && (change != null || composer.optBoolean("visible"))) Composer(id, draft, composer, {
                 anchor = null
                 sent++

@@ -325,7 +325,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
         // A folder that is open, or just opens, has no tabs beside it.
         if (active && over == null && place in tabs.indices) store.tab = tabs[place]?.let { appTab(it.id) }
     }
-    val alert = data?.optJSONObject("removed") ?: data?.optJSONObject("banner")
+    val alert = data?.optJSONObject("removed") ?: data?.optJSONObject("banner")?.takeIf { updateBanner(data) == null }
     val count = data?.optJSONArray("join_requests")?.length() ?: 0
     val pencil = remember { Floating() }
     LaunchedEffect(over, tab, search == null) { pencil.shown = true }
@@ -442,6 +442,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
             }
             Box(Modifier.weight(1f)) {
                 Column(Modifier.fillMaxSize()) {
+                    UpdateNotice()
                     if (alert != null || count > 0) {
                         TextButton(onClick = accountRequests) {
                             Text(alert?.string("text")?.ifBlank { alert.string("title") } ?: "Device requests ($count)")

@@ -4,7 +4,9 @@ import java.io.ByteArrayOutputStream
 import java.util.Base64
 import org.json.JSONObject
 
-internal const val VIDEO_LIMIT = 131072
+/** The largest picture this app takes. What it may send is up to the other side ([VideoPlan.maxBytes]). */
+internal const val VIDEO_LIMIT = 524288
+internal const val VIDEO_LIMIT_BEFORE = 131072
 internal const val INITIAL_RATE = 480
 internal enum class Source(val tag: String) { Camera("camera"), Screen("screen"), Off("off") }
 internal fun videoSource(tag: String) = when (tag) {

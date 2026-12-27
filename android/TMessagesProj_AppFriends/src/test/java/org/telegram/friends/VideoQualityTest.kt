@@ -87,7 +87,9 @@ class VideoQualityTest {
         fun plan(link: String, rate: Int) = VideoPlan.read(JSONObject().put("transport", link).put("video_kbps", rate))
         assertTrue(plan("bluetooth", 96).stream)
         assertEquals(12, plan("bluetooth", 1600).kbps) // Older helper has no picture limit.
-        assertEquals(480, plan("ice", 720).kbps)
+        assertEquals(720, plan("ice", 720).kbps)
+        assertTrue(plan("ice", 480).stream)
+        assertFalse(plan("ice", 720).stream)
         assertTrue(plan("mixed", 480).stream)
         assertFalse(plan("mixed", 720).stream)
         assertFalse(plan("udp", 480).stream)
@@ -189,9 +191,9 @@ class VideoQualityTest {
     }
 
     @Test fun pausePreservesCapabilitiesAndRecoveryRequiresFreshKey() {
-        val fields = JSONObject().put("video_kbps", 3600)
-        assertEquals(3200, VideoPlan.read(fields).kbps)
-        assertEquals(480, VideoPlan.read(fields.put("transport", "tcp")).kbps)
+        val fields = JSONObject().put("video_kbps", 9000)
+        assertEquals(8000, VideoPlan.read(fields).kbps)
+        assertEquals(8000, VideoPlan.read(fields.put("transport", "tcp")).kbps)
         assertTrue(VideoPlan.read(fields.put("video_paused", true)).paused)
         val plan = VideoPlan.read(fields.put("video_paused", false).put("video_probing", true))
         assertTrue(!plan.paused && plan.probing && plan.kbps == 32)

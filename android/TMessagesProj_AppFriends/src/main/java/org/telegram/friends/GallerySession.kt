@@ -127,8 +127,8 @@ internal class GalleryTile(
     @Volatile var codec: Coding? = null
         private set
     @Volatile private var closed = false
-    private val decoding = AtomicBoolean()
-    private val skipped = AtomicBoolean()
+    private val arriving = PictureQueue()
+    private var missed = false
     // The tile is created by its first frame. Preserve that key until
     // Compose supplies a texture to avoid a second four-stream IDR burst.
     private var attached = false
@@ -158,7 +158,8 @@ internal class GalleryTile(
 
     fun receive(packet: ReceivedFrame) {
         if (closed) return
-        if (!decoding.compareAndSet(false, true)) { skipped.set(true); return }
+        val entry = arriving.take(packet.key == true)
+        if (entry == PictureQueue.Entry.Full) return
         codec = packet.coding
         handler.post {
             try {
@@ -166,14 +167,15 @@ internal class GalleryTile(
                     if (!attached) {
                         if (packet.key == true) {
                             firstKey = packet
-                            skipped.set(false)
-                        } else skipped.set(true)
+                            missed = false
+                        } else missed = true
                     } else {
-                        if (skipped.getAndSet(false) && packet.key != true) player.lost()
+                        if ((missed || entry == PictureQueue.Entry.AfterLoss) && packet.key != true) player.lost()
+                        missed = false
                         player.receive(packet)
                     }
                 }
-            } finally { decoding.set(false) }
+            } finally { arriving.done() }
         }
     }
 
