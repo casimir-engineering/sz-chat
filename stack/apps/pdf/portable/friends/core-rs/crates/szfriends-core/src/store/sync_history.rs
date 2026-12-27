@@ -315,6 +315,14 @@ pub fn delete_history(conn: &Connection, state_dir: &Path, conversation: Option<
             ),
             params![conversation, super::OutboxKind::Group as i64],
         )?;
+        // A file somebody offered stays gone when it is offered again: by the mailbox, or over a new session.
+        conn.execute(
+            &format!(
+                "INSERT OR IGNORE INTO sync_deleted (conversation_id, item_id) SELECT conversation_id, transfer_id \
+                 FROM transfers WHERE outgoing = 0 AND {files_of}"
+            ),
+            [conversation],
+        )?;
         conn.execute(&format!("DELETE FROM transfers WHERE {files_of}"), [conversation])?;
         conn.execute(&format!("DELETE FROM messages WHERE {filter}"), [conversation])?;
         conn.execute(&format!("UPDATE friends SET unread_count = 0 WHERE {filter}"), [conversation])?;

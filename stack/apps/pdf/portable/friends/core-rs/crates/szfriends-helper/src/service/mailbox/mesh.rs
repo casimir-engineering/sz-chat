@@ -657,6 +657,7 @@ impl Route {
                 }
                 true
             }
+            FrameType::Offer if receive::deleted(&s.store, &person, &wire) => false,
             FrameType::Offer
                 if self.media > 0
                     && item.frame.integer(tag::SIZE)? == self.media as u64

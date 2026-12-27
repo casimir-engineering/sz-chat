@@ -482,7 +482,8 @@ impl State {
     /// Delete history (`None`: every chat). With other computers on this profile it is a deletion every one of them
     /// applies, which sync carries; otherwise it is this store's alone. Transfers whose rows went stop at once.
     pub fn delete_history(&mut self, conversation: Option<&str>) -> Result<(), &'static str> {
-        // A file on its way can't arrive any more: the other person hears so instead of waiting for it.
+        // A file on its way, or waiting for this person's answer, can't arrive any more: the other person hears so
+        // instead of waiting for it.
         for transfer_id in self.running_files(conversation).unwrap_or_default() {
             let _ = self.act(0, szfriends_core::intents::Intent::CancelTransfer { transfer_id });
         }
@@ -512,13 +513,13 @@ impl State {
     }
 
     fn running_files(&self, conversation: Option<&str>) -> szfriends_core::store::Result<Vec<String>> {
-        use szfriends_core::store::TransferState::{Offered, Receiving, Sending};
+        use szfriends_core::store::TransferState::{Offered, Receiving, Sending, WaitingForYou};
         let connection = self.store.connection();
         let mut statement = connection.prepare(&format!(
-            "SELECT transfer_id FROM transfers WHERE (?1 IS NULL OR conversation_id=?1) AND state IN (?2,?3,?4) AND {}",
+            "SELECT transfer_id FROM transfers WHERE (?1 IS NULL OR conversation_id=?1) AND state IN (?2,?3,?4,?5) AND {}",
             szfriends_core::store::groups::files::hidden(connection)
         ))?;
-        let states = (conversation, Offered as i64, Sending as i64, Receiving as i64);
+        let states = (conversation, Offered as i64, Sending as i64, Receiving as i64, WaitingForYou as i64);
         let found = statement.query_map(states, |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(found)
     }

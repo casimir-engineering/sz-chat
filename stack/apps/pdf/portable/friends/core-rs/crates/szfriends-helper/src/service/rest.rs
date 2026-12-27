@@ -72,6 +72,8 @@ impl State {
         self.rest.busy = Some(Instant::now());
         self.rest.awake = Some(Instant::now());
         crate::nearby::quic::rest(false);
+        // Whoever was left alone meanwhile (`nearby/known.rs`).
+        self.schedule_reconsider();
     }
 
     pub(super) fn rest_tick(&mut self) {

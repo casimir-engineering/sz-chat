@@ -24,6 +24,8 @@ const RETRY_MAX: f64 = 900.0;
 const RETRY_LOOKING: f64 = 15.0;
 /// After a wake, a network change, or when the app is in front again.
 const RETRY_AGAIN: f64 = 1.0;
+/// While this phone rests, connected to the Friends host.
+const RETRY_RESTING: f64 = 300.0;
 /// An address a request came from is kept this long.
 const ANSWER_WITHIN: f64 = 600.0;
 const ANSWERS_MAX: usize = 32;
@@ -39,6 +41,8 @@ pub struct Known {
     soon: f64,
     dialing: bool,
     live: bool,
+    /// When the last session ended, or the last try began.
+    left: f64,
 }
 
 impl State {
@@ -70,7 +74,7 @@ impl State {
 
     fn know(&mut self, device: [u8; 32], conversation: &str, addr: PeerAddr, until: Option<f64>, next: f64) {
         let conversation = conversation.to_owned();
-        let known = Known { addr, conversation, until, failures: 0, next, soon: next, dialing: false, live: false };
+        let known = Known { addr, conversation, until, failures: 0, next, soon: next, dialing: false, live: false, left: 0.0 };
         self.nearby.known.insert(device, known);
         self.schedule_reconsider_after(next - unix_now());
     }
@@ -99,6 +103,7 @@ impl State {
             if std::mem::replace(&mut known.live, live) != live && !live {
                 known.next = now + OTHERS_FIRST;
                 known.soon = known.next;
+                known.left = now;
             }
             if live || known.dialing {
                 continue;
@@ -111,6 +116,15 @@ impl State {
             }
             if self.known_mobile_data_off() || (answer && !self.has_deliverable(&person)) || (!answer && !in_use) {
                 continue;
+            }
+            // One of the two rests, and there is nothing to say: dialed as soon as there is. What the other side has comes
+            // over the Friends host, which this side may be cut off from, or the other.
+            if self.left_alone(&device, Some(&conversation)) && self.known_over_host() {
+                let look = self.nearby.known[&device].left + RETRY_RESTING;
+                if look > now {
+                    self.schedule_reconsider_after(look - now);
+                    continue;
+                }
             }
             let mut token = None;
             let options = if person.relation == Relation::OutgoingRequest {
@@ -140,6 +154,14 @@ impl State {
         }
     }
 
+    /// Whether word of something new can come over the Friends host.
+    fn known_over_host(&self) -> bool {
+        #[cfg(feature = "online")]
+        return self.tries_online();
+        #[cfg(not(feature = "online"))]
+        false
+    }
+
     fn known_mobile_data_off(&self) -> bool {
         #[cfg(feature = "online")]
         return self.mobile_data_off();
@@ -156,6 +178,7 @@ impl State {
         }
         let known = self.nearby.known.get_mut(&device).expect("being dialled");
         known.dialing = true;
+        known.left = unix_now();
         let conversation = known.conversation.clone();
         let input = self.input.clone();
         std::thread::spawn(move || {
