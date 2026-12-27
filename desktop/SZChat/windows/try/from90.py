@@ -75,6 +75,11 @@ if not screen.windows():
 screen.window(60)
 time.sleep(12)
 shot("in-91")
+# It opens with one's own chats; those of the linked app have a tab.
+tab = [p.element_info.rectangle for p in parts() if p.is_visible() and (p.element_info.name or "").startswith("Example Chat")][0]
+screen.mouse.click("left", ((tab.left + tab.right) // 2, (tab.top + tab.bottom) // 2))
+time.sleep(1)
+shot("tab")
 screen.chat("Weekend 周末")
 must("the chat with its messages:", until(lambda: any("written in 90" in n for n in names()) and any("Hello" in n for n in names()), 40))
 
