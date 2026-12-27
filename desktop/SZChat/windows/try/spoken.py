@@ -79,7 +79,7 @@ def look(field, listed, names, cases):
     time.sleep(0.6)
 
 
-CASES = (("", NAMES), ("zhangsan", ["张三"]), ("zs", ["张三"]), ("ZS", ["张三"]), ("zhangs", ["张三"]), ("zhang san", ["张三"]), ("三", ["张三"]),
+CASES = (("zs", ["张三"]),) if "file" in sys.argv else (("", NAMES), ("zhangsan", ["张三"]), ("zs", ["张三"]), ("ZS", ["张三"]), ("zhangs", ["张三"]), ("zhang san", ["张三"]), ("三", ["张三"]),
          ("lilei", ["李雷"]), ("zengguofan", ["曾国藩"]), ("cgf", ["曾国藩"]), ("bo", ["Bo Lindgren"]), ("'", []), ("zq", []))
 
 
@@ -177,12 +177,14 @@ def _():
     time.sleep(3)
     click("accept_offer")
     began_ = time.monotonic()
-    got = pathlib.Path(os.environ["USERPROFILE"]) / "Downloads" / file.name
-    there_ = lambda: got.exists() and got.stat().st_size == file.stat().st_size and got.read_bytes() == file.read_bytes()
+    # A group's file stays in the app's own folder until it is saved somewhere.
+    same = lambda f: f.is_file() and f.stat().st_size == file.stat().st_size and f.read_bytes() == file.read_bytes()
+    mine_ = lambda: [f for place in ("LOCALAPPDATA", "APPDATA") for f in pathlib.Path(os.environ[place]).glob("SZChat/**/*") if f.name.startswith("Harbour") and same(f)]
+    there_ = lambda: bool(mine_())
     ok = pump(90, there_, bo)
     say("here from Bo:", ok, "after", round(time.monotonic() - began_, 1), "s")
     time.sleep(1)
-    say("in Downloads:", [(f.name, f.stat().st_size) for f in got.parent.iterdir()])
+    say("byte for byte:", [f.name for f in mine_()])
     shot("arrived")
     right("the file comes from a friend", ok)
 
