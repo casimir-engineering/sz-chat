@@ -106,6 +106,7 @@ for turn in range(500):  # Large and long, yet a small file: it takes a while to
     one = Image.new("P", (1600, 1600), 0)
     one.putpalette([20, 40, 90, 240, 200, 40] + [0] * 762)
     ImageDraw.Draw(one).ellipse((turn * 2, turn * 2, turn * 2 + 500, turn * 2 + 500), fill=1)
+    one.paste(Image.effect_noise((160, 160), 90).point(lambda v: v > 128), (1400, 40))
     slow.append(one)
 slow[0].save(work / "huge.gif", save_all=True, append_images=slow[1:], duration=80, loop=0, optimize=False)
 say("huge.gif", (work / "huge.gif").stat().st_size, "bytes")
@@ -137,6 +138,14 @@ def arrives(name, number):
     return (box.left + box.right) // 2, (max(box.top, 100) + min(box.bottom, 640)) // 2
 
 
+def red(what, box):
+    """The photo's red as it is on the screen: of the picture's left edge, where nothing else is."""
+    from PIL import ImageGrab
+    now_ = ImageGrab.grab().convert("RGB").getpixel(((box.left * 9 + box.right) // 10, (box.top + box.bottom) // 2))
+    say(what, now_, "wanted:", want)
+    must(what + " not pale:", all(abs(a - b) <= 8 for a, b in zip(now_, want)))
+
+
 def make_from(place):
     mouse.click("right", place)
     time.sleep(1)
@@ -147,13 +156,20 @@ def make_from(place):
 
 if not only_quit:
     # A photo
-    make_from(arrives("photo.jpg", "p1"))
+    place = arrives("photo.jpg", "p1")
+    red("in the chat", [w for w in parts() if w.is_visible() and "Picture photo.jpg" in (w.element_info.name or "")][-1].element_info.rectangle)
+    make_from(place)
     must("page to cut it after:", until(lambda: there("addCut"), 20))
     time.sleep(1)
     shot("cut")
     there("cutSquare")[0].click_input()
     time.sleep(0.5)
     shot("cut-square")
+    # Only the middle is bright now.
+    from PIL import ImageGrab
+    box = there("stickerCut")[0].element_info.rectangle
+    seen_red = ImageGrab.grab().convert("RGB").getpixel(((box.left + box.right) // 2, (box.top + box.bottom) // 2))
+    must(f"where it is cut {seen_red} not pale:", all(abs(a - b) <= 8 for a, b in zip(seen_red, want)))
     there("addCut")[0].click_input()
     must("photo added after:", until(lambda: told("Added to your stickers"), 20))
     shot("photo-added")
