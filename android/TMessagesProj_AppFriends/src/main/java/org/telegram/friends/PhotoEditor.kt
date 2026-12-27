@@ -43,7 +43,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
-import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -135,7 +134,7 @@ internal class Photo(val image: Bitmap) {
 /** A new file with [photo] as [edit] makes it. It holds nothing else of the old one, neither what was cut off nor where it was taken. */
 internal fun editedFile(photo: File, edit: PhotoEdit): File {
     val out = Photo(plainBitmap(ImageDecoder.createSource(photo), 4096)).result(edit)
-    val file = File(FriendsHost.newOutgoingFolder(), "0/${photo.nameWithoutExtension}.jpg").apply { parentFile?.mkdirs() }
+    val file = File(OwnCopies.placeFor(photo), "0/${photo.nameWithoutExtension}.jpg").apply { parentFile?.mkdirs() }
     file.outputStream().use { check(out.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
     return file
 }

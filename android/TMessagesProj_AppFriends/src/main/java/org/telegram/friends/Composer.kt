@@ -124,7 +124,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         reading++
         scope.launch {
             try {
-                val files = withContext(Dispatchers.IO) { keepPictures(context.applicationContext, given) }
+                val files = withContext(Dispatchers.IO) { keepPictures(context.applicationContext, given, OwnCopies.place()) }
                 draft = draft.withFiles(draft.files + files)
                 if (look) looking = files.first()
                 // Ready by the time it is sent.
@@ -140,7 +140,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         reading++
         scope.launch {
             try {
-                val files = withContext(Dispatchers.IO) { keepFiles(context.applicationContext, uris) }
+                val files = withContext(Dispatchers.IO) { keepFiles(context.applicationContext, uris, OwnCopies.place()) }
                 draft = draft.withFiles(draft.files + files)
                 if (files.size < uris.size) report(unread(uris.size - files.size, uris.size))
             } catch (none: NoRoom) { report(none.message) }

@@ -27,7 +27,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import app.shenzhen.friends.plugin.FriendsHost
 import org.json.JSONObject
 import java.io.File
 
@@ -156,7 +155,7 @@ internal object Waiting {
     private fun keep(names: Set<String>) { saved?.edit()?.putStringSet("waiting", names)?.commit() }
 
     /** A new folder for copies. */
-    @Synchronized fun place(): File = FriendsHost.newOutgoingFolder().also { now += it.name; keep(names() + it.name) }
+    @Synchronized fun place(): File = OwnCopies.place().also { now += it.name; keep(names() + it.name) }
 
     /** These are in a writing field, or deleted. */
     @Synchronized fun done(files: List<File>) {

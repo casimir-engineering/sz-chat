@@ -108,9 +108,13 @@ class Draft(
         check(SZFriends.role() == "standalone") { "Sending requires the local Friends account." }
         val kind = if (text.isBlank()) "send_files" else "send_message"
         if (isChannelRef(id)) withChannelPhotos(files) { FriendsHost.call(kind, fields(id, files = it)) }
+        else if (files.isEmpty()) FriendsHost.call(kind, fields(id))
         else {
             val given = if (!isAppRef(id) || original) files else withContext(Dispatchers.IO) { files.map(SmallPhotos::of) }
+            val folders = withContext(Dispatchers.IO) { OwnCopies.sending(files) }
             withPreviews(given) { previews -> FriendsHost.call(kind, fields(id, previews, given)) }
+            // The message is out. Nothing here may look as if it weren't.
+            withContext(NonCancellable + Dispatchers.IO) { runCatching { OwnCopies.sent(folders, given) } }
         }
     }
 }

@@ -22,6 +22,7 @@ internal object GroupPictures {
             row.optJSONObject("avatar")?.takeIf { it.string("kind") == "image" }?.let { row.string("group_id") to it }
         }.toMap()
         MessageNotifications.picturesChanged()
+        if (data != null) MessageNotifications.groupsChanged(data.entries("groups"))
     }
 
     fun of(group: String): JSONObject? = all[group]

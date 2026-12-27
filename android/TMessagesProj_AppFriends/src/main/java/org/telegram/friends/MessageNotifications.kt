@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
@@ -53,6 +54,10 @@ private const val REVISION = "szchat.revision"
 internal const val NOTICE_HISTORY = "szchat.history"
 private const val INPUT = "text"
 private const val HIDDEN = "szchat.hidden"
+/** On a [HIDDEN] card: it stands for messages. */
+private const val WORDS = "szchat.words"
+/** For a card that stands alone. Its messages came before, so it makes no sound. */
+private const val ALONE = "szchat.alone"
 /** Notification.FLAG_LIFETIME_EXTENDED_BY_DIRECT_REPLY, which the SDK does not name. */
 private const val ANSWERED = 0x00010000
 private val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -77,11 +82,37 @@ internal object MessageNotifications : NotificationPresenter {
     private val shown = mutableMapOf<String, Shown>()
     private val awaited = mutableMapOf<String, Job>()
     private var app: Context? = null
+    /** When each card last came with a banner of its own. */
+    private val rang = mutableMapOf<String, Long>()
+    /** Cards from before the app was started anew. The library no longer knows them, so it can't take them back. */
+    private val earlier = mutableSetOf<String>()
+
+    /**
+     * Whether its banner may still be on the screen. After that, posting a card anew must be silent: Android would show
+     * one whose banner nobody saw, as the phone was asleep, as if it had just come.
+     */
+    private fun rings(tag: String) = rang[tag]?.let { SystemClock.elapsedRealtime() - it < 8_000 } == true
+
+    /** Takes back the [earlier] cards of chats that were read meanwhile, here or on another device. */
+    private fun readMeanwhile(account: String, rows: List<Pair<String, Int>>) {
+        val context = app ?: return
+        if (earlier.isEmpty() || account.isBlank()) return
+        for ((thread, unread) in rows) if (unread == 0) {
+            val tag = noticeTag(account, thread)
+            if (earlier.remove(tag) && tag !in pending) removeMessages(context, tag)
+        }
+    }
+
+    fun groupsChanged(groups: List<JSONObject>) {
+        tasks.launch { readMeanwhile(account(), groups.map { "group:" + it.string("group_id") to it.optInt("unread_count") }) }
+    }
 
     fun install(context: Context) {
         Notifications.presenter = this
         app = context.applicationContext
         val manager = context.notifier()
+        manager.activeNotifications.filter { it.id == CHILD && it.notification.extras.run { containsKey(Notification.EXTRA_MESSAGES) || getBoolean(WORDS) } }
+            .mapNotNullTo(earlier) { it.tag }
         val legacy = manager.getNotificationChannel("friends.messages.silent")
         if (manager.getNotificationChannel(CHANNEL) == null) {
             manager.createNotificationChannel(NotificationChannel(CHANNEL, "Messages",
@@ -105,12 +136,15 @@ internal object MessageNotifications : NotificationPresenter {
                         recent.clear()
                         revisions.clear()
                         shown.clear()
+                        earlier.clear()
                         manager.activeNotifications.filter { it.id == CHILD }.forEach { manager.cancel(it.tag, it.id) }
                         IncomingNotifications.cancelMissed(context)
                         manager.cancel(SUMMARY)
                         withContext(Dispatchers.IO) { NoticePhotos.keepOnly(context, emptySet()) }
                     }
                     previous = current
+                    readMeanwhile(current, list?.entries("rows").orEmpty().filter { it.string("conversation_id").isNotBlank() }
+                        .map { it.string("conversation_id") to if (it.optBoolean("unread")) maxOf(1, it.optInt("unread_count")) else it.optInt("unread_count") })
                 }
                 picturesChanged()
             }
@@ -265,6 +299,8 @@ internal object MessageNotifications : NotificationPresenter {
     @SuppressLint("MissingPermission")
     private fun cancelCard(context: Context, tag: String, answer: String? = null): Job? {
         shown.remove(tag)
+        earlier.remove(tag)
+        rang.remove(tag)
         val manager = context.notifier()
         fun card() = manager.activeNotifications.firstOrNull { it.id == CHILD && it.tag == tag }?.notification
         val old = card()
@@ -292,9 +328,13 @@ internal object MessageNotifications : NotificationPresenter {
 
     private fun remove(context: Context, tag: String) {
         pending.remove(tag)
+        removeMessages(context, tag)
+        IncomingNotifications.cancelMissed(context, tag)
+    }
+
+    private fun removeMessages(context: Context, tag: String) {
         revisions.retired(tag)
         cancelCard(context, tag)
-        IncomingNotifications.cancelMissed(context, tag)
         updateGroup(context)
     }
 
@@ -343,6 +383,7 @@ internal object MessageNotifications : NotificationPresenter {
             if (grouped) setGroup(GROUP).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             extras.putString(REVISION, revision)
             extras.putBoolean(HIDDEN, true)
+            extras.putBoolean(WORDS, words)
         }.build()
 
     /** The app has just locked: the cards that are there lose their names and words. */
@@ -372,6 +413,9 @@ internal object MessageNotifications : NotificationPresenter {
         val old = card.takeUnless { again }
         val latest = batch.last()
         val revision = UUID.randomUUID().toString()
+        earlier.remove(tag)
+        if (!again && !latest.silent) rang[tag] = SystemClock.elapsedRealtime()
+        val quiet = latest.silent || again && (follow || !rings(tag))
         val group = isGroup(latest)
         val messages = latest.kind in setOf("message", "file", "group")
         val number = count ?: ((old?.number ?: 0) + batch.size)
@@ -386,7 +430,7 @@ internal object MessageNotifications : NotificationPresenter {
             .setLargeIcon(picture.takeIf { latest.kind != OlderMessagesHere.KIND }).setWhen(card?.`when`?.takeIf { again } ?: System.currentTimeMillis()).setShowWhen(true)
             .setContentIntent(openChat(context, tag)).setDeleteIntent(action(context, DISMISS, tag, revision))
             // Only the pictures are new after a redraw. A silent card would take away the banner that may still be on the screen.
-            .setNumber(number).setSilent(again && follow || latest.silent).setOnlyAlertOnce(!follow)
+            .setNumber(number).setSilent(quiet).setOnlyAlertOnce(!follow)
         if (children.any { it.tag != tag }) {
             builder.setGroup(GROUP).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
         }
@@ -490,7 +534,8 @@ internal object MessageNotifications : NotificationPresenter {
                 if (survivor?.notification?.group == GROUP) {
                     if (!Notifications.allowed(context)) return@launch
                     manager.notify(survivor.tag, CHILD, Notification.Builder.recoverBuilder(context, survivor.notification)
-                        .setGroup(null).setOnlyAlertOnce(true).build())
+                        .apply { if (rings(survivor.tag)) setGroup(null) else setGroup(ALONE).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY) }
+                        .setOnlyAlertOnce(true).build())
                     // Android can remove every remaining child when its summary is canceled.
                     // Wait until the survivor is no longer a child. A new post cancels this job.
                     val safe = withTimeoutOrNull(1_500) {
@@ -510,7 +555,7 @@ internal object MessageNotifications : NotificationPresenter {
             for (child in children) {
                 if (child.notification.group != GROUP) manager.notify(child.tag, CHILD,
                     Notification.Builder.recoverBuilder(context, child.notification)
-                        .setGroup(GROUP).setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
+                        .setGroup(GROUP).setGroupAlertBehavior(if (rings(child.tag)) Notification.GROUP_ALERT_CHILDREN else Notification.GROUP_ALERT_SUMMARY)
                         .setOnlyAlertOnce(true).build())
             }
             val text = "${children.sumOf { it.notification.number }} messages from ${children.size} chats"
