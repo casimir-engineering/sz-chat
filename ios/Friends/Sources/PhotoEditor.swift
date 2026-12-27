@@ -186,9 +186,13 @@ private struct TouchPad: UIViewRepresentable {
     }
 }
 
-private struct CropArea: View {
+struct CropArea: View {
     let photo: EditedPhoto
     let edit: PhotoEdit
+    /// All sides stay equal.
+    var square = false
+    /// Behind what is clear in the photo.
+    var ground: Color?
     let change: (CGRect) -> Void
     private struct Hold { let start: CGRect; let area: CGRect; let left, right, top, bottom: Bool }
     @State private var hold: Hold?
@@ -205,6 +209,7 @@ private struct CropArea: View {
             let spot = PhotoSpot(edit.size(photo.size),PhotoEdit.all,in:CGRect(origin:.zero,size:space.size).insetBy(dx:24,dy:24))
             let cut = frame(spot.area)
             Canvas { context, size in
+                if let ground { context.fill(Path(spot.area),with:.color(ground)) }
                 photo.draw(context,edit,spot.transform,edit.lines)
                 var shade = Path(CGRect(origin:.zero,size:size))
                 shade.addRect(cut)
@@ -251,6 +256,13 @@ private struct CropArea: View {
         if !hold.left && !hold.right && !hold.top && !hold.bottom {
             let x = within(by.width,area.minX - left,area.maxX - right), y = within(by.height,area.minY - top,area.maxY - bottom)
             (left, right, top, bottom) = (left + x,right + x,top + y,bottom + y)
+        } else if square {
+            // The corner across from it, or the upper left one, stays.
+            let ways = [hold.left ? -by.width : hold.right ? by.width : nil,hold.top ? -by.height : hold.bottom ? by.height : nil].compactMap { $0 }
+            let room = min(hold.left ? right - area.minX : area.maxX - left,hold.top ? bottom - area.minY : area.maxY - top)
+            let side = within(start.width + (ways.max { abs($0) < abs($1) } ?? 0),min(Self.least,room),room)
+            if hold.left { left = right - side } else { right = left + side }
+            if hold.top { top = bottom - side } else { bottom = top + side }
         } else {
             // A small photo can be narrower than the least frame.
             let leastX = min(Self.least,area.width), leastY = min(Self.least,area.height)

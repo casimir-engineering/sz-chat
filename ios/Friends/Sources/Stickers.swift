@@ -24,7 +24,7 @@ final class Stickers: ObservableObject {
 
     struct Note: Equatable {
         let id = UUID()
-        let words: StaticString
+        let words: String
         /// Which sticker Undo brings back, and to which place.
         var gone: (id: String, index: Int)?
         static func == (a: Note, b: Note) -> Bool { a.id == b.id }
@@ -39,6 +39,8 @@ final class Stickers: ObservableObject {
     @Published private(set) var note: Note?
     private var revision: Int?
     private var asked = 0
+    /// Who waits for a new sticker, by request. After a lost connection no answer comes.
+    private var adding = [UUID:(JSON?) -> Void]()
     private var account = ""
     /// The panel that is open, and what it shows.
     private var panel: UUID?
@@ -61,6 +63,9 @@ final class Stickers: ObservableObject {
         failed = false
         note = nil
         sight = nil
+        let left = adding.values
+        adding = [:]
+        left.forEach { $0(["code":"disconnected"]) }
     }
 
     /// Those of somebody else are never shown.
@@ -82,6 +87,17 @@ final class Stickers: ObservableObject {
         guard on else { remove(id); return }
         ask("sticker_add",["sticker_id":id],or:"Couldn’t add the sticker. Try again.") { self.say(Note(words:"Added to your stickers")) }
     }
+
+    /// A picture from a file, which is copied. `done` gets what went wrong, if anything.
+    func add(_ file: URL, at index: Int, done: @escaping (JSON?) -> Void) {
+        let id = UUID()
+        adding[id] = done
+        ask("sticker_add",["path":file.path,"index":index],or:"",failed:{ self.adding.removeValue(forKey:id)?($0) }) {
+            self.adding.removeValue(forKey:id)?(nil)
+        }
+    }
+
+    func say(_ words: String) { say(Note(words:words)) }
 
     func remove(_ id: String) {
         // Undo needs to know where it was.
@@ -124,10 +140,11 @@ final class Stickers: ObservableObject {
     }
 
     /// Every answer holds the whole collection. Of several under way, only the last one counts.
-    private func ask(_ call: String, _ fields: JSON, or words: String, done: (() -> Void)? = nil) {
+    private func ask(_ call: String, _ fields: JSON, or words: String, failed other: ((JSON) -> Void)? = nil, done: (() -> Void)? = nil) {
         asked += 1
         let mine = asked
         core.call(call,fields,showResultMessage:false,failure:{ [self] error in
+            if let other { other(error); return }
             // Without a connection everything is read again once there is one.
             guard error.text("code") != "disconnected" else { return }
             if call == "stickers" {
@@ -158,30 +175,50 @@ final class Stickers: ObservableObject {
 
     private func say(_ now: Note) {
         note = now
-        UIAccessibility.post(notification:.announcement,argument:"\(now.words)")
-        DispatchQueue.main.asyncAfter(deadline:.now() + (now.gone == nil ? 2 : 6)) { [weak self] in
+        UIAccessibility.post(notification:.announcement,argument:now.words)
+        DispatchQueue.main.asyncAfter(deadline:.now() + (now.gone != nil ? 6 : now.words.count > 30 ? 4 : 2)) { [weak self] in
             if self?.note == now { self?.note = nil }
         }
     }
 }
 
-/// Said for a moment at the bottom of the chat.
+/// Said for a moment at the bottom of the chat, with what a new sticker needs.
 struct StickerNote: ViewModifier {
+    /// On the page of a photo, which lies over the chat.
+    var viewer = false
     @ObservedObject private var stickers = Stickers.shared
+    @ObservedObject private var maker = StickerMaker.shared
+    @State private var id = UUID()
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     func body(content: Content) -> some View {
+        let mine = maker.viewers.isEmpty != viewer
         content.overlay(alignment:.bottom) {
-            if let note = stickers.note {
+            if mine, maker.late, maker.cut == nil {
+                HStack(spacing:12) {
+                    ProgressView()
+                    Words("Making the sticker…").padding(.vertical,11)
+                    Button(words:"Cancel") { maker.stop() }.bold().frame(minHeight:44)
+                }
+                .font(.subheadline).padding(.horizontal,16)
+                .background(.regularMaterial,in:RoundedRectangle(cornerRadius:14)).shadow(color:.black.opacity(0.15),radius:6,y:2)
+                .padding(.leading,16).padding(.trailing,viewer ? 16 : 60).padding(.bottom,viewer ? 110 : 12)
+            } else if mine, let note = stickers.note {
                 HStack(spacing:16) {
-                    Words(note.words).padding(.vertical,11)
+                    Text(verbatim:note.words).shown().padding(.vertical,11)
                     if note.gone != nil { Button(words:"Undo") { stickers.undo(note) }.bold().frame(minHeight:44) }
                 }
                 .font(.subheadline).padding(.horizontal,16)
                 .background(.regularMaterial,in:RoundedRectangle(cornerRadius:14)).shadow(color:.black.opacity(0.15),radius:6,y:2)
-                .padding(.leading,16).padding(.trailing,60).padding(.bottom,12)
+                .padding(.leading,16).padding(.trailing,viewer ? 16 : 60).padding(.bottom,viewer ? 110 : 12)
                 .transition(reduced ? .opacity : .move(edge:.bottom).combined(with:.opacity))
             }
-        }.animation(.snappy(duration:0.25),value:stickers.note)
+        }
+        .animation(.snappy(duration:0.25),value:stickers.note)
+        .background {
+            Color.clear.fullScreenCover(isPresented:Binding(get:{ mine && maker.cut != nil },set:{ if !$0, mine, maker.cut != nil { maker.stop() } })) { StickerCut() }
+        }
+        .onAppear { if viewer { maker.viewers.insert(id) } else { maker.chats.insert(id) } }
+        .onDisappear { maker.viewers.remove(id); maker.chats.remove(id) }
     }
 }

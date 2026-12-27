@@ -53,7 +53,7 @@ enum SmallPicture {
         }.value
     }
 
-    static func jpeg(_ image: CGImage, _ side: CGFloat) -> Data {
+    static func jpeg(_ image: CGImage, _ side: CGFloat, quality: CGFloat = 0.7) -> Data {
         let scale = min(1,side / CGFloat(max(image.width,image.height,1)))
         let size = CGSize(width:max(1,floor(CGFloat(image.width) * scale)),height:max(1,floor(CGFloat(image.height) * scale)))
         let format = UIGraphicsImageRendererFormat()
@@ -61,7 +61,7 @@ enum SmallPicture {
         format.opaque = true
         format.preferredRange = .standard
         // White, as in the chat, where the picture is see-through.
-        return UIGraphicsImageRenderer(size:size,format:format).jpegData(withCompressionQuality:0.7) { context in
+        return UIGraphicsImageRenderer(size:size,format:format).jpegData(withCompressionQuality:quality) { context in
             UIColor.white.setFill()
             context.fill(CGRect(origin:.zero,size:size))
             UIImage(cgImage:image).draw(in:CGRect(origin:.zero,size:size))

@@ -18,6 +18,8 @@ struct HistoryRow: Identifiable {
     var place = RowPlacing.alone
     /// The first message that was new when the chat was opened.
     var startsNew = false
+    /// The messages up to here that weren’t sent, on the last row of them.
+    var unsent = [JSON]()
     var item: JSON { items[0] }
 
     /// Oldest first, as the messages come.
@@ -45,6 +47,11 @@ struct HistoryRow: Identifiable {
             rows.append(HistoryRow(id:photos[0].text("item_id"),items:photos,startsNew:photos.contains { $0.text("item_id") == new }))
         }
         placeAll(&rows)
+        var unsent = [JSON]()
+        for at in rows.indices {
+            unsent += rows[at].items.filter(MessageEnd.failed)
+            if !unsent.isEmpty, at == rows.count - 1 || !rows[at + 1].items.contains(where:MessageEnd.failed) { rows[at].unsent = unsent; unsent = [] }
+        }
         return rows
     }
 
@@ -106,7 +113,9 @@ struct HistoryRow: Identifiable {
     }
 
     /// About how high it will be, until it was drawn.
-    var guess: CGFloat {
+    var guess: CGFloat { drawn + (unsent.isEmpty ? 0 : 38) }
+
+    private var drawn: CGFloat {
         if items.count > 1 { return 330 }
         switch item.text("kind") {
         case "message":

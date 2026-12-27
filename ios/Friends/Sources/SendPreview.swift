@@ -16,6 +16,8 @@ struct SendPreview: View {
     let ready: Bool
     /// Whether whoever gets the words sees bold ones as such. In other apps they would read the signs.
     let styles: Bool
+    /// Whether photos go out as they are. Nil where they always do.
+    let original: Binding<Bool>?
     let send: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -31,7 +33,8 @@ struct SendPreview: View {
     /// `file`: the photo it is made from, which isn’t what the draft has once it was changed before.
     private struct Editing { let id: String; let file: PendingMedia; let before: PhotoEdit; let drawing: Bool; let photo: EditedPhoto }
 
-    init(start: PreviewStart, pictures: Binding<[PastedPicture]>, words: Binding<String>, title: String, ready: Bool, styles: Bool = false, send: @escaping () -> Void) {
+    init(start: PreviewStart, pictures: Binding<[PastedPicture]>, words: Binding<String>, title: String, ready: Bool, styles: Bool = false, original: Binding<Bool>? = nil, send: @escaping () -> Void) {
+        self.original = original
         self.styles = styles
         self.start = start
         _pictures = pictures
@@ -106,6 +109,10 @@ struct SendPreview: View {
                 Text("\(start.missing) of the chosen items couldn’t be opened.").shown().font(.footnote).foregroundStyle(.secondary)
             }
             if pictures.count > 1 { row }
+            if let original, pictures.contains(where:{ $0.changeable && LinkedPhoto.canShrink($0.url) }) {
+                Toggle(words:"Original",isOn:original).fixedSize().frame(maxWidth:.infinity,minHeight:36,alignment:.trailing).padding(.horizontal,14)
+                    .accessibilityHint("Sends photos in full quality")
+            }
             HStack(alignment:.bottom,spacing:6) {
                 TextField("Add a message",text:$words,axis:.vertical).background(PicturePaste(use:nil,styles:styles)).focused($writing)
                     .autocorrectionDisabled().lineLimit(1...5).padding(.horizontal,14).padding(.vertical,9)

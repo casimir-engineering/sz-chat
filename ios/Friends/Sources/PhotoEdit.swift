@@ -46,6 +46,13 @@ struct PhotoEdit: Equatable {
         crop.origin.x = 1 - crop.maxX
     }
 
+    /// The largest square in the middle of what is left of the photo.
+    mutating func makeSquare(_ photo: CGSize) {
+        let all = size(photo)
+        let side = min(all.width * crop.width,all.height * crop.height)
+        crop = CGRect(x:crop.midX - side / all.width / 2,y:crop.midY - side / all.height / 2,width:side / all.width,height:side / all.height)
+    }
+
     func size(_ photo: CGSize) -> CGSize { turns % 2 == 0 ? photo : CGSize(width:photo.height,height:photo.width) }
 
     /// From the photo as it was taken to the turned one.
@@ -64,6 +71,8 @@ final class EditedPhoto {
     /// The photo in blocks too large to read anything in.
     let blocks: CGImage
     var size: CGSize { CGSize(width:image.width,height:image.height) }
+    /// It can be clear in places.
+    var clear: Bool { ![.none,.noneSkipFirst,.noneSkipLast].contains(image.alphaInfo) }
 
     init?(_ file: URL, side: CGFloat) {
         guard let image = SmallPicture.photo(file,side), let blocks = SmallPicture.photo(file,28) else { return nil }
@@ -105,6 +114,29 @@ final class EditedPhoto {
         }
     }
 
+    /// At most `side` wide and high, and without anything else of the photo: PNG where it is clear in places, else JPEG.
+    /// Slow, so not for the main queue.
+    func sticker(_ edit: PhotoEdit, side: CGFloat) -> (bytes: Data, clear: Bool) {
+        let turned = edit.size(size)
+        let area = CGRect(x:edit.crop.minX * turned.width,y:edit.crop.minY * turned.height,
+                          width:edit.crop.width * turned.width,height:edit.crop.height * turned.height)
+        let scale = min(1,side / max(area.width,area.height,1))
+        let out = CGSize(width:max(1,(area.width * scale).rounded(.down)),height:max(1,(area.height * scale).rounded(.down)))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = !clear
+        format.preferredRange = .standard
+        let made = UIGraphicsImageRenderer(size:out,format:format).image { made in
+            let context = made.cgContext
+            context.interpolationQuality = .high
+            context.concatenate(edit.turned(size).concatenating(CGAffineTransform(translationX:-area.minX,y:-area.minY))
+                .concatenating(CGAffineTransform(scaleX:out.width / area.width,y:out.height / area.height)))
+            UIImage(cgImage:image).draw(in:CGRect(origin:.zero,size:size))
+        }
+        if clear, made.seesThrough, let bytes = made.pngData() { return (bytes,true) }
+        return (made.jpegData(compressionQuality:0.9) ?? Data(),false)
+    }
+
     func draw(_ context: GraphicsContext, _ edit: PhotoEdit, _ place: CGAffineTransform, _ lines: [PhotoLine]) {
         var context = context
         context.concatenate(edit.turned(size).concatenating(place))
@@ -139,5 +171,20 @@ struct PhotoSpot {
         transform = CGAffineTransform(translationX:-part.minX * from.width,y:-part.minY * from.height)
             .concatenating(CGAffineTransform(scaleX:scale,y:scale))
             .concatenating(CGAffineTransform(translationX:area.minX,y:area.minY))
+    }
+}
+
+private extension UIImage {
+    /// Whether any spot is clear, also only a little.
+    var seesThrough: Bool {
+        guard let picture = cgImage else { return false }
+        var solid = [UInt8](repeating:0,count:picture.width * picture.height)
+        let drawn = solid.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data:bytes.baseAddress,width:picture.width,height:picture.height,bitsPerComponent:8,bytesPerRow:picture.width,
+                                          space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.alphaOnly.rawValue) else { return false }
+            context.draw(picture,in:CGRect(x:0,y:0,width:picture.width,height:picture.height))
+            return true
+        }
+        return !drawn || solid.contains { $0 < 250 }
     }
 }

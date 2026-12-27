@@ -92,6 +92,9 @@ struct StickerPanel: View {
     @State private var sight = [String]()
     /// One in sight has been empty for a while.
     @State private var late = false
+    @State private var photos = false
+    @State private var files = false
+    @ObservedObject private var core = Friends.shared
     @Environment(\.scenePhase) private var phase
 
     private var missing: Bool { !sight.isEmpty && stickers.all.contains { $0.path == nil && sight.contains($0.id) } }
@@ -112,9 +115,15 @@ struct StickerPanel: View {
                 }
             }.padding(.horizontal,8)
             if stickers.loaded && stickers.all.isEmpty {
-                Words("Hold a sticker in a chat and choose “Add to my stickers”. You’ll have it here on all your devices.")
-                    .foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal,32)
-                    .frame(maxWidth:.infinity,maxHeight:.infinity)
+                ScrollView {
+                    VStack(spacing:10) {
+                        if core.makesStickers { NewStickerButton(photos:{ photos = true },files:{ files = true }).frame(width:84,height:84) }
+                        Group {
+                            if core.makesStickers { Words("Make stickers from your photos and GIFs, or hold a picture in a chat and choose “Add to stickers”. You’ll have them here on all your devices.") }
+                            else { Words("Hold a sticker in a chat and choose “Add to stickers”. You’ll have it here on all your devices.") }
+                        }.foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal,32)
+                    }.frame(maxWidth:.infinity).padding(.vertical,8)
+                }.scrollBounceBehavior(.basedOnSize).defaultScrollAnchor(.center)
             } else if stickers.failed && !stickers.loaded {
                 VStack(spacing:8) {
                     Words("Couldn’t load your stickers.").foregroundStyle(.secondary)
@@ -126,7 +135,8 @@ struct StickerPanel: View {
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .fixedSize(horizontal:false,vertical:true).padding(.horizontal,16).padding(.bottom,8)
                 }
-                StickerGrid(recent:recent,all:stickers.all,moving:moving,send:send,remove:{ stickers.remove($0) },
+                StickerGrid(recent:recent,all:stickers.all,moving:moving,makes:core.makesStickers && !moving,
+                            photos:{ photos = true },files:{ files = true },send:send,remove:{ stickers.remove($0) },
                             move:{ moving = true },place:{ stickers.move($0,to:$1) },
                             see:{ ids in
                                 sight = ids
@@ -135,6 +145,7 @@ struct StickerPanel: View {
             }
         }
         .frame(height:height)
+        .modifier(StickerSources(photos:$photos,files:$files))
         .onAppear {
             height = KeyboardSpace.height
             foot = KeyboardSpace.foot
@@ -201,10 +212,16 @@ private struct StickerCell: View {
 private struct StickerGrid: UIViewRepresentable {
     enum Part: Hashable { case recent, own }
     struct Place: Hashable { let part: Part; let id: String }
+    /// The first place of all, which is no sticker.
+    static let new = ""
 
     let recent: [OwnSticker]
     var all: [OwnSticker]
     let moving: Bool
+    /// New ones can be made.
+    let makes: Bool
+    let photos: () -> Void
+    let files: () -> Void
     let send: (OwnSticker) -> Void
     let remove: (String) -> Void
     let move: () -> Void
@@ -330,6 +347,9 @@ private struct StickerGrid: UIViewRepresentable {
                 rows.appendSections([.own])
                 rows.appendItems(now.all.map { Place(part:.own,id:$0.id) },toSection:.own)
             }
+            if now.makes, let first = rows.sectionIdentifiers.first, let before = rows.itemIdentifiers(inSection:first).first {
+                rows.insertItems([Place(part:first,id:StickerGrid.new)],beforeItem:before)
+            }
             // How many there are is part of each one’s name.
             let old = source.snapshot()
             let there = Set(old.itemIdentifiers)
@@ -346,7 +366,7 @@ private struct StickerGrid: UIViewRepresentable {
             guard let grid, grid.window != nil else { return }
             grid.layoutIfNeeded()
             var seen = Set<String>()
-            let ids = grid.indexPathsForVisibleItems.sorted().compactMap { source.itemIdentifier(for:$0)?.id }.filter { seen.insert($0).inserted }
+            let ids = grid.indexPathsForVisibleItems.sorted().compactMap { source.itemIdentifier(for:$0)?.id }.filter { $0 != StickerGrid.new && seen.insert($0).inserted }
             guard ids != sight else { return }
             sight = ids
             now.see(ids)
@@ -358,6 +378,15 @@ private struct StickerGrid: UIViewRepresentable {
         func scrollViewDidScrollToTop(_ scroll: UIScrollView) { look() }
 
         private func fill(_ cell: UICollectionViewCell, _ place: Place) {
+            if place.id == StickerGrid.new {
+                cell.configurationUpdateHandler = nil
+                cell.contentConfiguration = UIHostingConfiguration {
+                    NewStickerButton(photos:{ [weak self] in self?.now.photos() },files:{ [weak self] in self?.now.files() }).ignoresSafeArea()
+                }.margins(.all,0)
+                cell.isAccessibilityElement = false
+                cell.accessibilityCustomActions = nil
+                return
+            }
             guard let sticker = known[place.id] else { return }
             let moving = now.moving
             cell.configurationUpdateHandler = { cell,state in

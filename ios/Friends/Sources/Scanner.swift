@@ -4,11 +4,12 @@ import SwiftUI
 import VisionKit
 
 extension View {
-    func scanButton(_ here: Bool = true) -> some View {
+    /// `app`: to add an app. A code of any other kind is then most likely the wrong one of two.
+    func scanButton(_ here: Bool = true, app: Bool = false) -> some View {
         toolbar {
             if here {
                 ToolbarItem(placement:.topBarTrailing) {
-                    Button { Friends.shared.scanning = true } label: {
+                    Button { Friends.shared.scanningApp = app; Friends.shared.scanning = true } label: {
                         Label("Scan QR code",systemImage:"qrcode.viewfinder").shown()
                     }
                 }
@@ -31,6 +32,7 @@ struct Scanner: View {
     var opened: OpenedLink?
     /// Opened on this friend’s page, to check that it is really them.
     var friend: (id: String, name: String)?
+    var app = false
     var finish: (ScanTarget) -> Void = { _ in }
     @EnvironmentObject private var core: Friends
     @Environment(\.dismiss) private var dismiss
@@ -52,6 +54,7 @@ struct Scanner: View {
             Group {
                 switch code {
                 case .app, .channel: if core.ready { question } else { ProgressView() }
+                case .link where foreign, .unknown where foreign: Color.clear
                 case .link(let url): link(url)
                 case .unknown(let text): unknown(text)
                 case .friend, nil: if let check { found(check) } else if opened == nil { camera }
@@ -73,9 +76,21 @@ struct Scanner: View {
             default: code = .unknown("")
             }
         }
+        .alert("This code is for another app",isPresented:Binding(get:{ foreign },set:{ if !$0 { restart() } })) {
+            Button("OK") {}
+        } message: { Text("Scan the code for SZ Chat on your computer.") }
         .onChange(of:phase) { _,value in if value == .background && code == nil { dismiss() } }
         .onChange(of:core.appRevision) { _,_ in openConnected() }
         .task(id:photo) { await readPhoto() }
+    }
+
+    /// While an app is being added, a link or a code SZ Chat doesn’t know isn’t offered to open or copy.
+    private var foreign: Bool {
+        guard app else { return false }
+        switch code {
+        case .link, .unknown: return true
+        default: return false
+        }
     }
 
     private func take(_ text: String, camera: Bool) {
@@ -221,7 +236,7 @@ struct Scanner: View {
             if core.supportsLinkedChats {
                 if ended { Text(opened == nil ? "Show a new code there, then scan it." : "Get a new code there.") }
                 else if opened == nil && connecting && status != .accepted && status != .connected { Words("Keep its code on screen until this finishes.") }
-                else if !connecting && !failed { Words("Its chats will appear in SZ Chat.") }
+                else if !connecting && !failed { Words("Its chats will have their own tab. You can read and answer them here.") }
             }
         } actions: {
             if core.supportsLinkedChats {

@@ -2,7 +2,7 @@ name: SZMessenger
 settings:
   base:
     MARKETING_VERSION: "0.5.0"
-    CURRENT_PROJECT_VERSION: "81"
+    CURRENT_PROJECT_VERSION: "84"
 options:
   deploymentTarget:
     iOS: "17.0"
@@ -56,7 +56,7 @@ targets:
         NSFaceIDUsageDescription: Unlock SZ Chat with your face.
         NSMicrophoneUsageDescription: Record voice messages and videos, or speak during a call you place or accept.
         NSSpeechRecognitionUsageDescription: Shows voice messages as text when you tap Show text.
-        NSLocalNetworkUsageDescription: Discover friends on your network to share messages and files directly.
+        NSLocalNetworkUsageDescription: SZ Chat finds your friends’ devices and your own computer on this network. Messages and files then go directly, and older messages can be copied to your computer.
         NSBonjourServices: ["_szfriends._tcp"]
         NSBluetoothAlwaysUsageDescription: Reach nearby friends and relay encrypted messages over Bluetooth.
   SZChatUITests:

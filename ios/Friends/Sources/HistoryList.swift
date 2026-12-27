@@ -146,7 +146,8 @@ struct HistoryBlock: Identifiable {
     }
 
     private static func same(_ a: HistoryRow, _ b: HistoryRow) -> Bool {
-        a.place == b.place && a.startsNew == b.startsNew && a.items.count == b.items.count && zip(a.items,b.items).allSatisfy { NSDictionary(dictionary:$0).isEqual(to:$1) }
+        a.place == b.place && a.startsNew == b.startsNew && a.items.count == b.items.count && a.unsent.count == b.unsent.count
+            && zip(a.items + a.unsent,b.items + b.unsent).allSatisfy { NSDictionary(dictionary:$0).isEqual(to:$1) }
     }
 
     /// Which blocks have to be there in the very first frame, or for a jump.

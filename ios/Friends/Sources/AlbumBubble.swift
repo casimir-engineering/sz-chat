@@ -100,6 +100,7 @@ struct AlbumPhoto: View {
     let item: JSON
     /// Nil while messages aren’t being selected.
     var picked: Bool?
+    var delete: (() -> Void)?
     @State private var preview = false
     @State private var glimpse = false
     @State private var picture: UIImage?
@@ -123,7 +124,6 @@ struct AlbumPhoto: View {
             Color.secondary.opacity(0.15)
                 .overlay { if let shown = picture ?? message.path.flatMap(BubblePictures.cached) ?? small { Image(uiImage:shown).resizable().scaledToFill() } }
                 .overlay { sign(state) }
-                .overlay { if MessageEnd.failed(item) { FailedSign() } }
                 .overlay(alignment:.bottomLeading) { reactions }
                 .overlay { if picked == true { Color.accentColor.opacity(0.3) } }
                 .modifier(JumpMark(on:item.flag("highlighted"),strength:0.3,corner:0))
@@ -143,6 +143,7 @@ struct AlbumPhoto: View {
         }
         .opensFile($preview,path:message.path,name:message.name)
         .opensGlimpse($glimpse,path:item.object("thumbnail").text("path"),name:message.name)
+        .overlay { if MessageEnd.failed(item) { FailedSign(item:item,delete:delete) } }
     }
 
     private func tap() {

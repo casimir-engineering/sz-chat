@@ -31,7 +31,7 @@ struct ComingPicture: View {
             VStack(spacing:8) {
                 if kind == "video" { Image(systemName:"play.fill").shown().font(.title).foregroundStyle(.secondary) }
                 if !label.isEmpty { Text(verbatim:label).font(.caption).foregroundStyle(.secondary) }
-                if failed && again != nil { Words("Try again").font(.caption.bold()).foregroundStyle(.tint) }
+                if failed && again != nil { AgainLabel().font(.footnote.bold()) }
             }.multilineTextAlignment(.center).padding(6)
         }
             .frame(width:size.width,height:size.height).contentShape(Rectangle())

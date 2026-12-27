@@ -10,7 +10,7 @@ enum MediaPlace {
         if PrivateMedia.videos.contains(ext) { return (try? video(file)) != nil && !placed(file) }
         // Has no such notes.
         if ext == "gif" { return true }
-        guard named(file) else { return true }
+        guard named(file) || worded(file) else { return true }
         if ["heic","heif"].contains(ext) { try? blank(file) } else { photo(file) }
         return !named(file)
     }
@@ -25,13 +25,35 @@ enum MediaPlace {
         }
     }
 
+    /// A town or a street in words, which some programs add. Only asked where all notes can go.
+    private static func worded(_ file: URL) -> Bool {
+        guard let source = CGImageSourceCreateWithURL(file as CFURL,nil), CGImageSourceGetType(source) as String? == "public.jpeg",
+              let notes = CGImageSourceCopyMetadataAtIndex(source,0,nil) else { return false }
+        var found = false
+        CGImageMetadataEnumerateTagsUsingBlock(notes,nil,nil) { path,_ in
+            found = ["GPS","Location","City","State","Country"].contains { (path as String).contains($0) }
+            return !found
+        }
+        return found
+    }
+
+    /// All notes go, for a place can stand in many of them. Only the one that says which side is up stays.
     private static func photo(_ file: URL) {
-        let copy = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at:copy) }
-        guard let source = CGImageSourceCreateWithURL(file as CFURL,nil), let type = CGImageSourceGetType(source),
-              let target = CGImageDestinationCreateWithURL(copy as CFURL,type,1,nil),
-              CGImageDestinationCopyImageSource(target,source,[kCGImageMetadataShouldExcludeGPS:true] as CFDictionary,nil) else { return }
-        _ = try? FileManager.default.replaceItemAt(file,withItemAt:copy)
+        guard let source = CGImageSourceCreateWithURL(file as CFURL,nil), let type = CGImageSourceGetType(source) else { return }
+        func change(_ how: [CFString:Any]) {
+            let copy = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at:copy) }
+            guard let target = CGImageDestinationCreateWithURL(copy as CFURL,type,1,nil),
+                  CGImageDestinationCopyImageSource(target,source,how as CFDictionary,nil) else { return }
+            _ = try? FileManager.default.replaceItemAt(file,withItemAt:copy)
+        }
+        let kept = CGImageMetadataCreateMutable(), up = "tiff:Orientation" as CFString
+        if let notes = CGImageSourceCopyMetadataAtIndex(source,0,nil), let tag = CGImageMetadataCopyTagWithPath(notes,nil,up) {
+            CGImageMetadataSetTagWithPath(kept,nil,up,tag)
+        }
+        change([kCGImageDestinationMetadata:kept])
+        // Some kinds of picture keep the place that way.
+        if named(file) { change([kCGImageMetadataShouldExcludeGPS:true]) }
     }
 
     /// iOS writes a photo of this kind only by making its picture anew. Its notes are a small part of the file, so the

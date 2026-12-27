@@ -144,6 +144,7 @@ struct MediaViewer: View {
         .overlay { if controls, pulled == 0, here, page?.video == true, film.player != nil { FilmButton(film:film) } }
         .overlay(alignment:.top) { if controls, pulled == 0, here { top } }
         .overlay(alignment:.bottom) { if controls, pulled == 0, here { bottom } }
+        .modifier(StickerNote(viewer:true))
         .statusBarHidden(!controls)
         .overlay { if phase != .active { Color(uiColor:.systemBackground).ignoresSafeArea() } }
         .screenMark("Photo")
@@ -305,6 +306,10 @@ struct MediaViewer: View {
                 if let item = page?.item, !core.chat.text("conversation_id").isEmpty {
                     control("Forward","arrowshape.turn.up.right") { film.pause(); forwarding = ForwardBatch([item]) }
                 }
+                if let item = page?.item, StickerMaker.can(item) {
+                    let path = current
+                    control("Add to stickers","plus.circle") { StickerMaker.shared.make([.message(path)]) }
+                }
                 if page?.video == false { 
                     control("Text & QR","text.viewfinder") { touched = touched == current ? nil : current }.disabled(pictures[current] == nil)
                         .foregroundStyle(touched == current ? AnyShapeStyle(.yellow) : AnyShapeStyle(.white))
@@ -332,7 +337,7 @@ struct MediaViewer: View {
             VStack(spacing:5) {
                 Image(systemName:icon).shown().font(.title3).frame(height:26)
                 Words(title).font(.caption).multilineTextAlignment(.center)
-            }.frame(maxWidth:.infinity,minHeight:54).contentShape(Rectangle())
+            }.frame(maxWidth:.infinity,minHeight:54,alignment:.top).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
 }

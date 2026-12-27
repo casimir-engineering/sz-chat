@@ -110,6 +110,8 @@ struct Chat: View {
     @StateObject var typing = TypingNotice()
     @State var importing = false
     @State var pasted: [PastedPicture] = []
+    /// The photos of this message go to a linked app in full quality.
+    @State var original = false
     @State var sending = false
     /// The person’s stickers are where the keyboard was.
     @State var stickersOpen = false
@@ -434,10 +436,12 @@ struct Chat: View {
         case .react(let emoji): run("react",key,["emoji":emoji])
         case .edit: editing = (key,message.body,[]); focused = true
         case .recall: goes = beginning(item); recalling = item
+        case .again: SendAgain.shared.send([item])
         case .delete: goes = beginning(item); deleting = [key]
         case .decline: core.call("decline_offer",["transfer_id":item.text("transfer_id")])
         case .stop: core.call("cancel_transfer",["transfer_id":item.text("transfer_id")])
         case .sticker(let sticker, let on): Stickers.shared.keep(sticker,on)
+        case .makeSticker(let path): StickerMaker.shared.make([.message(path)])
         case .mark(let done): if done { marking = item } else { core.mark(item,done:false,in:id) }
         }
     }
@@ -511,7 +515,7 @@ struct Chat: View {
                 }) { item in
                     let key = item.text("item_id")
                     let at = row.items.firstIndex { $0.text("item_id") == key } ?? 0
-                    let photo = AlbumPhoto(item:item,picked:look.picked?[at])
+                    let photo = AlbumPhoto(item:item,picked:look.picked?[at],delete:look.features.deleteMessage ? { act(.delete,item) } : nil)
                     if look.picked != nil { Button { pick(key) } label: { photo.allowsHitTesting(false) }.buttonStyle(.plain).accessibilityAddTraits(look.picked?[at] == true ? .isSelected : []) }
                     else { photo.modifier(touches(item,look,alone:false)) }
                 }.modifier(RowMenu(menu:{ nil },reply:look.picked == nil && !look.editing && look.canWrite && MessageMenu.replies(first,look.features) ? { reply(first) } : nil))
@@ -522,6 +526,7 @@ struct Chat: View {
                     .modifier(touches(row.item,look))
             }
         }.padding(.top,row.place.isFirst ? 7 : 2)
+        if !row.unsent.isEmpty { UnsentLine(items:row.unsent).padding(.top,3).allowsHitTesting(look.picked == nil) }
     }
 
     /// The menu, swiping to answer and tapping twice.
@@ -560,12 +565,12 @@ struct Chat: View {
         let key = item.text("item_id")
         let shown = askedFor.contains(key) && item.object("translation").text("state") == "waiting"
             ? item.merging(["translation":["state":"waiting","asked":true]]) { _,new in new } : item
-        let bubble = MessageBubble(item:shown,chat:LinkedChat.outside(id) || GroupChat.rawID(id) != nil ? nil : id,
+        let bubble = MessageBubble(item:shown,chat:LinkedChat.outside(id) || GroupChat.rawID(id) != nil ? nil : id,linked:LinkedChat.isRef(id),
                                    react:features.react ? { run("react",key,["emoji":$0]) } : nil,
                                    quotes:look.picked == nil ? quotes(look) : nil,openSender:sender(item),
                                    resolveCard:{ run("resolve_card",key) },load:{ run("load_item",key) },
                                    original:look.original,translated:look.translated,quoteWords:look.quote,translation:{ translated($0,key) },
-                                   answer:answer,showDone:{ asked = item },place:place)
+                                   answer:answer,showDone:{ asked = item },delete:features.deleteMessage ? { act(.delete,item) } : nil,place:place)
         if let active = look.picked?.first {
             Button { pick(key) } label: {
                 HStack {
@@ -584,11 +589,17 @@ struct Chat: View {
             else if onlyOpen { ContentUnavailableView("Everything is done",systemImage:"checkmark.circle").shown() }
             else if LinkedChat.isRef(id) {
                 let name = data.object("app").text("name")
-                ContentUnavailableView {
+                if let app = core.linkedApps.first(where:{ LinkedChat.inApp(id,$0.id) }), core.older(app.id)?.canStart == true {
+                    ContentUnavailableView {
+                        Label("No older messages here yet",systemImage:"bubble.left").shown()
+                    } description: { Words("If your phone has some, you can bring them.") } actions: {
+                        Button(words:"Bring older messages") { core.bringing = OlderStart(app:app.id,chat:id) }
+                    }
+                } else { ContentUnavailableView {
                     Label("No messages here yet",systemImage:"bubble.left").shown()
                 } description: {
                     Text(verbatim:"New messages appear here. Older ones may not be here yet" + (name.isEmpty ? "." : ": look for them in \(name).")).shown()
-                }
+                } }
             }
             else { ContentUnavailableView("No messages yet",systemImage:"bubble.left").shown() }
         }
@@ -756,8 +767,10 @@ struct Chat: View {
                         Image(systemName:"bell.slash.fill").shown().font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Muted")
                     }
                 }
+                if core.waitsForConnection(id) {
+                    Words("Waiting for connection…").lineLimit(1).font(.caption).foregroundStyle(.secondary)
                 // Between friends the place of the line stays, so the name doesn’t move when it comes.
-                if ChatFeatures(data,id:id).contact || !data.object("presence").isEmpty || !header.text("subtitle").isEmpty || !Route(header.object("route")).indicators.isEmpty {
+                } else if ChatFeatures(data,id:id).contact || !data.object("presence").isEmpty || !header.text("subtitle").isEmpty || !Route(header.object("route")).indicators.isEmpty {
                     HStack(spacing: 5) {
                         let now = data.object("presence")
                         if let label = now.text("label").nonempty {

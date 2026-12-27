@@ -36,7 +36,7 @@ struct TabCode: View {
     }
 
     /// Black on white with a white edge of four modules, or many cameras don’t find it.
-    private static func picture(_ text: String) -> UIImage? {
+    static func picture(_ text: String) -> UIImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
         filter.correctionLevel = "M"

@@ -39,8 +39,16 @@ enum ChannelChat {
     }
 
     /// The copies of photos on their way to a channel, as small as it takes them and without their place and camera
-    /// details. Nil if one of them can’t be opened. Other chats get the files as they are.
-    static func fitting(_ files: [JSON], for chat: String, done: @escaping ([JSON]?) -> Void) {
+    /// details. Nil if one of them can’t be opened. For a linked app they are made smaller as [photos] says. Chats
+    /// between friends get the files as they are.
+    static func fitting(_ files: [JSON], for chat: String, photos: LinkedPhoto.Way = .smaller, done: @escaping ([JSON]?) -> Void) {
+        if LinkedChat.isRef(chat), photos != .file, files.contains(where:{ PrivateMedia.photos.contains(URL(fileURLWithPath:$0.text("path")).pathExtension.lowercased()) }) {
+            DispatchQueue.global(qos:.userInitiated).async {
+                let made = LinkedPhoto.made(files,photos)
+                DispatchQueue.main.async { done(made) }
+            }
+            return
+        }
         guard isRef(chat), !files.isEmpty else { done(files); return }
         DispatchQueue.global(qos:.userInitiated).async {
             let made = files.map { file -> JSON? in

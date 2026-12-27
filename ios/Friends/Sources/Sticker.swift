@@ -25,7 +25,9 @@ final class StickerFilm: @unchecked Sendable {
             kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:side] as CFDictionary).map { UIImage(cgImage:$0) }
     }
 
-    func pause(_ index: Int) -> Double {
+    func pause(_ index: Int) -> Double { Self.pause(source,index) }
+
+    static func pause(_ source: CGImageSource, _ index: Int) -> Double {
         let info = CGImageSourceCopyPropertiesAtIndex(source,index,nil) as? [CFString:Any] ?? [:]
         let kinds: [(CFString,CFString)] = [(kCGImagePropertyGIFDictionary,kCGImagePropertyGIFUnclampedDelayTime),
                                             (kCGImagePropertyWebPDictionary,kCGImagePropertyWebPUnclampedDelayTime),

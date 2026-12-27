@@ -245,7 +245,7 @@ extension Chat {
             }
             // A picture alone can be an answer too.
             guard empty && value.quote.isEmpty else { send(value,with:files,done:{ drop(pictures) }); return }
-            core.sendFiles(files,to:id,token:UUID().uuidString) {
+            core.sendFiles(files,to:id,token:UUID().uuidString,photos:original ? .original : .smaller) {
                 drop(pictures)
                 sending = false
                 if followingLatest { latestRequest += 1 }
@@ -258,7 +258,7 @@ extension Chat {
     private func send(_ value: Draft, with files: [JSON] = [], done: @escaping () -> Void = {}) {
         sending = true
         latestRequest += 1
-        ChannelChat.fitting(files,for:id) { files in
+        ChannelChat.fitting(files,for:id,photos:original ? .original : .smaller) { files in
             guard let files else { sending = false; core.notice = ChannelChat.unreadable; return }
             deliver(value,with:files,done:done)
         }
@@ -325,9 +325,11 @@ extension Chat {
             attach.given = nil
             Task { await take(given.source) }
         }
+        // Asked anew for the next ones.
+        .onChange(of:pasted.isEmpty) { _,empty in if empty { original = false } }
         .fullScreenCover(item:$attach.looking) { start in
             SendPreview(start:start,pictures:$pasted,words:Binding(get:{ draft.body },set:{ revise(body:$0) }),
-                        title:core.chat.object("header").text("title"),ready:!sending && !filling && !pasted.isEmpty,styles:features.styles) {
+                        title:core.chat.object("header").text("title"),ready:!sending && !filling && !pasted.isEmpty,styles:features.styles,original:LinkedChat.isRef(id) ? $original : nil) {
                 guard attach.looking != nil else { return }
                 attach.looking = nil
                 Task { await ScreenCover.settled(); submit() }

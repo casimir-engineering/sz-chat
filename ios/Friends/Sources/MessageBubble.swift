@@ -170,6 +170,8 @@ struct MessageBubble: View {
     let item: JSON
     /// The private chat it is in, for the text of its voice messages.
     var chat: String?
+    /// In the chat of a linked app.
+    var linked = false
     var react: ((String) -> Void)?
     var quotes: QuoteTaps?
     var openSender: (() -> Void)?
@@ -187,6 +189,8 @@ struct MessageBubble: View {
     /// Writes to somebody who sent feedback.
     var answer: ((FeedbackSender) -> Void)?
     var showDone: (() -> Void)?
+    /// Asks whether to delete it. For one that wasn’t sent.
+    var delete: (() -> Void)?
     /// Among those that the same person sent in a row.
     var place = RowPlacing.alone
     @State private var preview = false
@@ -197,6 +201,7 @@ struct MessageBubble: View {
 
     var body: some View {
         if HistoryLine.shows(item) { HistoryLine(item:item,chat:chat) }
+        else if linked, outgoing || MessageContent(item).sender.isEmpty, let call = SpokenCall.shown(item) { CallLine(item:call,chat:nil).padding(.horizontal,8) }
         else {
             let message = MessageContent(item)
             let end = MessageEnd(item,state:state(message))
@@ -204,7 +209,7 @@ struct MessageBubble: View {
             let large = message.isFile || SharedCard(item) != nil ? nil : LargeEmoji.size(message.body)
             let bare = message.sticker || large != nil && message.quote.isEmpty
             let inside = !bare && large == nil && endsInWords(message) && end.isShort && !end.isEmpty
-            BubbleRow(outgoing:outgoing,place:place,item:named ? item : nil,openSender:openSender,failed:MessageEnd.failed(item),bare:bare) {
+            BubbleRow(outgoing:outgoing,place:place,item:named ? item : nil,openSender:openSender,failed:MessageEnd.failed(item) ? FailedSign(item:item,delete:delete) : nil,bare:bare) {
                 VStack(alignment: .leading, spacing: 4) {
                     if named && place.isFirst {
                         SenderName(name:message.sender,open:openSender)
@@ -310,6 +315,7 @@ struct MessageBubble: View {
 
     /// The buttons a file doesn’t need: a tap on its place gets it, the rest is in the menu of the message.
     private func covered(_ message: MessageContent) -> Set<String> {
+        if MessageEnd.failed(item) { return ["retry_item"] }
         guard message.isFile, arrival != nil, shows(message) else { return [] }
         return ["accept_offer","decline_offer","cancel_transfer"]
     }
@@ -376,7 +382,7 @@ struct BubbleRow<Content: View>: View {
     /// The message whose writer is shown beside it. Nil where that is clear.
     let item: JSON?
     var openSender: (() -> Void)?
-    var failed = false
+    var failed: FailedSign?
     /// Without a ground.
     var bare = false
     @ViewBuilder let content: () -> Content
@@ -387,7 +393,7 @@ struct BubbleRow<Content: View>: View {
         HStack(alignment:.bottom,spacing:0) {
             if outgoing {
                 Spacer(minLength:38)
-                if failed { FailedSign().padding(.bottom,6).padding(.trailing,2) }
+                if let failed { failed.padding(.bottom,6).padding(.trailing,2) }
             } else if let item {
                 if place.isLast { SenderFace(item:item,open:openSender) } else { Color.clear.frame(width:SenderFace.side,height:1) }
             }

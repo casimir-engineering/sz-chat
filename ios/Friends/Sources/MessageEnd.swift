@@ -17,6 +17,15 @@ struct MessageEnd {
     /// Whether an own message didn't arrive and nothing more is tried.
     static func failed(_ item: JSON) -> Bool { item.text("direction") == "out" && outcome(item) == "failed" && !left(item) }
 
+    /// Why, or only that it wasn’t sent.
+    static func why(_ item: JSON) -> String {
+        let said = item.object("status").text("label").nonempty ?? item.text("status_label")
+        if ["","Not delivered","Failed"].contains(said) { return "Not sent" }
+        // Then comes what the linked app says of it.
+        let start = "Not sent · "
+        return said.hasPrefix(start) ? String(said.dropFirst(start.count)) : said
+    }
+
     private static func left(_ item: JSON) -> Bool { item.flag("sent") || item.object("status").flag("sent") }
 
     static func sign(_ item: JSON) -> Sign? {
@@ -62,7 +71,8 @@ struct MessageEnd {
     /// [state]: what the library says about it in words.
     init(_ item: JSON, state: String) {
         sign = Self.sign(item)
-        let said = sign == nil || Self.waits(item) ? state : ""
+        // That it wasn’t sent stands below the message.
+        let said = !Self.failed(item) && (sign == nil || Self.waits(item)) ? state : ""
         words = [(item.flag("edited") ? "Edited" : "","Edited"),(said,said),(Self.time(item),"")].filter { !$0.0.isEmpty }
         meaning = Self.meaning(item) ?? Self.words(sign)
     }
@@ -128,12 +138,5 @@ struct MessageEnd {
                 $0.addLine(to:CGPoint(x:rect.maxX - 0.5,y:rect.minY + 0.5))
             }
         }
-    }
-}
-
-/// Beside a message that didn't arrive.
-struct FailedSign: View {
-    var body: some View {
-        Image(systemName:"exclamationmark.circle.fill").shown().font(.title3).foregroundStyle(.white,.red).accessibilityHidden(true)
     }
 }

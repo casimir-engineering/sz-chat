@@ -51,6 +51,10 @@ final class Friends: ObservableObject {
     var pluginsRevision: Int?
     var connectionsRefresh: DispatchWorkItem?
     @Published var scanning = false
+    /// It was opened to add an app.
+    @Published var scanningApp = false
+    /// The page for older messages of a linked app.
+    @Published var bringing: OlderStart?
     @Published var supportsFeedback = false
     /// What the library offers.
     @Published private(set) var offered = Set<String>()
@@ -107,6 +111,8 @@ final class Friends: ObservableObject {
     @Published var tellsSeen = false
     @Published var supportsVoiceText = false
     @Published var supportsStickers = false
+    /// Any picture can become a sticker, not only what a chat shows as one.
+    @Published var makesStickers = false
     /// Its creator can give a group another name or a picture.
     @Published var changesGroups = false
     @Published var mutesGroups = false
@@ -464,7 +470,7 @@ final class Friends: ObservableObject {
                                 "app_version": "0.5.0", "toolkit": "ios", "reveal_in": "Files",
                                 "pid": ProcessInfo.processInfo.processIdentifier, "url_scheme": "szmessenger"]
             write(["type": "hello", "id": "1", "protocol": ["major": 1, "minor": 0, "min_major": 1],
-                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "needs_you", "link_state", "send.files", "groups", "groups.files", "groups.members", "groups.mention", "groups.search", "chat.folders", "chats.captions", "chats.presence", "chat.plugins", "chat.plugins2", "chats.linked", "chats.channels", "feedback.v1", "files.auto", "mesh.relay", "calls.direct", "calls.history", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1", "stickers", "compare", "contacts.add", "chats.ai"] + (ReadTo.on ? ["chats.seen"] : []) + Translation.capabilities + VoiceText.capabilities,
+                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "needs_you", "link_state", "history_import", "send.files", "groups", "groups.files", "groups.members", "groups.mention", "groups.search", "chat.folders", "chats.captions", "chats.presence", "chat.plugins", "chat.plugins2", "chats.linked", "chats.channels", "feedback.v1", "files.auto", "mesh.relay", "calls.direct", "calls.history", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1", "stickers", "compare", "contacts.add", "chats.ai"] + (ReadTo.on ? ["chats.seen"] : []) + Translation.capabilities + VoiceText.capabilities,
                    "open_formats": PrivateMedia.formats, "locale": Locale.preferredLanguages.first ?? "en"])
         case "welcome":
             frameLimit = frame.object("limits")["max_frame_bytes"] as? Int ?? 8 * 1024 * 1024
@@ -482,6 +488,7 @@ final class Friends: ObservableObject {
             supportsTranslation = (frame["capabilities"] as? [String] ?? []).contains("translate.v1")
             supportsVoiceText = (frame["capabilities"] as? [String] ?? []).contains("voice.text.v1")
             supportsStickers = (frame["capabilities"] as? [String] ?? []).contains("stickers")
+            makesStickers = (frame["capabilities"] as? [String] ?? []).contains("stickers.file")
             supportsMesh = (frame["capabilities"] as? [String] ?? []).contains("mesh.relay")
             supportsPushWake = (frame["capabilities"] as? [String] ?? []).contains("push.wake.v1")
             supportsPushMutes = (frame["capabilities"] as? [String] ?? []).contains("push.mutes.v1")
@@ -525,7 +532,9 @@ final class Friends: ObservableObject {
             tellsSeen = false
             supportsVoiceText = false
             supportsStickers = false
+            makesStickers = false
             Stickers.shared.pause()
+            SendAgain.shared.reset()
             Translation.shared.reset()
             foldersRevision = nil
             resetApps()
@@ -877,17 +886,18 @@ final class Friends: ObservableObject {
         } catch { notice = "This attachment could not be saved." }
     }
 
+    /// Files that were chosen as such.
     func attach(_ urls: [URL], to conversation: String) {
         copyOut(urls) { files in
             guard let files else { self.notice = "The selected files could not be copied."; return }
-            self.sendFiles(files, to: conversation, token: UUID().uuidString)
+            self.sendFiles(files, to: conversation, token: UUID().uuidString, photos: .file)
         }
     }
 
     /// The small pictures are read during the call and not needed after it.
-    func sendFiles(_ files: [JSON], to conversation: String, token: String,
+    func sendFiles(_ files: [JSON], to conversation: String, token: String, photos: LinkedPhoto.Way = .smaller,
                    failure: ((JSON) -> Void)? = nil, done: (() -> Void)? = nil) {
-        ChannelChat.fitting(files, for: conversation) { files in
+        ChannelChat.fitting(files, for: conversation, photos: photos) { files in
             guard let files else {
                 if let failure { failure([:]) } else { self.notice = ChannelChat.unreadable }
                 return

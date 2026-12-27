@@ -109,8 +109,9 @@ private struct Root: View {
         .modifier(AsksPrivacy(here:tabs.tab == .chats && path.isEmpty && seen,open:$questioning))
         .modifier(AsksPermissions(here:tabs.tab == .chats && path.isEmpty && seen && opened,active:phase == .active))
         .coveredSheet(isPresented:$core.scanning,onDismiss:openScanned) {
-            Scanner { scanned = $0; core.scanning = false }
+            Scanner(app:core.scanningApp) { scanned = $0; core.scanning = false }
         }
+        .coveredSheet(item:$core.bringing) { OlderPage(start:$0) }
         .onChange(of:core.openedTarget) { _,next in if next != nil { openScanned() } }
         .onOpenURL { url in
             if url.scheme?.lowercased() == "szchat" { core.openedLink = OpenedLink(text:url.absoluteString) }
@@ -478,6 +479,7 @@ struct ChatList: View {
             if !selecting && !showArchive && currentFolder == nil && query.isEmpty {
                 let needs = core.needs.filter { activeApp == nil || $0.app == activeApp?.id }
                 ForEach(needs) { NeedCard(need:$0) }
+                if let app = activeApp { OlderCard(app:app) }
                 if needs.isEmpty, let app = activeApp?.id, let link = core.link(app), link.kind == .down || link.kind == .starting && slowLinks.contains(app) { LinkLine(app:app) { aboutLink = activeApp } }
             }
             ForEach((selecting || !home || showArchive ? [] : core.list.rows("join_requests")).indices, id: \.self) { i in
@@ -510,10 +512,12 @@ struct ChatList: View {
                 }.moveDisabled(!movable || !core.local.pinned.contains(entry.id))
             }
             .onMove(perform:movable ? movePins : nil)
-            if activeApp != nil && query.isEmpty && rows.isEmpty && folders.isEmpty && core.ready && core.chatsReady && !core.moreChats {
+            // More can mean those of another app.
+            let bare = activeApp?.count == 0 && rows.isEmpty && folders.isEmpty
+            if activeApp != nil && query.isEmpty && rows.isEmpty && folders.isEmpty && core.ready && core.chatsReady && (bare || !core.moreChats) && core.older(activeApp?.id ?? "")?.contactsLoading != true {
                 Words("No conversations yet").foregroundStyle(.secondary).listRowBackground(Color.clear)
             }
-            if core.moreChats && !showArchive && (activeApp != nil || awaited) { MoreChats() }
+            if core.moreChats && !bare && !showArchive && (activeApp != nil || awaited) { MoreChats() }
             if !selecting, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, core.ready {
                 let foldered = foldered
                 Section(words:"Messages") {
@@ -665,7 +669,9 @@ struct ChatList: View {
                         Words("Add a friend by ID or find someone nearby.")
                     } actions: {
                         NavigationLink(words:"Add a friend") { AddFriend() }.buttonStyle(.borderedProminent)
-                        NavigationLink(words:"Use an existing profile") { Join() }
+                        NavigationLink { Join() } label: {
+                            Words("Already use SZ Chat on another device? Link it").multilineTextAlignment(.center).frame(minHeight:44)
+                        }
                     }
                 }
             }
@@ -1030,7 +1036,9 @@ struct Join: View {
         let offer = core.settings.object("join").isEmpty ? core.list.object("join") : core.settings.object("join")
         let reset = offer.object("action")
         Form {
-            if !data.text("message").isEmpty {
+            if data.text("state") == "idle" {
+                Words("Enter the Friends ID from your other device. You’ll approve this device there.").foregroundStyle(.secondary)
+            } else if !data.text("message").isEmpty {
                 Text(data.text("message")).foregroundStyle(.secondary)
             }
             if !data.object("id_field").isEmpty {

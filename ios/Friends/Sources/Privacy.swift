@@ -75,6 +75,9 @@ final class PrivateNotifications {
         let body: String?
         let needs_you: Row?
         struct Row: Decodable { let app_id: String; let app_name: String?; let id: String; let open: String?; let chat: String?; let can_tap: Bool? }
+        /// How far the older messages of a linked app are.
+        let history_import: Import?
+        struct Import: Decodable { let app_id: String }
         /// Missing in a linked app when somebody accepted and there is no chat with them yet.
         let conversation_id: String?
     }
@@ -111,6 +114,13 @@ final class PrivateNotifications {
             // Not told by “New message” before: that said nothing of this.
             center.add(UNNotificationRequest(identifier: id, content: Self.content(title: title, text: post.body ?? "", row: need),
                                              trigger: nil)) { error in invoke.resolve(["done": error == nil]) }
+            return
+        }
+        if post.kind == "history_import" {
+            guard let title = post.title, let app = post.history_import?.app_id else { invoke.resolve(["done": false]); return }
+            center.add(UNNotificationRequest(identifier: id, content: Self.older(title, post.body ?? "", app: app), trigger: nil)) { error in
+                invoke.resolve(["done": error == nil])
+            }
             return
         }
         let content = UNMutableNotificationContent()
@@ -229,7 +239,7 @@ final class PrivateNotifications {
 
     func respond(_ response: UNNotificationResponse, completion: @escaping () -> Void = {}) {
         let action = response.actionIdentifier
-        if action == UNNotificationDefaultActionIdentifier, opensNeed(response, completion: completion) || opensAccepted(response, completion: completion) { return }
+        if action == UNNotificationDefaultActionIdentifier, opensNeed(response, completion: completion) || opensOlder(response, completion: completion) || opensAccepted(response, completion: completion) { return }
         guard [UNNotificationDefaultActionIdentifier, "read", "reply"].contains(action) else { completion(); return }
         let text = (response as? UNTextInputNotificationResponse)?.userText ?? ""
         if action == "reply" && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { completion(); return }

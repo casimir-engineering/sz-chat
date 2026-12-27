@@ -112,7 +112,7 @@ extension Friends {
 }
 
 struct LinkedApps: View {
-    var body: some View { List { PluginSettings() }.screen("Linked apps").navigationBarTitleDisplayMode(.inline).scanButton() }
+    var body: some View { List { PluginSettings() }.screen("Linked apps").navigationBarTitleDisplayMode(.inline).scanButton(app:true) }
 }
 
 private struct PluginSettings: View {
@@ -150,6 +150,7 @@ private struct PluginSettings: View {
                 }.buttonStyle(.plain)
                 }.listRowSeparator(AppTranslation.shows(app,own.state) ? .hidden : .automatic,edges:.bottom)
                 AppTranslation(app:app)
+                OlderSetting(app:app)
             }
         } footer: {
             if shown.contains(where:{ AppTranslation.shows($0,own.state) }) {

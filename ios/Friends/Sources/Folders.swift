@@ -82,11 +82,17 @@ struct AppTabs: View {
     @State private var hints = 0
     private struct Code: Identifiable { let id: String }
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing:21) {
-                tab(nil)
-                ForEach(apps) { tab($0) }
-            }.padding(.horizontal)
+        ScrollViewReader { bar in
+            ScrollView(.horizontal) {
+                HStack(spacing:21) {
+                    tab(nil).id("")
+                    ForEach(apps) { tab($0).id($0.id) }
+                }.padding(.horizontal)
+            }
+            // The open tab may be outside: a new one, or one swiped to.
+            .onChange(of:appID) { _,now in withAnimation(reduced ? nil : .snappy(duration:0.22)) { bar.scrollTo(now ?? "",anchor:.center) } }
+            // Chosen before the list was here, or before the app was in it.
+            .onChange(of:apps.map(\.id),initial:true) { _,_ in if let appID { bar.scrollTo(appID,anchor:.center) } }
         }.scrollIndicators(.hidden).frame(maxWidth:.infinity,alignment:.leading).background(.bar)
             .overlay(alignment:.bottom) { TabCodeHint(taps:hints).frame(height:0,alignment:.top).offset(y:10) }
             .coveredSheet(item:$about) { LinkSheet(app:$0) }

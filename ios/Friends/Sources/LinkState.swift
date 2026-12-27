@@ -72,6 +72,14 @@ extension Friends {
         guard ready else { return nil }
         return list.rows("link_state").first { $0.text("app_id") == app }.flatMap(LinkState.init)
     }
+
+    /// Whether what is written in this chat of a linked app waits until its connection is back.
+    func waitsForConnection(_ chat: String) -> Bool {
+        guard ready, LinkedChat.isRef(chat) else { return false }
+        return list.rows("link_state").compactMap(LinkState.init).contains {
+            ($0.kind == .starting || $0.kind == .down) && LinkedChat.inApp(chat,$0.app)
+        }
+    }
 }
 
 /// On the icon of the app’s tab.
