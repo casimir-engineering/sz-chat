@@ -13,6 +13,7 @@
 #include <QtCore/QThreadPool>
 #include <QtCore/QUrl>
 #include <QtGui/QTextCursor>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QListWidget>
@@ -329,7 +330,7 @@ void ChatWindow::State::refreshComposer() {
 	if (const auto need = needOf(str(from, "id")); !from.isEmpty() && !need.isEmpty()) prompt = str(need, "title");
 	composer->setPlaceholderText(prompt.isEmpty() ? tr("Write a message…") : legible(prompt));
 	composer->viewport()->update(); // Qt goes on showing the words that were there before.
-	composer->setEnabled(allowed && !draft.sending);
+	composer->setEnabled(allowed); // Also while a message goes out, so that no letter of the next one is lost.
 	attach->setVisible((can("file") || can("photo")) && !editing);
 	const auto only = can("photo") && !can("file") ? tr("Attach pictures") : tr("Attach files");
 	attach->setToolTip(only);
@@ -388,7 +389,8 @@ QString ChatWindow::State::noFiles() const {
 // Without the last step it only says whether these can be sent in this chat.
 bool ChatWindow::State::takeFiles(const QMimeData *data, bool commit) {
 	const auto draft = drafts.value(draftKey);
-	if (!composerBar->isVisible() || draft.sending) return false;
+	if (!composerBar->isVisible()) return false;
+	if (draft.sending) return commit && !localFiles(data).isEmpty(); // Or their addresses would land in the text.
 	const auto open = attach->isVisibleTo(writer);
 	const auto files = localFiles(data);
 	const auto refuse = [&] {
@@ -499,6 +501,16 @@ static QJsonArray mentionedIn(const QString &text, const QJsonArray &chosen, boo
 	return result;
 }
 
+// The words at the start of the field are sent. What was written after them stays as it is, with the cursor in it.
+void ChatWindow::State::takeOut(qsizetype length) {
+	filling = true;
+	auto cursor = QTextCursor(composer->document());
+	cursor.setPosition(int(length), QTextCursor::KeepAnchor);
+	cursor.removeSelectedText();
+	composer->document()->clearUndoRedoStacks();
+	filling = false;
+}
+
 void ChatWindow::State::sendDraft() {
 	if (!sendButton->isEnabled() || !(composerBar->isVisible() || voice.kept->isVisible()) || !online) return;
 	const auto key = draftKey;
@@ -565,43 +577,54 @@ void ChatWindow::State::sendDraft() {
 	if (writing.key == key) stopWriting();
 	draft.sending = true;
 	const auto sent = draft.text;
+	const auto field = composer->toPlainText(); // The same, but for a few signs that the field gives back differently.
 	mentions.box->hide();
+	// Before the button is switched off, which would pass the focus to the next one.
+	if (composerBar->isVisible()) composer->setFocus();
 	refreshComposer();
 	const auto finish = [=, this](bool ok) {
 		if (!drafts.contains(key)) return;
 		auto &current = drafts[key];
 		current.sending = false;
-		if (current.nonce != nonce) {
+		const auto open = draftKey == key;
+		if (ok && current.nonce == nonce) {
+			drafts.remove(key);
+			if (open) takeOut(composer->toPlainText().size());
+		} else if (ok) {
 			// Something was added meanwhile. Keep only what was not sent.
-			if (ok) {
-				if (!sent.isEmpty() && current.text.startsWith(sent)) current.text = current.text.mid(sent.size()).trimmed();
-				current.paths.clear();
-				current.original = false;
-				current.quote = {};
-				current.editing.clear();
-				current.forgetOwn();
+			auto gone = qsizetype(0);
+			for (const auto &words : { sent, field }) {
+				if (!gone && !words.isEmpty() && current.text.startsWith(words)) gone = words.size();
 			}
-			showDraft(key);
-			refreshList();
-			return;
+			if (gone) {
+				while (gone < current.text.size() && current.text[gone].isSpace()) ++gone;
+			}
+			const auto shown = open && composer->toPlainText() == current.text;
+			current.text.remove(0, gone);
+			current.paths.clear();
+			current.original = false;
+			current.quote = {};
+			// Words of an edited message that were changed once more still belong to it.
+			if (gone || current.text.isEmpty()) current.editing.clear();
+			current.forgetOwn();
+			if (shown) takeOut(gone);
+			else showDraft(key);
 		}
-		if (ok) drafts.remove(key);
 		draftTimer.start();
-		if (draftKey == key) {
+		if (open) {
 			if (ok) {
-				filling = true;
-				composer->clear();
-				filling = false;
-				tellTyping(u"none"_q);
+				if (composer->toPlainText().isEmpty()) tellTyping(u"none"_q);
 				if (!editing.isEmpty()) {}
 				else if (flag(conversation, "has_later") || !highlighted.isEmpty()) jumpToMessage({});
 				else history->verticalScrollBar()->setValue(history->verticalScrollBar()->maximum());
 			}
 			refreshComposer();
-			composer->setFocus();
+			// Whoever has gone on to write somewhere else, such as in the search, stays there.
+			const auto focus = QApplication::focusWidget();
+			if (!focus || !(focus->inherits("QLineEdit") || focus->inherits("QPlainTextEdit") || focus->inherits("QTextEdit"))) composer->setFocus();
 		}
 		refreshList();
-		if (ok && editing.isEmpty() && draftKey == key) showOpenOnly(false); // What was just written isn’t in there.
+		if (ok && editing.isEmpty() && open) showOpenOnly(false); // What was just written isn’t in there.
 	};
 	const auto slot = args.contains(u"attachments"_q) ? u"attachments"_q : u"files"_q;
 	const auto pictures = args.contains(slot) && channelChat();

@@ -314,6 +314,12 @@ private:
 	// Dragging one of the rows that stand in the person’s order. The list isn’t drawn anew meanwhile.
 	QPointer<QObject> dragged;
 	bool listWaits = false;
+	// While the mouse is pressed there or a menu of it is open, the list and the messages aren’t drawn anew either.
+	QTimer handsOff;
+	QElapsedTimer handsSince;
+	bool threadWaits = false, handsLost = false;
+	[[nodiscard]] bool handsOn(const QWidget *area);
+	void waitForHands();
 	void letDrag(QAbstractButton *tile, const QString &ref, const QString &among);
 	void reorder(const QString &moved, const QStringList &order, const QString &among);
 	// What can be done in the open chat.
@@ -800,6 +806,7 @@ private:
 	void applyMesh(const QJsonObject &settings);
 	void open(const QString &id, bool group, const QJsonObject &summary);
 	void closeConversation();
+	void takeOut(qsizetype length);
 	void refreshThread(bool jumping = false);
 	void refreshHeaderRoutes();
 	void showDraft(const QString &key);

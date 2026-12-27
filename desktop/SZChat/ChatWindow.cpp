@@ -29,6 +29,21 @@ ChatWindow::ChatWindow(FriendsClient *client, QWidget *parent)
 
 ChatWindow::~ChatWindow() = default;
 
+// The size and place the window had last time. Qt brings it back into view if that screen is gone.
+void ChatWindow::restorePlace() {
+	const auto split = findChild<QSplitter*>(u"mainSplit"_q);
+	const auto saved = QSettings();
+	if (restoreGeometry(saved.value(u"window/place"_q).toByteArray())) {
+		split->restoreState(saved.value(u"window/sides"_q).toByteArray());
+		if (isFullScreen()) setWindowState(windowState() & ~Qt::WindowFullScreen);
+	}
+	connect(qApp, &QCoreApplication::aboutToQuit, this, [=, this] {
+		auto prefs = QSettings();
+		prefs.setValue(u"window/place"_q, saveGeometry());
+		prefs.setValue(u"window/sides"_q, split->saveState());
+	});
+}
+
 void ChatWindow::reopen() {
 	if (isMinimized()) setWindowState(windowState() & ~Qt::WindowMinimized);
 	show();
@@ -106,6 +121,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 		if (const auto over = std::exchange(noticeOver, nullptr)) over();
 	});
 	const auto split = new QSplitter(root);
+	split->setObjectName(u"mainSplit"_q);
 	split->setHandleWidth(st::line);
 	split->setChildrenCollapsible(false);
 	installCalls(layout, split);

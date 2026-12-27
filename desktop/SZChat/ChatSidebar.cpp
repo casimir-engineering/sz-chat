@@ -34,6 +34,11 @@ void ChatWindow::State::refreshList() {
 		listWaits = true;
 		return;
 	}
+	if (rows->count() && handsOn(list)) {
+		listWaits = true;
+		return waitForHands();
+	}
+	listWaits = false;
 	const auto pos = list->verticalScrollBar()->value();
 	clear(rows);
 	const auto footer = obj(inbox, "footer");
