@@ -22,6 +22,7 @@
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QUrl>
+#include <QtCore/QTimer>
 #include <QtWidgets/QApplication>
 
 using namespace winrt::Windows::UI::Notifications;
