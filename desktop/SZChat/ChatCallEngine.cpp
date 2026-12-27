@@ -90,9 +90,10 @@ struct ChatCallEngine::Session final : QObject {
 	}
 
 	// A call that still rings is declined only when the person says so. Anything else that ends it here leaves it missed.
-	void release(const QString &key, bool declined = false) {
+	void release(const QString &key, bool declined = false, const QString &reason = {}) {
 		if (client && client->isReady() && !key.isEmpty()) {
 			auto fields = QJsonObject{ { "call_id", key } };
+			if (!reason.isEmpty()) fields["reason"] = reason;
 			if (!declined && phase() == "incoming") fields["unanswered"] = true;
 			client->send("call_end", fields);
 		}
@@ -134,14 +135,14 @@ struct ChatCallEngine::Session final : QObject {
 		publish();
 	}
 
-	void end(bool declined = false) {
+	void end(bool declined = false, const QString &reason = {}) {
 		// A start reply carries the first usable ID. Cancel that ID even if
 		// the user closes the call before the helper finishes dialing.
 		if (request == Request::Start && !pending.isEmpty()) {
 			aborting = true;
 			return;
 		}
-		release(id(), declined);
+		release(id(), declined, reason);
 		reset();
 	}
 
@@ -247,10 +248,15 @@ struct ChatCallEngine::Session final : QObject {
 			}
 			const auto connecting = call.value("connecting").toBool();
 			const auto name = call.value("name").toString();
-			over = result.value("reason").toString();
+			const auto reason = result.value("reason").toString();
+			over = reason;
 			reset();
 			over.clear();
-			if (result.value("reason").toString() == "needs_update") {
+			if (reason == "connection_lost") {
+				Q_EMIT owner->error(tr("The connection was lost. Try calling again."));
+			} else if (reason == "no_sound") {
+				Q_EMIT owner->error(tr("The sound didn’t start on the other side. Try calling again."));
+			} else if (reason == "needs_update") {
 				Q_EMIT owner->error(name.isEmpty()
 					? tr("Your friend needs a newer version of SZ Chat to take this call.")
 					: tr("%1 needs a newer version of SZ Chat to take this call.").arg(name));
@@ -314,7 +320,7 @@ struct ChatCallEngine::Session final : QObject {
 		for (const auto field : { "state", "call_id", "conversation_id", "name", "connecting",
 				"route", "transport", "bitrate", "video_ready", "video_kind",
 				"conference", "host", "host_name", "group_id", "participants",
-				"conference_media", "continuing", "reconnecting", "continuity_ready",
+				"conference_media", "continuing", "reconnecting", "interrupted", "continuity_ready",
 				"video_sources", "video_source", "video_source_name", "video_gallery",
 				"video_send_codec", "video_receive_codec", "video_kbps", "video_frame_bytes",
 				"video_paused", "video_probing" }) {
@@ -368,9 +374,12 @@ struct ChatCallEngine::Session final : QObject {
 
 	void beginMedia() {
 		const auto current = media = new ChatMedia(this);
+		const auto sounded = std::make_shared<bool>(false);
+		connect(current, &ChatMedia::audioReady, this, [=] { *sounded = true; });
 		connect(current, &ChatMedia::audioFailed, this, [=, this](QString message) {
 			if (media != current) return;
-			end();
+			// The other person learns why it ended, unless the two had heard each other already.
+			end(false, *sounded || call.value("conference").toBool() ? QString() : QString("no_sound"));
 			Q_EMIT owner->error(message);
 		});
 		connect(current, &ChatMedia::videoFailed, this, [=, this](QString message) {

@@ -62,6 +62,8 @@ pub(super) struct Path {
     near: Option<Instant>,
     degraded: Option<Instant>,
     stream_until: Option<Instant>,
+    /// When anything of theirs last came.
+    pub(super) alive: Option<Instant>,
 }
 impl Path {
     pub fn bind(peer: SocketAddr, id: [u8; 16]) -> Option<Self> {
@@ -89,6 +91,7 @@ impl Path {
             near: None,
             degraded: None,
             stream_until: None,
+            alive: None,
         }
     }
     /// Nothing of ours came back yet: the offer, or the one from there, may be lost.
@@ -234,6 +237,7 @@ impl Path {
         for _ in 0..36 {
             let Some(len) = self.carrier.receive(&mut b) else { break };
             let Some((n, p)) = self.open(&b[..len]) else { continue };
+            self.alive = Some(Instant::now());
             came |= !matches!(p[0], PROBE | ECHO);
             match p[0] {
                 PROBE if p.len() == 1 => {

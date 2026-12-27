@@ -190,7 +190,7 @@ impl Link {
             LinkStream::Online(stream) => Ok(Self::start_online(id, stream, events, wrap, pace)),
             #[cfg(feature = "quic")]
             LinkStream::Quic(stream) => {
-                let written = fast.then(|| Arc::new(WriteRate::default()));
+                let written = Some(Arc::new(WriteRate::new(!fast)));
                 let mut link = Self::start_quic(id, stream, events, wrap, pace, written.clone());
                 link.written = written;
                 Ok(link)

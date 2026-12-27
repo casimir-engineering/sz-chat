@@ -559,7 +559,8 @@ QString ChatCallPanel::duration() const {
 
 void ChatCallPanel::updateTime() {
 	if (!active()) return;
-	_status->setText(flag(_call, "reconnecting") ? tr("Reconnecting…")
+	// `interrupted`: a call between two people that waits for the network to come back.
+	_status->setText(flag(_call, "reconnecting") || flag(_call, "interrupted") ? tr("Reconnecting…")
 		: flag(_call, "continuing") ? tr("Call continues · %1").arg(duration()) : duration());
 }
 

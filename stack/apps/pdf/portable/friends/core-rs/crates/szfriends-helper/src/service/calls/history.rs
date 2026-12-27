@@ -20,6 +20,8 @@ pub(super) struct Running {
     declined: bool,
     /// It rings on one of their devices, or did.
     rang: bool,
+    /// The last sign of life, for one that ends because no way to them came back.
+    last: Instant,
 }
 
 impl State {
@@ -27,7 +29,7 @@ impl State {
     pub(in crate::service) fn call_history(&mut self) {
         self.call_settled();
         let now = if let Some(d) = self.calls.dial.as_ref() {
-            Some((d.id(), d.conversation().to_owned(), true, false, false, d.rang()))
+            Some((d.id(), d.conversation().to_owned(), true, false, false, d.rang(), None))
         } else {
             // A group's call isn't one between two people, nor is one that became one.
             let call = self
@@ -43,6 +45,7 @@ impl State {
                     c.phase == Phase::Active,
                     c.video.seen(),
                     c.heard != c.started,
+                    Some(c.line.last()),
                 )
             })
         };
@@ -62,7 +65,7 @@ impl State {
                 self.call_over(running);
             }
         }
-        let Some((id, conversation, outgoing, active, video, rang)) = now else {
+        let Some((id, conversation, outgoing, active, video, rang, last)) = now else {
             return;
         };
         let running = self.calls.running.get_or_insert_with(|| Running {
@@ -74,7 +77,9 @@ impl State {
             video: false,
             declined: false,
             rang: false,
+            last: Instant::now(),
         });
+        running.last = last.unwrap_or(running.last);
         running.video |= video;
         running.rang |= rang;
         if active && running.talking.is_none() {
@@ -110,6 +115,7 @@ impl State {
 
     fn call_over(&mut self, call: Running) {
         let how = match (call.talking, call.outgoing) {
+            (Some(at), _) if self.calls.over == Some((call.id, super::gap::LOST)) => How::Talked(call.last.duration_since(at).as_secs()),
             (Some(at), _) => How::Talked(at.elapsed().as_secs()),
             (None, true) => How::NoAnswer,
             (None, false) if call.declined => How::Declined,

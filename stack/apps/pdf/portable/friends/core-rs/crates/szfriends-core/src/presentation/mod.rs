@@ -10,6 +10,7 @@
 //! Every user-facing string comes from the catalog ([`catalog`]), written for the person reading it and about what
 //! happens to their message ("Sends when Mei is nearby with ShenzhenPDF, Shenzhen Files or Shenzhen 3D open").
 
+mod adding;
 mod again;
 mod avatar;
 pub mod catalog;
@@ -63,6 +64,7 @@ pub use devices::{DeviceFacts, DeviceFileFacts, DevicesFacts};
 pub use devices_keep::FilesCount;
 pub use facts::*;
 pub use join::{JoinRequestFacts, JoiningFacts, JoiningState};
+pub use adding::{Adding, AddingFacts, AddingOffers, AddingPerson, AddingRequest};
 pub use linked::{linked_kind, LinkedApp, LinkedChat, LinkedHit, LinkedItem, LinkedRequest, NOTICE};
 pub use mention_view::MentionDirectory;
 pub use notifications::{NotificationFacts, NotificationWords, NotifyPermission, PeopleNotice, ReplyWords};

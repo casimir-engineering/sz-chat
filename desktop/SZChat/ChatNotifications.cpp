@@ -456,7 +456,17 @@ bool ChatWindow::State::openAlertThread(const QString &target) {
 	const auto room = target.startsWith("group:");
 	const auto key = room ? target.mid(6) : target;
 	const auto row = room ? group(key) : contact(key);
-	if (row.isEmpty()) return false;
+	if (row.isEmpty()) {
+		// Somebody accepted in a linked app and has no chat yet: they stand in its contacts.
+		const auto app = target.startsWith(u"request:"_q) ? target.section(u':', 1, -2) : QString();
+		if (app.isEmpty() || !online || dialog || linkedApp(app).isEmpty()) return false;
+		if (!currentCall.isEmpty()) showCall(false);
+		contacts();
+		book.tab = app;
+		renderContacts();
+		clearAlerts(target);
+		return true;
+	}
 	if (!currentCall.isEmpty()) showCall(false);
 	closeSearch();
 	search->clear();

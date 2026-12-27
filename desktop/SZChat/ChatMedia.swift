@@ -97,7 +97,8 @@ public final class DesktopMedia: NSObject {
 
     @objc public func receive(_ data: Data) {
         guard !stopped, let response = try? JSONSerialization.jsonObject(with:data) as? JSON else { return }
-        if let packets = response["audio"] as? [String] { audio?.receive(packets) }
+        audio?.receive(response["audio"] as? [String] ?? [],
+                       interrupted:response.flag("interrupted") && !response.flag("conference"))
         let ready = response.flag("video_ready") && !response.flag("reconnecting")
         let send = ready ? VideoFormat(rawValue:response.text("video_send_codec")) : nil
         let receive = ready ? VideoFormat(rawValue:response.text("video_receive_codec")) : nil

@@ -8,8 +8,9 @@
 namespace ChatUi {
 
 inline bool incoming(const QJsonObject &row) {
-	return !flag(row, "blocked") && (str(row, "request_direction") == u"incoming"
-		|| str(obj(row, "waiting"), "kind") == u"request");
+	const auto direction = str(row, "request_direction");
+	return !flag(row, "blocked") && (direction == u"incoming"
+		|| (direction != u"outgoing" && str(obj(row, "waiting"), "kind") == u"request"));
 }
 
 inline bool pending(const QJsonObject &row) {

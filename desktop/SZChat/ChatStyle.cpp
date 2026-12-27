@@ -106,6 +106,9 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QLabel, QCheckBox, QPushButton, QLineEdit, QListWidget, QPlainTextEdit, QSpinBox {
 			color: $text; font-size: $body; background: transparent; border: none;
 		}
+		QRadioButton { color: $text; font-size: $body; spacing: 8px; }
+		QRadioButton::indicator { width: 14px; height: 14px; border: 1px solid $muted; border-radius: 8px; background: $surface; }
+		QRadioButton::indicator:checked { width: 6px; height: 6px; border: 5px solid $accent; background: $contrast; }
 		QLabel[kind="title"] { font-size: $title; font-weight: 600; }
 		QLabel[kind="alarm"] { font-size: $title; font-weight: 600; color: $danger; }
 		QLabel[kind="heading"] { font-size: $heading; font-weight: 650; }
@@ -126,6 +129,10 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QPushButton[choice="true"]:checked { background: $wash; }
 		QPushButton[choice="true"]:!checked { color: $muted; }
 		QComboBox#assistantAgentChooser { color: $text; font-weight: 600; border: none; background: $surface; padding: $gap; }
+		QComboBox#reachLand { color: $text; font-size: $small; border: none; border-radius: $curve;
+			background: $wash; padding: $gap; }
+		QComboBox#reachLand::drop-down { border: none; width: 24px; }
+		QComboBox#reachLand::down-arrow { image: url(:/szchat/down.png); width: 12px; height: 12px; }
 		QTabBar { background: transparent; }
 		QTabBar::tab { color: $muted; font-size: $small; font-weight: 600; background: transparent; border: none;
 			border-radius: $curve; padding: $pad $gap; margin: $pad 0 0 $gap; min-height: $icon; }

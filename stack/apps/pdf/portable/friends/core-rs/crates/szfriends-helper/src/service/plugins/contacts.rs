@@ -91,6 +91,11 @@ fn contacts(c: &Connection, app: &str, only: Option<&str>) -> Result<Vec<Contact
     found
 }
 
+/// Whether "Message" leads somewhere for this one on the list.
+pub(super) fn can_message(c: &Connection, app: &str, member: &str) -> bool {
+    contacts(c, app, Some(member)).is_ok_and(|mut found| found.pop().is_some_and(|one| one.here || one.can_start()))
+}
+
 /// Without a list: whom the app has a chat of two with.
 fn from_chats(c: &Connection, app: &str) -> Result<Vec<Contact>> {
     let mut names: Vec<String> =

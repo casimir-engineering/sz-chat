@@ -284,6 +284,10 @@ pub struct PathStats {
     pub szf_quiet: bool,
     /// szf: there was more to send than the path takes when it was last asked.
     pub szf_full: bool,
+    /// szf: stream data of the whole connection the peer has not confirmed, under way or still waiting here.
+    pub szf_unacked: u64,
+    /// szf: all stream data written to the connection.
+    pub szf_written: u64,
 }
 
 /// Connection statistics.
@@ -349,6 +353,8 @@ impl core::ops::Add<PathStats> for ConnectionStats {
             current_mtu: _,
             szf_quiet: _,
             szf_full: _,
+            szf_unacked: _,
+            szf_written: _,
         } = rhs;
         Self {
             udp_tx: self.udp_tx + udp_tx,
@@ -389,6 +395,8 @@ impl core::ops::AddAssign<PathStats> for ConnectionStats {
             current_mtu: _,
             szf_quiet: _,
             szf_full: _,
+            szf_unacked: _,
+            szf_written: _,
         } = rhs;
         let Self {
             udp_tx,

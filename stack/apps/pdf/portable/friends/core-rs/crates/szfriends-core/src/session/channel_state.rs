@@ -207,6 +207,12 @@ impl SecureChannel {
             && self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_CALLS_ANYWHERE != 0
     }
 
+    /// Both keep a running call through a short loss of network.
+    pub fn calls_resume(&self) -> bool {
+        self.calls_anywhere()
+            && self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_CALLS_RESUME != 0
+    }
+
     /// Forwarding is never available on anonymous or introductory links.
     pub fn radio_relay(&self) -> bool {
         self.pattern == Pattern::IK && self.negotiated_minor() >= 4

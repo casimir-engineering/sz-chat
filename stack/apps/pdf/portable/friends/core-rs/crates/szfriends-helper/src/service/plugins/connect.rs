@@ -81,6 +81,7 @@ pub(crate) struct Connects {
     pub(super) heard: Option<((u64, i64), std::collections::HashMap<String, i64>)>,
     pub(super) links: super::link::Links,
     pub(super) notes: super::notes::Notes,
+    pub(super) adding: super::adding::Adding,
     /// The store as `ends.rs` last looked at it, and when the next message has its end.
     pub(super) ends: (Option<u64>, Option<i64>),
 }

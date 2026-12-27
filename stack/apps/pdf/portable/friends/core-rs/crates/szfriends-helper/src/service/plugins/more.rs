@@ -202,6 +202,9 @@ pub(super) fn extra(v: &Value, kind: i32) -> String {
             out["quote"] = json!({"event_id":ident(quote,"event_id").unwrap_or(""),
                 "sender":line(quote,"sender",120).unwrap_or_default(),"text":line(quote,"text",240).unwrap_or_default()});
         }
+        if let Some(first) = token(v, "again").ok().filter(|_| kind == REPLY) {
+            out["again"] = json!(first);
+        }
         if let Some((after, _)) = ends::time(&v["expires"]).filter(|_| kind == REPLY) {
             out["expires"] = json!({"after_s":after / 1000});
         }
@@ -235,6 +238,9 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
         let status = v["status"].as_str().unwrap_or("");
         return match token(v, "reply_id") {
             Ok(reply) if ["failed", "submitted", "expired", "sent", "gone"].contains(&status) => {
+                if !outgoing {
+                    adding::result(c, &app, &reply, status, &v["add"])?;
+                }
                 settle(c, &app, &reply, status, outgoing)
             }
             _ => Ok(false),
@@ -311,12 +317,13 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
             .map_err(internal)?;
         }
         "app" if !outgoing && v["needs_you"].is_object() => needs::take(c, &app, &v["needs_you"])?,
+        "app" if !outgoing && v["contact_request"].is_object() => adding::take(c, &app, &v["contact_request"])?,
         "app" if !outgoing => {
             let icon = v["icon"].as_str().filter(|d| !d.is_empty() && d.len() <= ICON);
             if let (Some(icon), Some(ts)) = (icon, ts) {
                 c.execute(
-                    "UPDATE szp_apps SET icon=?2,scheme=?4,contact_code=?5,icon_ts=?3 WHERE app=?1 AND icon_ts<=?3",
-                    params![app, icon, ts, card::scheme(&v["scheme"]).unwrap_or(""), contact_code(v)],
+                    "UPDATE szp_apps SET icon=?2,scheme=?4,contact_code=?5,add_contact=?6,icon_ts=?3 WHERE app=?1 AND icon_ts<=?3",
+                    params![app, icon, ts, card::scheme(&v["scheme"]).unwrap_or(""), contact_code(v), adding::offered(v)],
                 )
                 .map_err(internal)?;
             }
@@ -339,10 +346,10 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
         }
         "action" => {
             let action = v["action"].as_str().unwrap_or("");
-            let known = ["react", "recall", "edit", "read", "accept", "decline", "fetch", "resolve", "start", "load", "contact"].contains(&action);
+            let known = ["react", "recall", "edit", "read", "accept", "decline", "fetch", "resolve", "start", "load", "contact", "add"].contains(&action);
             let (true, Ok(reply), Some(ts)) = (known, token(v, "reply_id"), ts) else { return Ok(true) };
             let mut data = json!({});
-            for key in ["emoji", "on", "text", "target_reply_id", "media_id", "part"] {
+            for key in ["emoji", "on", "text", "target_reply_id", "media_id", "part", "remark"] {
                 if !v[key].is_null() {
                     data[key] = v[key].clone();
                 }

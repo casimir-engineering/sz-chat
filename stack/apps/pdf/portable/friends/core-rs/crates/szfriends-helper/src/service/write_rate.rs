@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 const BUDGET_TIME: f64 = 0.1;
 const BUDGET_MIN: usize = 256 * 1024;
 const BUDGET_MAX: usize = 1024 * 1024;
+/// On a far way, once its rate is known: 256 KiB are a second of a 2 Mbit/s line, which a message waited for.
+const BUDGET_MIN_FAR: usize = 32 * 1024;
 /// A sample spans at least this long; the rate is the highest sample this recent.
 const SAMPLE: Duration = Duration::from_millis(200);
 const WINDOW: Duration = Duration::from_secs(2);
@@ -18,7 +20,7 @@ const WINDOW: Duration = Duration::from_secs(2);
 pub const IDLE: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Default)]
-pub struct WriteRate(Mutex<State>);
+pub struct WriteRate(Mutex<State>, bool);
 
 #[derive(Debug, Default)]
 struct State {
@@ -28,6 +30,11 @@ struct State {
 }
 
 impl WriteRate {
+    /// `far`: over the Internet or a relay.
+    pub fn new(far: bool) -> Self {
+        Self(Mutex::default(), far)
+    }
+
     /// `bytes` were written now, in a write taken from the queue at `started`; `idle`: the writer had waited for it.
     pub fn wrote(&self, bytes: usize, started: Instant, idle: bool) {
         let now = Instant::now();
@@ -55,7 +62,7 @@ impl WriteRate {
     pub fn write_size(&self) -> usize {
         let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let budget = match state.samples.iter().map(|(_, r)| *r).reduce(f64::max) {
-            Some(rate) => ((rate * BUDGET_TIME) as usize).clamp(BUDGET_MIN, BUDGET_MAX),
+            Some(rate) => ((rate * BUDGET_TIME) as usize).clamp(if self.1 { BUDGET_MIN_FAR } else { BUDGET_MIN }, BUDGET_MAX),
             None => BUDGET_MIN,
         };
         budget / 4

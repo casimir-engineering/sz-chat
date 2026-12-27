@@ -98,7 +98,9 @@ impl State {
         let Some(old) = self.sessions.map.get(&existing) else { return false };
         let now = szfriends_core::session::monotonic_now();
         let up_for = old.meta.live_at.map_or(0.0, |at| szfriends_core::store::unix_now() - at);
-        answered
+        self.call_lost_on(existing)
+            || answered && self.call_dialed_over(existing)
+            || answered
             && up_for >= STALE_SECONDS
             && now.saturating_sub(old.channel.last_heard()).as_secs_f64() >= STALE_SECONDS
     }

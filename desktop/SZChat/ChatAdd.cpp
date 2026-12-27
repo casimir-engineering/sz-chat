@@ -283,7 +283,8 @@ void ChatWindow::State::addRequest(const QJsonObject &entry) {
 	actions->addWidget(control(u"compare-"_q + key, linked ? tr("View") : tr("Compare"),
 		[=, this] { open(key, false, entry); }));
 	if (!incoming(entry)) {
-		add(u"cancel_request"_q, tr("Withdraw"));
+		// What a linked app sent can’t be taken back from here.
+		if (!linked) add(u"cancel_request"_q, tr("Withdraw"));
 		return;
 	}
 	for (const auto value : entry[u"actions"].toArray()) {

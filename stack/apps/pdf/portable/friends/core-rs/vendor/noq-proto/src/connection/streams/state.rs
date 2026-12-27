@@ -148,6 +148,11 @@ pub struct StreamsState {
 }
 
 impl StreamsState {
+    /// szf: see `PathStats::szf_written` and `szf_unacked`.
+    pub(crate) fn szf_under_way(&self) -> (u64, u64) {
+        (self.data_sent, self.unacked_data)
+    }
+
     #[allow(unreachable_pub)] // fuzzing only
     pub fn new(
         side: Side,

@@ -31,6 +31,7 @@ pub enum ViewKind {
     Received,
     MyCode,
     Compare,
+    AddContact,
 }
 
 impl ViewKind {
@@ -50,6 +51,7 @@ impl ViewKind {
             Self::Received => "received",
             Self::MyCode => "my_code",
             Self::Compare => "compare",
+            Self::AddContact => "add_contact",
         }
     }
 
@@ -69,6 +71,7 @@ impl ViewKind {
             Self::Received,
             Self::MyCode,
             Self::Compare,
+            Self::AddContact,
         ]
         .into_iter()
         .find(|v| v.name() == name)
@@ -256,6 +259,7 @@ impl State {
             ViewKind::Join => builder.join(&self.joining_facts()),
             ViewKind::MyCode => self.my_code_view(builder, world),
             ViewKind::Compare => self.compare_view(builder, person()?),
+            ViewKind::AddContact => super::plugins::adding::view(self, builder, subscription, world.now)?,
             ViewKind::Received => builder.received(&self.store.received_files()),
             ViewKind::Conversation | ViewKind::ConversationPreview => {
                 let person = person()?;
