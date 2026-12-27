@@ -8,6 +8,8 @@ out = Path("Generated")
 out.mkdir(exist_ok=True)
 plugin = Path("../../stack/apps/pdf/portable/friends/tauri/ios/Sources")
 shutil.copyfile(plugin.parents[2] / "service/identity/wordlist/friends-id-words-v1.txt", out / "friends-id-words-v1.txt")
+# The licences of what the library is built from: their texts have to come with every copy of the app.
+shutil.copyfile(plugin.parents[2] / "ACKNOWLEDGEMENTS.txt", out / "ACKNOWLEDGEMENTS.txt")
 subprocess.run(["xcrun", "swift", "icon.swift"], check=True)
 cases = []
 for source in sorted(plugin.glob("*.swift")):

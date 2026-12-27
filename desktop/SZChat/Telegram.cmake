@@ -69,6 +69,9 @@ foreach(file ${_animals})
     szchat_resource("${file}" "animal-${number}.svg")
 endforeach()
 
+# The licenses of what the library contains, shown in the profile.
+szchat_resource("${CMAKE_CURRENT_LIST_DIR}/../../stack/apps/pdf/portable/friends/ACKNOWLEDGEMENTS.txt" "notices.txt")
+
 function(szchat_telegram target)
     target_link_libraries(${target} PRIVATE SZChatTelegramUi)
     qt_add_resources(${target} "${target}_ui" PREFIX "/szchat" FILES ${_td_files})

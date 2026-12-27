@@ -1,4 +1,5 @@
 #include "ChatListener.h"
+#include "ChatSpokenNames.h"
 #include "ChatWindowState.h"
 #include "ChatTranslator.h"
 #include "ChatCallPanel.h"
@@ -681,6 +682,9 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	listToken = host->subscribe(u"list"_q);
 	if (groups) groupToken = host->subscribe(u"groups"_q);
 	if (reach.again) reach.again();
+	if (!SpokenNames::taken()) askQuietly(u"name_readings"_q, {}, [](bool ok, QJsonObject result) {
+		if (ok) SpokenNames::take(str(result, "readings"));
+	});
 	settingsToken = host->subscribe(u"settings"_q);
 	linking.token = host->subscribe(u"join"_q);
 	refreshList();

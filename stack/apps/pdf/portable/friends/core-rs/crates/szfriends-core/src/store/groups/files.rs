@@ -5,6 +5,7 @@
 //! ([`TAKES`]); it is chosen for each recipient when the event goes. The bytes go as ordinary files between the author and
 //! the creator, and the creator and each member: hidden from the private chat they travel in ([`HIDDEN`]).
 use super::*;
+use crate::intents::{base64url_decode, base64url_encode};
 use crate::store::sync_files::{self, SyncFile};
 use crate::store::sync_log::{self, YOU};
 use crate::store::transfers::{self, TransferRecord, TransferState};
@@ -57,7 +58,8 @@ pub(super) fn install_posts(c: &Connection) -> Result<()> {
            signature TEXT NOT NULL, copy TEXT NOT NULL, path TEXT, wanted REAL NOT NULL DEFAULT 0,
            PRIMARY KEY(gid,sender,mid),
            FOREIGN KEY(gid,sender,mid) REFERENCES group_history(gid,sender,mid) ON DELETE CASCADE);
-         CREATE INDEX IF NOT EXISTS group_file ON group_files(fid);",
+         CREATE INDEX IF NOT EXISTS group_file ON group_files(fid);
+         CREATE INDEX IF NOT EXISTS group_file_copy ON group_files(copy);",
     )?;
     Ok(())
 }
@@ -211,6 +213,9 @@ pub struct Media {
     pub name: String,
     pub size: u64,
     pub digest: [u8; 32],
+    /// Its tree's root (`transfer::tree`, blocks as [`Geometry::for_size`] cuts them), so that parts of it can come
+    /// from anybody who has it. None: its author's app was an earlier one.
+    pub root: Option<[u8; 32]>,
     pub caption: Option<String>,
     pub duration_ms: Option<u64>,
     pub album: Option<(String, u8)>,
@@ -220,6 +225,9 @@ pub struct Media {
 impl Media {
     fn json(&self) -> Value {
         let mut all = json!({"id": self.id, "kind": self.kind, "name": self.name, "size": self.size, "digest": hex::encode(self.digest)});
+        if let Some(root) = &self.root {
+            all["root"] = json!(base64url_encode(root));
+        }
         if let Some(caption) = &self.caption {
             all["caption"] = json!(caption);
         }
@@ -249,6 +257,7 @@ impl Media {
             name: crate::store::sanitized_file_name(name),
             size: v["size"].as_u64().filter(|n| *n <= transfers::MAX_FILE_SIZE).ok_or(INVALID)?,
             digest: owner::bytes::<32>(&v["digest"])?,
+            root: v["root"].as_str().and_then(base64url_decode).and_then(|root| root.try_into().ok()),
             caption,
             duration_ms: v["ms"].as_u64().filter(|ms| *ms < 86_400_000),
             album: id(&v["album"][0]).zip(v["album"][1].as_u64().filter(|n| *n < 10).map(|n| n as u8)),
@@ -495,6 +504,27 @@ pub enum What {
     /// `wanted`: when the person asked for it on this device, or 0; negative: when they stopped it.
     Awaited { wanted: f64, size: u64 },
 }
+/// A file of a group that several people can give at once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shared {
+    pub gid: String,
+    pub fid: String,
+    /// The ID it is asked by, of friends as of the person's own devices ([`copy_id`]).
+    pub copy: String,
+    pub name: String,
+    pub size: u64,
+    pub digest: [u8; 32],
+    pub root: [u8; 32],
+}
+/// What to answer somebody who asks for a file by such an ID.
+pub enum Asked {
+    /// It is no file of a group.
+    Other,
+    /// They do not get it from here: they are not in the group, it was taken back, or it is not here.
+    No,
+    /// `creator`: this person made the group, and passes its files on whatever it costs.
+    Yes { file: Shared, path: PathBuf, creator: bool },
+}
 /// The file of a message, as this device has it.
 pub struct Held {
     pub media: Media,
@@ -524,6 +554,14 @@ pub enum Without {
     /// Another of the person's own devices.
     Own,
     Members(Vec<String>),
+}
+type SharedRow = (String, String, String, String);
+fn shared_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SharedRow> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+}
+fn read_shared((gid, fid, copy, media): SharedRow) -> Option<Shared> {
+    let media = Media::read(&media).ok()?;
+    Some(Shared { gid, fid, copy, name: media.name, size: media.size, digest: media.digest, root: media.root? })
 }
 /// The person's own record of a file of a group, which their other devices can copy it by. Not the ID its author chose.
 fn copy_id(gid: &str, fid: &str) -> String {
@@ -865,6 +903,109 @@ impl Store {
         let media = Media::read(&media)?;
         let fits = theirs && media.size == size && media.digest.as_slice() == digest;
         Ok(if over || !fits { What::Useless } else { What::Awaited { wanted, size } })
+    }
+    /// Files somebody here asked for since `since` that several people can give, and that do not arrive yet; the one
+    /// asked for first is first.
+    pub fn shared_group_files(&self, since: f64) -> Vec<Shared> {
+        let c = &self.conn;
+        if !here(c, "group_files") || !here(c, "group_transfers") {
+            return vec![];
+        }
+        let shared = || -> Result<Vec<Shared>> {
+            let sql = "SELECT f.gid,f.fid,f.copy,f.media FROM group_files f JOIN group_history h USING(gid,sender,mid)
+                WHERE f.path IS NULL AND f.wanted>?1 AND h.body NOT IN('',char(0))
+                  AND NOT EXISTS(SELECT 1 FROM group_transfers t JOIN transfers r ON r.transfer_id=t.transfer
+                    WHERE t.fid=f.fid AND t.outgoing=0 AND r.state=?2) ORDER BY f.wanted LIMIT 100";
+            let mut q = c.prepare(sql)?;
+            let rows = q.query_map(params![since, TransferState::Receiving as i64], shared_row)?;
+            let me = own(c)?;
+            let mut out = vec![];
+            for one in rows.collect::<rusqlite::Result<Vec<_>>>()? {
+                if let Some(one) = read_shared(one) {
+                    if super::members::over(c, &one.gid, &me)?.is_none() {
+                        out.push(one);
+                    }
+                }
+            }
+            Ok(out)
+        };
+        shared().unwrap_or_default()
+    }
+    /// That file, whether anybody asked for it or not: by the ID the group knows it by, or by the one it is asked by.
+    pub fn shared_group_file(&self, id: &str) -> Option<Shared> {
+        let sql = "SELECT f.gid,f.fid,f.copy,f.media FROM group_files f JOIN group_history h USING(gid,sender,mid)
+            WHERE (f.fid=?1 OR f.copy=?1) AND h.body NOT IN('',char(0))";
+        here(&self.conn, "group_files").then(|| self.conn.query_row(sql, [id], shared_row).ok()).flatten().and_then(read_shared)
+    }
+    /// Whether the person waits for it here still, and is in the group. By either ID.
+    pub fn group_file_awaited(&self, id: &str) -> bool {
+        let c = &self.conn;
+        let awaited = || -> Result<bool> {
+            let sql = "SELECT f.gid FROM group_files f JOIN group_history h USING(gid,sender,mid)
+                WHERE (f.fid=?1 OR f.copy=?1) AND f.path IS NULL AND f.wanted>0 AND h.body NOT IN('',char(0))";
+            let gid: Option<String> = c.query_row(sql, [id], |r| r.get(0)).optional()?;
+            let Some(gid) = gid else { return Ok(false) };
+            Ok(super::members::over(c, &gid, &own(c)?)?.is_none())
+        };
+        here(c, "group_files") && awaited().unwrap_or(false)
+    }
+    /// Friends in the group, who may have its files, and its creator, who is `true` and first.
+    pub fn group_file_givers(&self, gid: &str) -> Vec<(String, bool)> {
+        let c = &self.conn;
+        let givers = || -> Result<Vec<(String, bool)>> {
+            if !owner::managed(c, gid)? {
+                return Ok(vec![]);
+            }
+            let (me, creator) = (own(c)?, owner::creator(c, gid)?);
+            if creator == me {
+                let mut q = c.prepare("SELECT conv FROM group_members WHERE gid=?1 AND answer=1 AND conv IS NOT NULL")?;
+                let all = q.query_map([gid], |r| Ok((r.get(0)?, false)))?;
+                return Ok(all.collect::<rusqlite::Result<_>>()?);
+            }
+            let sql = "SELECT conv FROM group_members WHERE gid=?1 AND root=?2 AND conv IS NOT NULL";
+            let first: Option<String> = c.query_row(sql, params![gid, creator], |r| r.get(0)).optional()?;
+            let others = mentions::friends_here(c, gid)?.into_iter().filter(|conv| Some(conv) != first.as_ref());
+            let others: Vec<_> = others.map(|conv| (conv, false)).collect();
+            Ok(first.into_iter().map(|conv| (conv, true)).chain(others).collect())
+        };
+        givers().unwrap_or_default()
+    }
+    /// Somebody asks for `copy`: they get what they could have from the group's creator, and nobody else hears more
+    /// than that it is not here.
+    pub fn group_file_asked(&self, copy: &str, conversation: &str) -> Asked {
+        let c = &self.conn;
+        if !here(c, "group_files") {
+            return Asked::Other;
+        }
+        let known = "SELECT EXISTS(SELECT 1 FROM group_files WHERE copy=?1)";
+        if !c.query_row(known, [copy], |r| r.get(0)).unwrap_or(false) {
+            return Asked::Other;
+        }
+        let answer = || -> Result<Option<Asked>> {
+            let sql = "SELECT f.path,h.pos FROM group_files f JOIN group_history h USING(gid,sender,mid)
+                WHERE f.copy=?1 AND f.path IS NOT NULL AND h.body NOT IN('',char(0))";
+            let row: Option<(String, f64)> = c.query_row(sql, [copy], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            let Some((path, at)) = row else { return Ok(None) };
+            let Some(file) = self.shared_group_file(copy) else { return Ok(None) };
+            let (me, creator, them) = (own(c)?, owner::creator(c, &file.gid)?, friend(c, conversation)?);
+            let inside = match creator == me {
+                true => members::covers(c, &file.gid, &them, at)?,
+                false => creator == them || mentions::is_here(c, &file.gid, &them)?,
+            };
+            if !inside || own::removed(c)? || super::members::over(c, &file.gid, &me)?.is_some() {
+                return Ok(None);
+            }
+            let path = self.state_dir().join(path);
+            Ok(path.is_file().then_some(Asked::Yes { file, path, creator: creator == me }))
+        };
+        answer().ok().flatten().unwrap_or(Asked::No)
+    }
+    /// It came whole, in parts from several people: kept where the group's files are.
+    pub fn keep_shared_group_file(&mut self, file: &Shared, came: &Path) -> Result<()> {
+        let folder = self.group_file_folder(&file.fid);
+        self.set_publish_folder(&file.copy, folder);
+        let (stored, _) = self.places_for(&file.copy).publish(came, &file.name, &mut |_| Ok(()))?;
+        self.group_file_here(&file.fid, Path::new(&stored))
     }
     pub fn group_file_here(&mut self, fid: &str, path: &Path) -> Result<()> {
         let path = self.kept_path(path);

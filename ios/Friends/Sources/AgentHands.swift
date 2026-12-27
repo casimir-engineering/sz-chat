@@ -340,7 +340,7 @@ extension Friends {
         if wanted.hasSuffix(" folder") { wanted = String(wanted.dropLast(7)) }
         let core = letters(wanted)
         let ways: [(ChatFolder) -> Bool] = [
-            { $0.name == name }, { !core.isEmpty && letters($0.name) == core }, { !wanted.isEmpty && PickMatch.matches(wanted,$0.name) },
+            { $0.name == name }, { !core.isEmpty && letters($0.name) == core }, { !wanted.isEmpty && PickMatch.written(wanted,$0.name) },
             { letters($0.name).count > 2 && core.contains(letters($0.name)) }, { Self.nearly(letters($0.name),core) },
         ]
         let hits = ways.lazy.map { self.folders.filter($0) }.first { !$0.isEmpty } ?? []
@@ -487,7 +487,7 @@ extension Friends {
         let rows = try matching(given).filter { id in
             if blocked.contains(id), !asked, !named(id) { return false }
             guard let query else { return !blocked.contains(id) || named(id) }
-            if asked || named(id) { return PickMatch.matches(query,chats[id]?.text("title") ?? "") }
+            if asked || named(id) { return PickMatch.written(query,chats[id]?.text("title") ?? "") }
             hidden += 1
             return false
         }

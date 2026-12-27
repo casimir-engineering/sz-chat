@@ -374,6 +374,7 @@ composer on the reply already shows the sent message. Field types are in § Sche
 | `start_visibility` | — | Visible to people nearby for 5 minutes; result `deadline`. Repeating does not extend a running deadline |
 | `stop_visibility` | — | Stop being visible now |
 | `search_messages` | `query`, `conversation_id?`, `limit?`, `offset?` | Local search of messages and transfer records: conversation search, and Cmd+K without `conversation_id`. No network. From library 70 on also in translations: a message whose translation the client's chat shows is found by the words of either, once, and `excerpt` is from the translation where that has all of them. Only what is translated already; a search starts no translation |
+| `name_readings` | — | From library 88 on: how Chinese characters are read, for finding names in lists that a client filters itself. Result `readings`, about 190 KB, always the same: ask once per start and keep it in memory. A line for each set of readings, `zeng,ceng:` and then every character read so; without tones, `ü` as `v`, how a character is read as a surname first. An older library answers `unknown_intent`: names are then found only as they are written. A typed word is found in a name when, from some character on, each character takes some more of the word until it is used up: itself, one of its readings, the first letter of one, or `zh`, `ch`, `sh`; the last one may be begun only. A typed `u` also stands for `v`, apostrophes don't count, and spaces and signs beside a Chinese character are passed over. The library filters its own lists the same way (`presentation/names.rs`). Meant for names, not for messages |
 | `conversation_media` | `conversation_id`, `kind`, `before?`, `limit?` | A page of one kind of a chat's items, newest first: `media` (photos, videos and GIFs, without stickers), `voice` (voice messages), `files` (every other transfer except stickers, in any state) or `links` (messages, captions and cards with a web address). An item can be of two kinds. `conversation_id` is a friend, `you`, a linked chat (with `chats.linked`) or `group:<group_id>` (with `groups`); any other is `not_found` with `field` `conversation_id`. It answers once and is no subscription. It marks nothing read and gets no photo or file: `file.path` is null where the file is not on this device |
 | `storage` | — | What each chat's files take on this device, the largest first. Answers once |
 | `clear_storage` | `conversation_id?`, `kinds` | Deletes the received photos and videos (`media`), voice messages (`voice`) or files (`files`) of one chat, or of all when `conversation_id` is left out, on this device only. No message is deleted: a friend's file then reads "Moved or deleted", with Get again where that is possible, and one of a linked chat waits with Download. Left alone and counted in `kept`: what is on its way or waits for an answer, files in You, and copies of what the person sent. A group's chat is named `group:<group_id>`, has a null `avatar` without a picture, and its files wait for a tap (`accept_offer`) once cleared; there, what another member still waits for stays too. Files saved to Downloads or another folder of the person's are neither counted nor deleted |
@@ -1584,6 +1585,31 @@ whose history was deleted; `not_allowed` when the file is on this computer alrea
 holds it (Download here applies), it is not a file a friend sent this person, that person is not a friend now, or this
 computer was removed from the profile; `disk_full` when the file does not fit. A friend's helper without `files.again`
 never answers: the item stays `fetching` with the waiting words.
+
+## Files of groups from several friends
+
+A group's file the person asks for comes in parts from everybody connected who has it whole: the group's creator, and
+those of the person's friends who are in the group. Members who are not friends are never connected with each other for
+it. Nothing new is sent but one field and one ID; the parts are those of a pull (§ Fast transfers).
+
+- **The tree.** The signed description of a file (`[2,"file",…]`) carries `root`: the root of its tree (ADR 0018, blocks
+  as the size alone decides), base64url without padding. Earlier helpers read past it. A file without it comes from the
+  creator alone. A friend who names another tree is left out and asked again after ten minutes at the earliest; every
+  block is checked before it is written. Copies between the person's own computers go by the file's digest, whatever
+  tree the author named.
+- **The ID.** AGAIN's WANT BLOCKS names the first 16 bytes of SHA-256(`SZFriends group file copy v1\0` + group + file),
+  in hex: the one under which the person's own computers copy the file, and one every member can work out.
+- **Who gets it.** The asking friend must be in the group: by the creator's own record, or at a member by the list of
+  members the creator sent. The message must still be there, and the giver must be in the group too. Everything else is
+  answered NONE 0, as for a file nobody has. When the message is taken back, or the friend leaves or is removed, a file
+  on its way stops with NONE 0.
+- **Who gives.** The creator always. Others give to two people at a time, never during a call, on mobile data or on a
+  network that costs, and on battery only above 40 %; a phone only on Wi-Fi, and what it does not say counts against it.
+  Until then the answer is NONE 1.
+- **Otherwise as before.** When nobody gives it within three seconds, or the creator's helper is an earlier one, the
+  file is asked for whole from the creator. A creator who answers NONE 0 is asked for it that way at once, so that they
+  get it from its author, while the others go on giving. An offer that arrives while a pull brings the file waits only
+  while the creator takes part in that pull, or most of the file is here.
 
 ## Shared folders
 
@@ -2968,6 +2994,9 @@ conversation_id: string
 comparison_code?: string|null
 ```
 
+```schema intent.name_readings
+```
+
 ```schema intent.scan_contact
 text: string
 raw?: string|null
@@ -3235,6 +3264,10 @@ result.conversation_id: string
 result.message: string
 ```
 
+```schema result.name_readings
+result.readings: string
+```
+
 ```schema result.scan_contact
 result: enum(checked,wrong,other,friend,unavailable,own,new)
 title?: string        # not with new, nor with friend when the intent named no conversation
@@ -3420,6 +3453,7 @@ follows. Every path in the code that exists only for a protocol 1 peer carries t
 | Copies between one person's computers (ADR 0023) | A computer pulls files up to 25 MB, and You files of any size, by itself | Nothing copies until the person presses Download here on that computer | Serves every pull the protocol 1 computer makes, as before; pulls nothing from it until Download here. No bit: a copy is always the receiver's request |
 | Lanes for pulls (ADR 0025) | No lane with an own device; Get again only on the session (so too the protocol 2 releases up to 26.11.29-1) | The puller dials a lane when the pull is slow; WANT BLOCKS on a lane is served there | Its CLOSE `lane refused` leaves an own-device copy on the sync session; it serves an AGAIN WANT BLOCKS on a lane as the session's, which the pull counts as the session's; no stop HAVE goes to a lane that never came up |
 | Piece asks in pulls (ADR 0018 § 9.6) | No bit 9: a pull asks it for whole blocks (WANT BLOCKS), so too earlier protocol 2 releases | Bit 9 in every handshake with fast transfers; a pull asks a holder that sets it for 256 KiB slices (WANT with Pieces) and drops slices with a HAVE's Pieces | Asks it for whole blocks with WANT BLOCKS, and names whole blocks only in its HAVEs |
+| Files of groups from several friends | No bit 26: a group's file comes whole from the group's creator, on `[2,"fetch",group,file]` | Bit 26 in every handshake with fast transfers; a pull asks the creator and the friends in the group who set it, by the file's copy ID (§ Files of groups from several friends) | Is never asked so, and gives files as before; while the creator's helper is one, connected, the file comes from it alone |
 | Network status for the route planner (ADR 0027) | No STATUS; PING carries no field | Field 57 of PING, STATUS: Wi-Fi and LAN as hashes keyed by the session, Internet, VPN kind, NAT class, Bluetooth, power and measured rates (byte layout in ADR 0027 § 1, vectors in `fixtures/routes/status-vectors.json`); sent at session start, on every change and once a second while a file moves | A released helper skips the field as an unknown tag; its peer plans from what it sees (sightings, live routes, measurements) and today's defaults for the rest, and shows no VPN for that side |
 
 ## Changing this protocol

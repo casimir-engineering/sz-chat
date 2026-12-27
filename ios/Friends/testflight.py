@@ -394,6 +394,9 @@ def check_app(app, broadcast, number, signed):
         errors.append("this is not the TestFlight configuration")
     if not (app / "friends-id-words-v1.txt").is_file():
         errors.append("the Friends ID word list is missing")
+    thanks = app / "ACKNOWLEDGEMENTS.txt"
+    if not thanks.is_file() or "pinyin-data" not in thanks.read_text():
+        errors.append("the acknowledgements are missing or older than the library")
     stray = [p.name for p in app.rglob("*") if p.name in (".DS_Store", "__MACOSX") or p.suffix in (".dylib", ".a", ".framework")]
     if stray:
         errors.append("files that do not belong in the app: " + ", ".join(sorted(set(stray))))

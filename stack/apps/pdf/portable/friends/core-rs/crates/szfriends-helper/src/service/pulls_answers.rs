@@ -50,7 +50,11 @@ impl State {
         match follow {
             None => {
                 holder.out = true;
-                let via = holder.via;
+                let (via, head) = (holder.via, holder.head);
+                let asks = current.of_group().filter(|_| answer == PullAnswer::Gone).cloned();
+                if current.group.is_some() && via == Via::Again {
+                    self.group_files.refused(head, transfer, answer == PullAnswer::Gone);
+                }
                 if via == Via::Again {
                     current.said_gone |= answer == PullAnswer::Gone;
                     current.said_not_now |= answer == PullAnswer::NotNow;
@@ -78,6 +82,10 @@ impl State {
                     self.pull_gives_up(answer == PullAnswer::Gone);
                     return true;
                 }
+                if let Some(file) = asks {
+                    self.group_creator_gets(head, &file);
+                }
+                let Some(current) = self.pulls.current.as_ref() else { return true };
                 if via == Via::Again && answer == PullAnswer::Gone {
                     crate::log!(
                         "pull {}: #{id} does not have it; {} other holders left",
@@ -87,10 +95,13 @@ impl State {
                 }
             }
             Some((root, shift)) => {
-                if current.root.is_none() && current.copy.follow(root, shift) {
+                // A friend gives a group's file by the tree its author signed alone.
+                let by_friend = current.group.as_ref().filter(|_| holder.via == Via::Again);
+                let signed = by_friend.is_none_or(|file| file.root == root);
+                if signed && current.root.is_none() && current.copy.follow(root, shift) {
                     current.root = Some((root, shift));
                 }
-                if current.root == Some((root, shift)) {
+                if signed && current.root == Some((root, shift)) {
                     holder.up = true;
                     let (route, probe, piece_asks) = (holder.route, holder.probe, holder.piece_asks);
                     if let Some(pull) = current.pull.as_mut() {
@@ -98,6 +109,9 @@ impl State {
                     }
                 } else {
                     holder.out = true; // another tree: not this file
+                    if by_friend.is_some() {
+                        self.group_files.refused(holder.head, transfer, true);
+                    }
                     if current.holders.values().all(|h| h.out) {
                         self.pull_gives_up(false);
                         return true;
@@ -326,6 +340,7 @@ impl State {
                 let adopted = match &current.origin {
                     Origin::Again(file) => self.devices.engine.adopt_again_file(&self.store, file, &path).is_ok(),
                     Origin::Own(_) => self.devices.engine.adopt_copied_file(&self.store, &transfer, &path).is_ok(),
+                    Origin::Group(file) => self.group_file_pulled(file, &path),
                 };
                 if !adopted {
                     crate::log!("a file pulled from its holders could not be kept");
@@ -340,6 +355,10 @@ impl State {
         if !kept {
             // Else it would be copied again at once, for as long as the disk is full.
             self.pull_later(&transfer, true);
+            if matches!(current.origin, Origin::Group(_)) {
+                // Its author named a tree that is not the file's, or it cannot be kept: whole from the creator then.
+                self.pulls.not_before.insert(transfer.clone(), std::time::Instant::now() + UNKEPT_LATER);
+            }
         }
         // A copy of the same file by one holder (a session without fast transfers) has nothing left to do.
         for requester in self.again.requesters.values_mut() {
@@ -388,6 +407,9 @@ impl State {
     pub(super) fn pull_gives_up(&mut self, gone: bool) {
         if let Some(current) = self.pulls.current.take() {
             self.pull_later(&current.transfer_id, gone);
+            if let Some(file) = current.of_group() {
+                self.group_files.stands_still(&file.copy, current.copy.arrived_bytes());
+            }
             current.copy.pause();
         }
         self.changed();
@@ -463,6 +485,14 @@ impl State {
     /// The pull's timers (silent holders, the endgame).
     pub(crate) fn pull_due(&self) -> Option<Duration> {
         self.pulls.current.as_ref()?.pull.as_ref()?.next_timer()
+    }
+
+    /// What a group's file shows while the pull runs: its bytes here, and how many come in a second.
+    pub(crate) fn pull_progress(&self, transfer: &str) -> Option<(u64, f64)> {
+        let current = self.pulls.current.as_ref().filter(|c| c.transfer_id == transfer)?;
+        let (here, seconds) = (current.copy.arrived_bytes(), current.started.elapsed().as_secs_f64());
+        let came: u64 = current.holders.values().map(|h| h.bytes).sum();
+        Some((here, if seconds >= 1.0 && came > 0 { came as f64 / seconds } else { 0.0 }))
     }
 
     /// What the item shows while the pull runs.

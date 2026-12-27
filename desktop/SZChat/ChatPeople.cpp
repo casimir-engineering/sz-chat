@@ -138,6 +138,7 @@ void ChatWindow::State::showProfile() {
 	across->addStretch(1);
 	column->addLayout(across);
 	column->addStretch();
+	column->addWidget(control(u"openNotices"_q, tr("Open-source licenses"), [this] { noticesPage(); }), 0, Qt::AlignCenter);
 }
 
 void ChatWindow::State::profile() {

@@ -121,7 +121,7 @@ impl Pull {
     /// A pull of the blocks `missing` names (all of them for a new copy; what the map lacks when resuming).
     pub fn new(geometry: Geometry, missing: &[(u32, u32)], config: Config, now: Duration) -> Self {
         let units = unit_geometry(&geometry, SLICE_SHIFT.min(geometry.shift));
-        let mut scheduler = Scheduler::new(config);
+        let mut scheduler = Scheduler::new(config).receives();
         scheduler.add_transfer(KEY, units);
         Self {
             scheduler,

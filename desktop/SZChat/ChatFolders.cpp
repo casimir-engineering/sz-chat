@@ -278,7 +278,7 @@ void ChatWindow::State::renderFolders(const QString &query, const std::function<
 		const auto data = value.toObject();
 		const auto key = str(data, "id");
 		auto view = ChatRow{ .key = u"folder-"_q + key, .title = str(data, "name") };
-		if (key.isEmpty() || !view.title.contains(query, Qt::CaseInsensitive)) continue;
+		if (key.isEmpty() || !ListSearch::matches(view.title, query)) continue;
 		// A search finds those further down as well.
 		if (!top && (query.isEmpty() ? parentOf(key) != currentFolder : key == currentFolder || !inside(key, currentFolder))) continue;
 		if (top && query.isEmpty() && !parentOf(key).isEmpty()) continue;

@@ -92,10 +92,16 @@ impl State {
             }
         }
         if matches!(message, AgainMessage::WantBlocks { .. }) && self.fast_session(id) {
-            let mut server = std::mem::take(&mut self.again.server);
-            let served =
-                server.answer_blocks(&self.store, &conversation, &message, unix_now(), &|k| self.is_own_device(k));
-            self.again.server = server;
+            let of_group = self.group_file_asked(&conversation, &message);
+            let group = of_group.is_some().then(|| conversation.clone());
+            let served = of_group.unwrap_or_else(|| {
+                let mut server = std::mem::take(&mut self.again.server);
+                let now = unix_now();
+                let served =
+                    server.answer_blocks(&self.store, &conversation, &message, now, &|k| self.is_own_device(k));
+                self.again.server = server;
+                served
+            });
             match served {
                 Ok(blocks) => {
                     if let Some(follow) = blocks.follow.encode() {
@@ -108,7 +114,8 @@ impl State {
                         AgainMessage::BlocksFollow { root, .. } => *root,
                         _ => [0; 32],
                     };
-                    let serving = Serving::new(blocks.serve, blocks.path, false, root);
+                    let mut serving = Serving::new(blocks.serve, blocks.path, false, root);
+                    serving.group = group;
                     self.again.serving.insert((via, message.id().to_owned()), serving);
                     if via != id {
                         self.trace_copy_lane(via, "serves the blocks asked there");
@@ -397,6 +404,7 @@ impl State {
         self.join_session_closed(id);
         self.own_device_session_closed(id);
         self.again.requesters.remove(&id);
+        self.group_files.forget_session(id);
         let ended: Vec<String> =
             self.again.serving.iter().filter(|((s, _), v)| *s == id && !v.sync).map(|((_, t), _)| t.clone()).collect();
         self.again.serving.retain(|(session, _), _| *session != id);

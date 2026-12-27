@@ -490,6 +490,7 @@ final class Friends: ObservableObject {
             ready = true
             if supportsTranslation { Translation.shared.load() }
             watchChannels()
+            SpokenNames.load()
             for view in ["list", "profile", "join", "settings"] { call("subscribe", ["view": view]) }
             supportsCalls = (frame["capabilities"] as? [String] ?? []).contains("calls.direct")
             supportsGroups = (frame["capabilities"] as? [String] ?? []).contains("groups")

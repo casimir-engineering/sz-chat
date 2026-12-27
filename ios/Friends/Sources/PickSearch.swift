@@ -34,12 +34,18 @@ enum PickMatch {
         value.folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:.current)
     }
 
-    /// Every typed word is somewhere in the entry.
+    /// Every typed word is somewhere in the entry, as it is written or, for Chinese, as it is spoken.
     static func matches(_ query: String, _ entry: String...) -> Bool {
         matches(query,folded:fold(entry.joined(separator:"\n")))
     }
 
     static func matches(_ query: String, folded entry: String) -> Bool {
-        fold(query).split(whereSeparator:\.isWhitespace).allSatisfy { entry.contains($0) }
+        fold(query).split(whereSeparator:\.isWhitespace).allSatisfy { entry.contains($0) || SpokenNames.find($0,entry) }
+    }
+
+    /// Every typed word is written somewhere in the entry.
+    static func written(_ query: String, _ entry: String) -> Bool {
+        let entry = fold(entry)
+        return fold(query).split(whereSeparator:\.isWhitespace).allSatisfy { entry.contains($0) }
     }
 }

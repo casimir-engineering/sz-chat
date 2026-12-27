@@ -32,6 +32,7 @@ mod linked;
 mod links;
 mod list;
 mod mention_view;
+pub mod names;
 pub mod mentions;
 mod messages;
 mod nearby;

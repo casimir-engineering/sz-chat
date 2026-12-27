@@ -27,7 +27,7 @@ public:
 	ListSearch(QWidget *list, Filter filter);
 	// Call it once the list is filled. Later changes are noticed.
 	static ListSearch *above(QListWidget *list, QVBoxLayout *box, const QString &placeholder = {});
-	// Every word has to be somewhere in it. Capitals and accents don’t matter.
+	// Every word has to be somewhere in it, as it is written or, for Chinese, as it is spoken. Capitals and accents don’t matter.
 	[[nodiscard]] static bool matches(const QString &text, const QString &query);
 
 	// More will come than there is yet.

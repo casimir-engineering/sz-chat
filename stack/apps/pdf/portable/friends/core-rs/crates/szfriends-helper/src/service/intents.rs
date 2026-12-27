@@ -210,6 +210,9 @@ impl State {
                 Err(e) => reply.error(e.code, None, json!({})),
             };
         }
+        if kind == "name_readings" {
+            return reply.ok(json!({"readings": szfriends_core::presentation::names::READINGS}));
+        }
         let adds = kind == "subscribe" && frame["view"] == "add_contact";
         if adds || matches!(kind.as_str(), "find_contact" | "add_contact") {
             return match super::plugins::adding::intent(self, client, &kind, frame) {

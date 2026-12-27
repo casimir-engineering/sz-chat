@@ -340,7 +340,7 @@ struct ChatList: View {
         let within = currentFolder.map { book.within($0).subtracting([$0]) }
         let shown = query.isEmpty ? currentFolder == nil ? core.topFolders(activeApp?.id) : book.inside(currentFolder)
             : book.folders.filter {
-                within?.contains($0.id) != false && $0.name.localizedCaseInsensitiveContains(query) && (activeApp == nil || core.tab(of:$0)?.id == activeApp?.id)
+                within?.contains($0.id) != false && PickMatch.matches(query,$0.name) && (activeApp == nil || core.tab(of:$0)?.id == activeApp?.id)
             }
         return shown.map { folder in .folder(folder,all.filter { folder.all.contains($0.text("conversation_id")) }) }
     }
@@ -389,7 +389,7 @@ struct ChatList: View {
             // Somebody who wants to be friends waits for an answer in the main list.
             guard listed($0.text("conversation_id"),foldered),
                   !filed.contains($0.text("conversation_id")) || $0.text("request_direction") == "incoming" else { return false }
-            return query.isEmpty || $0.text("title").localizedCaseInsensitiveContains(query) ||
+            return query.isEmpty || PickMatch.matches(query,$0.text("title")) ||
                 $0.text("subtitle").localizedCaseInsensitiveContains(query)
         }
         let byID = Dictionary(visible.map { ($0.text("conversation_id"), $0) }, uniquingKeysWith: { first, _ in first })

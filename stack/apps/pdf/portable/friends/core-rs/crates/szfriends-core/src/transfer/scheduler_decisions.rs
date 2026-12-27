@@ -157,15 +157,19 @@ impl Scheduler {
     /// The lane for a block of `bytes` (of a transfer of `block_bytes` blocks), if one should take it now.
     pub(super) fn pick(&self, eligible: &[LaneId], bytes: u64, block_bytes: u64, unassigned: u64) -> Option<LaneId> {
         let eta = |id: &LaneId| self.lanes[id].eta(bytes);
-        let best = eligible.iter().min_by(|a, b| eta(a).total_cmp(&eta(b)))?;
         let candidate = eligible
             .iter()
             .filter(|id| self.room(&self.lanes[id], bytes, block_bytes))
             .min_by(|a, b| eta(a).total_cmp(&eta(b)))?;
+        // In a pull nothing waits for a lane that brought nothing yet while one that did has room: a friend on a slow
+        // line looked like a 40 MB/s LAN for seconds, and the rest of the file was kept for them.
+        let proven = self.receives && self.lanes[candidate].measured;
+        let relied = || eligible.iter().filter(|id| !proven || self.lanes[id].measured);
+        let best = relied().min_by(|a, b| eta(a).total_cmp(&eta(b)))?;
         if candidate == best {
             return Some(*candidate);
         }
-        let others: Vec<LaneId> = eligible.iter().copied().filter(|id| id != candidate).collect();
+        let others: Vec<LaneId> = relied().copied().filter(|id| id != candidate).collect();
         (eta(candidate) <= self.finish_time(&others, unassigned)).then_some(*candidate)
     }
 
@@ -314,12 +318,16 @@ impl Scheduler {
     /// Nothing unassigned: lanes with room take second copies of the blocks that would otherwise finish last. The
     /// fastest lane takes them whatever it expects to gain: it has nothing else to do, and a lane that went quiet with
     /// a block all written (in its socket's buffer, as far as this side can tell) looks on time until its silence is
-    /// noticed, seconds later. So the transfer ends no later than on the fastest lane alone. Bluetooth helps here as
-    /// any lane: beside a 25 KB/s network it is the fastest, and the last block left on the network would otherwise
-    /// take 40 s while Bluetooth idles.
+    /// noticed, seconds later. In a pull, where lanes lead to different people, what a lane holds that brought nothing
+    /// yet is not relied on once the fastest did bring something, and a third copy goes to the fastest alone, only for
+    /// a real gain. So the transfer ends no later than on the fastest lane alone. Bluetooth helps here as any lane:
+    /// beside a 25 KB/s network it is the fastest, and the last block left on the network would otherwise take 40 s
+    /// while Bluetooth idles.
     pub(super) fn endgame(&mut self, eligible: &[LaneId], now: Duration) {
-        let fastest =
-            eligible.iter().copied().reduce(|a, b| if self.lanes[&b].rate > self.lanes[&a].rate { b } else { a });
+        // In a pull one that brought something counts before one whose rate is only what its route typically does.
+        let speed = |id: LaneId| (self.receives && self.lanes[&id].measured, self.lanes[&id].rate);
+        let fastest = eligible.iter().copied().reduce(|a, b| if speed(b) > speed(a) { b } else { a });
+        let proven = fastest.filter(|id| self.receives && self.lanes[id].measured);
         let helpers = eligible;
         loop {
             let mut best: Option<(f64, usize, u32, LaneId)> = None;
@@ -330,17 +338,27 @@ impl Scheduler {
                     }
                     let live: Vec<&Placement> =
                         placements.iter().filter(|p| self.lanes.get(&p.lane).is_some_and(|l| l.working())).collect();
-                    if live.len() != 1 {
+                    // Two slow lanes may hold a pull's last one between them: the fastest still takes a third copy.
+                    let third = self.receives && live.len() == 2;
+                    if live.len() != 1 && !third {
                         continue;
                     }
-                    let finish = self.expected(live[0], now);
-                    for &id in helpers {
+                    let ends = |unproven: bool| {
+                        let counted = live.iter().filter(|p| unproven || self.lanes[&p.lane].measured);
+                        counted.map(|p| self.expected(p, now)).fold(f64::INFINITY, f64::min)
+                    };
+                    let (finish, sure) = (ends(true), ends(false));
+                    for &id in helpers.iter().filter(|id| !third || Some(**id) == fastest) {
                         let lane = &self.lanes[&id];
-                        if id == live[0].lane || !self.room(lane, t.bytes(block), t.geometry.block_bytes()) {
+                        if live.iter().any(|p| p.lane == id)
+                            || !self.room(lane, t.bytes(block), t.geometry.block_bytes())
+                        {
                             continue;
                         }
-                        let gain = finish - (now.as_secs_f64() + lane.eta(t.bytes(block)));
-                        let worth = gain > lane.rtt.as_secs_f64().max(0.005) || Some(id) == fastest;
+                        let gain = if Some(id) == proven { sure } else { finish }
+                            - (now.as_secs_f64() + lane.eta(t.bytes(block)));
+                        let worth = gain > lane.rtt.as_secs_f64().max(if third { 0.1 } else { 0.005 })
+                            || Some(id) == fastest && !third;
                         if worth && best.is_none_or(|b| gain > b.0) {
                             best = Some((gain, at, block, id));
                         }

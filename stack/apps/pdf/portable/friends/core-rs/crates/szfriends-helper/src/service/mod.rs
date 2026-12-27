@@ -43,6 +43,7 @@ mod auto_files;
 mod compare;
 mod presence;
 mod group_files;
+mod group_pulls;
 mod group_members;
 mod groups;
 mod idle_report;
@@ -484,6 +485,8 @@ pub const ENV_TEST_AES_SESSION: &str = "SZFRIENDS_TEST_AES_SESSION";
 pub const ENV_TEST_COMPRESSED_PARTS: &str = "SZFRIENDS_TEST_COMPRESSED_PARTS";
 /// A test home's switch for piece asks in pulls (ADR 0018 § 9.6): "0" plays a holder released before them.
 pub const ENV_TEST_PIECE_ASKS: &str = "SZFRIENDS_TEST_PIECE_ASKS";
+/// "0": groups' files come from the creator alone and go to nobody else, as with released helpers.
+pub const ENV_TEST_GROUP_PULLS: &str = "SZFRIENDS_TEST_GROUP_PULLS";
 /// "0": this helper takes no reactions, edits or taking back in private chats, as released ones.
 pub const ENV_TEST_CHANGES: &str = "SZFRIENDS_TEST_CHANGES";
 /// The same for those of groups' messages.

@@ -100,6 +100,7 @@ impl State {
                 .iter()
                 .any(|e| deliverable(e, person) && self.taken(e, person))
             || (person.relation == Relation::Friend && self.has_asked_again(&person.conversation_id))
+            || (person.relation == Relation::Friend && self.group_pull_reaches(&person.conversation_id))
             || (person.relation == Relation::Friend && self.shares.waiting_for(&person.conversation_id))
     }
 

@@ -454,6 +454,21 @@ pub(super) fn from_sibling(c: &Connection, gid: &str, digit: &str, value: &Value
     Ok(same)
 }
 
+/// Whether the creator says this person is in the group now.
+pub(super) fn is_here(c: &Connection, gid: &str, root: &Key) -> Result<bool> {
+    Ok(rows(c, gid, "who=?2", &members::hidden(gid, root))?.first().is_some_and(|row| row.here))
+}
+/// The conversations with friends who are in a group somebody else made, as its creator says.
+pub(super) fn friends_here(c: &Connection, gid: &str) -> Result<Vec<String>> {
+    let here: std::collections::BTreeSet<Key> = rows(c, gid, "here=?2", &1)?.into_iter().map(|row| row.who).collect();
+    if here.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut q = c.prepare("SELECT identity_pk,conversation_id FROM friends WHERE relation=2 AND identity_pk IS NOT NULL")?;
+    let friends = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<(Key, String)>>>()?;
+    Ok(friends.into_iter().filter(|(key, _)| here.contains(&members::hidden(gid, key))).map(|(_, conv)| conv).collect())
+}
+
 /// The other guests of a group somebody else made: those its creator told of, or with an earlier app of theirs those who
 /// have written and not left since.
 fn guests(c: &Connection, gid: &str) -> Result<Vec<Person>> {

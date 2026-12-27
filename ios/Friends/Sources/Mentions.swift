@@ -94,7 +94,7 @@ struct MentionList: View {
         for person in people where !person.flag("self") && !person.text("name").isEmpty {
             let name = PickMatch.fold(person.text("name"))
             if term.isEmpty || name.split(separator:" ").contains(where:{ $0.hasPrefix(term) }) { first.append(person) }
-            else if name.contains(term) { rest.append(person) }
+            else if name.contains(term) || SpokenNames.find(term[...],name) { rest.append(person) }
         }
         return first + rest
     }

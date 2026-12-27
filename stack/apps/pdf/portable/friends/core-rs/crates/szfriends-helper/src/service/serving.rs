@@ -22,6 +22,8 @@ const QUIET_AFTER: Duration = Duration::from_secs(30);
 pub struct Serving {
     pub serve: BlockServe,
     pub sync: bool,
+    /// A file of a group, and the conversation with the friend it is given to (`group_pulls.rs`).
+    pub(super) group: Option<String>,
     /// The tree's root, for BLOCKS FOLLOW sent again.
     pub root: [u8; 32],
     /// When the other side last asked for blocks or acknowledged some.
@@ -45,6 +47,7 @@ impl Serving {
         Self {
             serve,
             sync,
+            group: None,
             root,
             heard_at: now,
             shown: sync,
@@ -94,5 +97,6 @@ impl State {
         if flipped {
             self.changed();
         }
+        self.group_serves_tick();
     }
 }

@@ -160,6 +160,7 @@ impl State {
             self.gates.pulls.ran(self.idle_inputs(), now);
         }
         self.serving_tick();
+        self.group_pulls_tick();
         self.join_tick(unix_now());
         self.end_mutes();
         self.sync_tick(unix_now());

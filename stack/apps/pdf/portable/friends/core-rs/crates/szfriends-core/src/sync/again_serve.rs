@@ -132,6 +132,35 @@ impl AgainServer {
         })
     }
 
+    /// The same for a file of a group, whose right to it the caller checked: `root` is the tree its author signed. None:
+    /// what is here is not that file (any more).
+    #[allow(clippy::too_many_arguments)]
+    pub fn give_blocks(
+        &mut self,
+        id: &str,
+        path: PathBuf,
+        size: u64,
+        root: &[u8; 32],
+        shift: u8,
+        ranges: &[(u32, u32)],
+    ) -> Option<ServeBlocks> {
+        let geometry = crate::transfer::Geometry::for_size(size).filter(|g| g.shift == shift)?;
+        let key = (id.to_owned(), path.clone(), std::fs::metadata(&path).ok()?.len(), modified_ns(&path), shift);
+        if key.2 != size {
+            return None;
+        }
+        if !self.trees.contains_key(&key) {
+            let hashed = crate::transfer::tree::hash_file(&std::fs::File::open(&path).ok()?, &geometry, false).ok()?;
+            self.trees.insert(key.clone(), hashed);
+        }
+        let hashed = self.trees.get(&key).filter(|hashed| hashed.root == *root)?.clone();
+        let wire = hex::decode(id).ok()?;
+        let mut serve =
+            crate::transfer::BlockServe::new(&wire, geometry, hashed.leaves, AGAIN_PART_MAX, SERVE_WINDOW_BYTES);
+        serve.want(ranges).ok()?;
+        Some(ServeBlocks { follow: AgainMessage::BlocksFollow { id: id.to_owned(), root: *root, shift }, serve, path })
+    }
+
     /// A file given again by blocks is done or given up (every block acknowledged, the file gone, the session ended):
     /// the friend's one-file-at-a-time slot is free again at once, as the Mac's `-finishedServing:` frees it. Left
     /// taken, every other file was "not now" for ONE_FILE_SECONDS after the last WANT BLOCKS, so a pull that had the

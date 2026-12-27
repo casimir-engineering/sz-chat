@@ -205,6 +205,8 @@ def package(work, profile, extension, push, access):
             and info["BGTaskSchedulerPermittedIdentifiers"] == [APP + ".update"]
             and "szchat" in [s for t in info.get("CFBundleURLTypes", []) for s in t["CFBundleURLSchemes"]],
             "Unexpected packaged resources or update settings.")
+    thanks = app / "ACKNOWLEDGEMENTS.txt"
+    require(thanks.is_file() and "pinyin-data" in thanks.read_text(), "The acknowledgements are missing or older than the library.")
     plugin = app / "PlugIns" / "ScreenBroadcast.appex"
     require(list(plugin.parent.glob("*")) == ([plugin] if broadcast else []), "Unexpected app extensions.")
     if broadcast:
