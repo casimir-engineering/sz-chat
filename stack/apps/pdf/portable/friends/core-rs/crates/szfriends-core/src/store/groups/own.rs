@@ -433,6 +433,10 @@ pub(super) fn devices_of(c: &Connection, root: &Key) -> Result<Vec<Key>> {
     let known = "SELECT EXISTS(SELECT 1 FROM chain_devices WHERE root_pk=?1)";
     Ok(if all.is_empty() && !c.query_row(known, [root], |r| r.get::<_, bool>(0))? { vec![*root] } else { all })
 }
+/// The same for a friend, by their chat.
+pub(in crate::store) fn devices_of_friend(c: &Connection, conversation: &str) -> Result<Vec<Key>> {
+    devices_of(c, &friend(c, conversation)?)
+}
 fn marked(c: &Connection, device: &Key) -> Result<bool> {
     let sql = "SELECT EXISTS(SELECT 1 FROM group_able WHERE device=?1)";
     Ok(installed(c) && c.query_row(sql, [device], |r| r.get(0))?)

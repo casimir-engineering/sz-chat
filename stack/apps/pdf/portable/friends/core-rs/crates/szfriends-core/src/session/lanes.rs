@@ -100,7 +100,7 @@ pub struct LaneGroup {
     tokens: [[u8; 16]; LANE_INDEX_MAX as usize],
     lanes: BTreeMap<u8, Lane>,
     events: Vec<LaneEvent>,
-    /// Both sides may open lanes (a group with one of the person's own devices): a lane the other side opened on a
+    /// Both sides may open lanes: a lane the other side opened on a
     /// one-lane route while ours there is being opened or live is admitted, so two dialed at once both stand.
     crossed: bool,
     /// The tokens of each member's handshake: after crossed dials the peer's group may have a member here as its
@@ -135,7 +135,7 @@ impl LaneGroup {
         Self { identity, odd: initiator, tokens, lanes, events, crossed: false, member_tokens: Vec::new() }
     }
 
-    /// See [`LaneGroup`]'s `crossed`: for a group whose both sides open lanes.
+    /// See [`LaneGroup`]'s `crossed`.
     pub fn admit_crossed_lanes(&mut self) {
         self.crossed = true;
     }
@@ -184,17 +184,21 @@ impl LaneGroup {
             found |= index & same_bytes(expected, token);
         }
         if found == 0 {
-            // A member's token (the peer's first session is a member here): any free index of ours.
+            // A member's token (the peer's first session is a member here): its own index where that is free here, so
+            // both sides know the lane by the same one, else any free index of ours.
             let mut member = 0u8;
             for set in &self.member_tokens {
-                for expected in set {
-                    member |= same_bytes(expected, token);
+                for (index, expected) in (1..=LANE_INDEX_MAX).zip(set) {
+                    member |= index & same_bytes(expected, token);
                 }
             }
             if member == 0 {
                 return Err(LaneRefusal::Token);
             }
-            found = (1..=LANE_INDEX_MAX).find(|i| !self.lanes.contains_key(i)).ok_or(LaneRefusal::InUse)?;
+            found = std::iter::once(member)
+                .chain(1..=LANE_INDEX_MAX)
+                .find(|i| !self.lanes.contains_key(i))
+                .ok_or(LaneRefusal::InUse)?;
         } else if self.lanes.contains_key(&found) {
             return Err(LaneRefusal::InUse);
         }
@@ -236,6 +240,38 @@ impl LaneGroup {
         self.lanes.insert(index, Lane { id: lane, route, live: true, outbound: false });
         self.events.push(LaneEvent::Up { lane, index, route });
         Some(index)
+    }
+
+    /// Ours and theirs, when both sides opened a lane on this one-lane route at once and both are live.
+    pub fn crossed_on(&self, route: RouteMethod) -> Option<(LaneId, LaneId)> {
+        let live = |outbound: bool| {
+            let mut lanes = self.lanes.range(1..MEMBER_INDEX_BASE).map(|(_, l)| l);
+            lanes.find(|l| l.live && l.route == route && l.outbound == outbound).map(|l| l.id)
+        };
+        one_lane_only(route).then(|| live(true).zip(live(false))).flatten()
+    }
+
+    /// Whether `lane` is the first session or a member, not a lane opened with a token.
+    pub fn is_own_link(&self, lane: LaneId) -> bool {
+        !self.lanes.range(1..MEMBER_INDEX_BASE).any(|(_, l)| l.id == lane)
+    }
+
+    /// Whether `lane` is a member: a session of its own with the same device, not a lane opened with a token.
+    pub fn is_member(&self, lane: LaneId) -> bool {
+        self.lanes.iter().any(|(index, l)| *index >= MEMBER_INDEX_BASE && l.id == lane)
+    }
+
+    /// A member carries the group from now on. The lanes this side opens carry its tokens, and the odd indexes go to
+    /// the side that dialed it: after crossed dials the peer's group may have begun with that session and know no
+    /// other token, and it refused every lane opened with the ended session's for as long as the group lived. Lanes
+    /// with the earlier tokens are still admitted.
+    pub fn led_by_member(&mut self, initiator: bool, token: impl Fn(u8) -> [u8; 16]) {
+        let mut tokens = [[0u8; 16]; LANE_INDEX_MAX as usize];
+        for (slot, index) in tokens.iter_mut().zip(1..=LANE_INDEX_MAX) {
+            *slot = token(index);
+        }
+        self.member_tokens.push(std::mem::replace(&mut self.tokens, tokens));
+        self.odd = initiator;
     }
 
     /// The live session of the group on `route` other than `except` (the first session, a lane or a member), if any.

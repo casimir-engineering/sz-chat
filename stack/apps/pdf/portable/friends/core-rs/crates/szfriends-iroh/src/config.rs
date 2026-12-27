@@ -19,8 +19,10 @@ const SEND_WINDOW: u64 = 8 * 1024 * 1024;
 /// The first congestion window: 32 datagrams of 1,200 bytes, so a phone's Wi-Fi does not take a 240 kB burst before
 /// the first round trip, and a long path fills within a few.
 const INITIAL_WINDOW: u64 = 32 * 1200;
-/// A call's media waiting to be read or sent: the oldest goes first when it is full, as late media is of no use.
-const DATAGRAMS: usize = 128 * 1024;
+/// A call's media waiting to be sent, and to be read: the oldest goes first when it is full, as late media is of no use.
+/// An app reads every 20 ms at best; a large picture that came while it was busy has to find room.
+pub(crate) const DATAGRAMS: usize = 256 * 1024;
+const DATAGRAMS_READ: usize = 1024 * 1024;
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const KEEP_ALIVE: Duration = Duration::from_secs(5);
 
@@ -50,7 +52,7 @@ pub(crate) fn transport(far: bool) -> QuicTransportConfig {
         .send_window(send)
         .keep_alive_interval(KEEP_ALIVE)
         .max_idle_timeout(Some(IdleTimeout::try_from(IDLE_TIMEOUT).expect("30 s fits")))
-        .datagram_receive_buffer_size(Some(DATAGRAMS))
+        .datagram_receive_buffer_size(Some(DATAGRAMS_READ))
         .datagram_send_buffer_size(DATAGRAMS)
         .build()
 }

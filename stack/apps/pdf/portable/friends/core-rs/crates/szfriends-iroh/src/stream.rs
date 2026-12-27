@@ -233,6 +233,11 @@ impl Datagrams {
             && self.0.send_datagram(data.to_vec().into()).is_ok()
     }
 
+    /// So many bytes wait here for the line.
+    pub fn waiting(&self) -> usize {
+        crate::config::DATAGRAMS.saturating_sub(self.0.datagram_send_buffer_space())
+    }
+
     /// The name of the path they take now.
     pub fn way(&self) -> Option<String> {
         self.0.paths().iter().find(|path| path.is_selected()).map(|path| path.id().to_string())

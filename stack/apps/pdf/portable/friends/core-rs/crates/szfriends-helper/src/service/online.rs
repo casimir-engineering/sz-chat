@@ -105,6 +105,8 @@ pub struct OnlineRoutes {
     pub(super) online: Online,
     pub(super) directory: Arc<Mutex<Directory>>,
     available: bool,
+    /// The host's last word whether this app is too old for it.
+    pub(super) update_required: bool,
     id_requests: IdRetries,
     /// The web origin download links name (the signed list's `links`, else the main host's own).
     link_origin: Option<String>,
@@ -233,6 +235,7 @@ impl OnlineRoutes {
             online,
             directory,
             available: false,
+            update_required: false,
             id_requests: IdRetries::default(),
             link_origin,
             guest,
@@ -711,6 +714,13 @@ impl State {
                     self.mailbox_step(Some(result));
                 } else {
                     self.mailbox = Default::default();
+                }
+            }
+            OnlineEvent::UpdateRequired(required) => {
+                if let Some(online) = self.online.as_mut().filter(|o| o.update_required != required) {
+                    online.update_required = required;
+                    crate::log!("online: the host says this app is {}", if required { "too old for it" } else { "new enough" });
+                    self.changed();
                 }
             }
             OnlineEvent::Available(available) => {

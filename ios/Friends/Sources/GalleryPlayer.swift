@@ -11,20 +11,19 @@ final class GalleryTile: ObservableObject, Identifiable {
     private let queue = DispatchQueue(label:"app.shenzhen.messenger.gallery.decode",qos:.userInitiated)
     private var codec: VideoFormat?
     private var decoder: VideoDecoder?
-    private var busy = false
+    private var chain = PictureChain()
     private var lastPicture: TimeInterval?
     private var failures = 0
-    private(set) var needsKey = true
+    var needsKey: Bool { chain.needsKey }
 
     init(_ source: VideoSource) { self.source = source }
 
     func invalidate() {
         decoder = nil
         codec = nil
-        busy = false
+        chain = PictureChain()
         lastPicture = nil
         failures = 0
-        needsKey = true
         if image != nil { image = nil }
     }
 
@@ -37,29 +36,31 @@ final class GalleryTile: ObservableObject, Identifiable {
             invalidate()
             codec = packet.codec
         }
-        guard !busy else { needsKey = true; return }
-        guard !needsKey || packet.key else { return }
+        chain.add(packet)
         if decoder == nil { decoder = VideoDecoder() }
-        guard let decoder else { return }
-        busy = true
-        needsKey = false
+        if let decoder { showNext(decoder,failed:failed) }
+    }
+
+    private func showNext(_ decoder: VideoDecoder, failed: @escaping (VideoFormat) -> Void) {
+        guard let packet = chain.next() else { return }
+        let now = ProcessInfo.processInfo.systemUptime
         queue.async { [weak self] in
             let picture = autoreleasepool { decoder.decode(packet) }
             DispatchQueue.main.async {
                 guard let self, self.decoder === decoder else { return }
-                self.busy = false
+                self.chain.finished(picture != nil)
                 guard ProcessInfo.processInfo.systemUptime - now <= 3 else { self.invalidate(); return }
                 if let picture {
                     self.image = picture
                     self.lastPicture = now
                     self.failures = 0
                 } else {
-                    self.needsKey = true
                     if packet.key {
                         self.failures += 1
                         if self.failures >= 2 { failed(packet.codec) }
                     }
                 }
+                if self.decoder === decoder { self.showNext(decoder,failed:failed) }
             }
         }
     }

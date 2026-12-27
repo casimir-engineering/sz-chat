@@ -616,8 +616,11 @@ struct ChatList: View {
         }
         .task(id: selecting ? "" : query) { await history.update(selecting ? "" : query, in: nil, core: core) }
         .safeAreaInset(edge:.top, spacing:0) {
-            if showTabs && !selecting {
-                AppTabs(apps:core.linkedApps,appID:$appID,about:$aboutLink)
+            VStack(spacing:0) {
+                if showTabs && !selecting {
+                    AppTabs(apps:core.linkedApps,appID:$appID,about:$aboutLink)
+                }
+                if !inside && !selecting { UpdateNote(banner:core.list.object("banner")) }
             }
         }
         .onChange(of:core.appLaunch,initial:true) { _,id in

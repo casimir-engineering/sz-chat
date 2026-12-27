@@ -242,7 +242,9 @@ impl Store {
         }
         self.write(|conn| {
             let entry = entries(conn, "WHERE entry_id = ?1", &[&entry_id])?.pop().ok_or(StoreError::Stale)?;
-            if !entry.state.live() {
+            // A small file goes to the host as well after its offer was confirmed, until they have the file.
+            let offered = entry.kind == OutboxKind::Offer && entry.state == OutboxState::Delivered;
+            if !entry.state.live() && !offered {
                 return Err(StoreError::Stale);
             }
             if entry.kind == OutboxKind::Change {
@@ -254,7 +256,7 @@ impl Store {
                     let record = load(conn, id)?.ok_or(StoreError::Stale)?;
                     if !record.outgoing
                         || record.conversation_id != entry.conversation_id
-                        || !matches!(record.state, TransferState::Queued | TransferState::Offered)
+                        || !matches!(record.state, TransferState::Queued | TransferState::Offered | TransferState::Sending)
                     {
                         return Err(StoreError::Stale);
                     }

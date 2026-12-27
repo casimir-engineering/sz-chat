@@ -9,6 +9,8 @@ pub enum HostOutcome {
     /// Online messages may be sent now, or no longer.
     Available(bool),
     Mailbox(Option<serde_json::Value>),
+    /// Its signed word whether this app is too old for it.
+    UpdateRequired(bool),
     /// The host reserved this Friends ID for this person, with its attestation when one checked out.
     Reserved(String, Option<Attestation>),
     /// It would not reserve this device's new Friends ID now: nobody can be found by it yet.

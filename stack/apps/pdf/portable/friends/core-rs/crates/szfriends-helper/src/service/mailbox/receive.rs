@@ -353,8 +353,8 @@ pub(super) fn offer(
     if record.digest != digest || record.size != size {
         return None;
     }
-    if group.is_none() {
-        captions::keep(&mut state.store, &person.conversation_id, wire, frame);
+    if group.is_none() && !captions::keep(&mut state.store, &person.conversation_id, wire, frame) {
+        return None;
     }
     if record.state == TransferState::WaitingForYou {
         state.sessions.offer_devices.insert(wire.to_owned(), *device);
@@ -386,17 +386,19 @@ pub(super) fn finish(
     let wire = &transfer.transfer_id;
     let conv = &transfer.conversation_id;
     // The live path may already be writing this same offer. Let it finish, or resume its durable prefix later.
-    if state.finishing.contains_key(wire)
-        || state.sessions.map.values().any(|s| s.receivers.contains_key(wire) || s.block_receivers.contains(wire))
-    {
+    state.store.flush_progress().ok()?;
+    if !state.take_from_host(wire, transfer.size) {
         return None;
     }
-    state.store.flush_progress().ok()?;
     let resume = state.store.transfer(wire).ok()??.verified_bytes;
     content.copy(&mut state.store, wire, conv, transfer.size, resume)?;
     let published = state.store.finish_transfer(wire, &transfer.digest, conv);
     state.changed();
-    (!published.ok()?.as_os_str().is_empty()).then_some(true)
+    let here = !published.ok()?.as_os_str().is_empty();
+    if here {
+        state.came_by_host(wire, conv);
+    }
+    here.then_some(true)
 }
 
 #[cfg(test)]

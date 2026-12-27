@@ -140,8 +140,8 @@ final class CallVideo: ObservableObject {
     private var sendOff = false
     private var decoder: VideoDecoder?
     private let decode = DispatchQueue(label:"app.shenzhen.messenger.video.receive", qos:.userInitiated)
-    private var decoding = false
-    private var waitingForKey = false
+    private var chain = PictureChain()
+    private var refusedSince: TimeInterval?
     private var lastRequest: TimeInterval = -.infinity
     private var cameraRequest: UUID?
     @Published private(set) var receivesVideo = false
@@ -183,9 +183,22 @@ final class CallVideo: ObservableObject {
         if viewing && !gallery.supported {
             picture = nil
             decoder = codec == nil ? nil : VideoDecoder()
-            waitingForKey = codec != nil
-            decoding = false
+            chain = PictureChain()
         }
+    }
+
+    /// The camera the person turned on stays on while the line is gone, so that their picture comes back by itself.
+    private var keepsCamera: Bool { local == .camera || cameraRequest != nil }
+
+    /// Only a device that says it can't show the picture ends it, and not at once: it may still be starting.
+    private func refusal(_ response: JSON) {
+        guard local == .camera, response.flag("video_refused") else { refusedSince = nil; return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let since = refusedSince else { refusedSince = now; return }
+        guard now - since >= 10 else { return }
+        refusedSince = nil
+        stop()
+        problem = "They can’t see video on their device, so your camera is off. Your voice call continues."
     }
 
     private func failed(_ codec: VideoFormat, sending: Bool) {
@@ -219,6 +232,7 @@ final class CallVideo: ObservableObject {
                 }
             }
         }
+        refusal(response)
         let ready = response.flag("video_ready") && !response.flag("reconnecting")
         var next = selection
         let changed = next.update(response,ready:ready && receiving)
@@ -232,8 +246,8 @@ final class CallVideo: ObservableObject {
         if updated != gallery { gallery = updated }
         if next != selection { selection = next }
         guard ready else {
-            if receivesVideo || canShare || local != .off || asking {
-                stop()
+            if receivesVideo || canShare || viewing || !keepsCamera && (local != .off || asking) {
+                if !keepsCamera { stop() }
                 resetView()
                 selectSender(nil)
                 selectReceiver(nil)
@@ -247,7 +261,7 @@ final class CallVideo: ObservableObject {
         } else {
             selectSender(nil)
             // Only wait for a downgrade if the helper is still reporting the failed codec.
-            if sender == nil && (local != .off || asking) { stop() }
+            if sender == nil && !keepsCamera && (local != .off || asking) { stop() }
         }
         if let receiver, support.receive.contains(receiver) {
             selectReceiver(receiver)
@@ -279,20 +293,22 @@ final class CallVideo: ObservableObject {
         }
         guard viewing, let decoder, remote != .off, local != .screen,
               let packet = VideoPacket(frame:response), packet.codec == receiveFormat else { return }
-        guard !decoding else { waitingForKey = true; return }
-        if waitingForKey && !packet.key { return }
-        decoding = true
-        waitingForKey = false
+        chain.add(packet)
+        showNext(decoder)
+    }
+
+    private func showNext(_ decoder: VideoDecoder) {
+        guard let packet = chain.next() else { return }
         decode.async { [weak self] in
-            let image = decoder.decode(packet)
+            let image = autoreleasepool { decoder.decode(packet) }
             DispatchQueue.main.async {
                 guard let self, self.decoder === decoder && self.viewing else { return }
-                self.decoding = false
+                self.chain.finished(image != nil)
+                defer { if self.decoder === decoder { self.showNext(decoder) } }
                 if let image {
                     self.picture = image
                     self.missedKeys = 0
                 } else {
-                    self.waitingForKey = true
                     if packet.key {
                         self.missedKeys += 1
                         if self.missedKeys >= 2 { self.failed(packet.codec,sending:false) }
@@ -317,7 +333,7 @@ final class CallVideo: ObservableObject {
             frame.attach(to:&fields, kind:local)
         }
         let now = ProcessInfo.processInfo.systemUptime
-        if (waitingForKey || player.needsKey) && viewing && now - lastRequest >= (gallery.supported ? 1.0 : 0.35) {
+        if (decoder != nil && chain.needsKey || player.needsKey) && viewing && now - lastRequest >= (gallery.supported ? 1.0 : 0.35) {
             fields["video_request_idr"] = true
             lastRequest = now
         }
@@ -359,7 +375,7 @@ final class CallVideo: ObservableObject {
         guard !call.isEmpty, !gallery.supported, receivesVideo, selection.current == expected, local != .screen, !asking else { return }
         lastRequest = -.infinity
         decoder = VideoDecoder()
-        waitingForKey = true
+        chain = PictureChain()
         viewingMode = mode
     }
 
@@ -373,8 +389,7 @@ final class CallVideo: ObservableObject {
         if gallery.supported { gallery.choose(.automatic) }
         picture = nil
         decoder = nil
-        decoding = false
-        waitingForKey = false
+        chain = PictureChain()
         if viewingMode != .hidden { viewingMode = .waiting }
     }
 
@@ -532,6 +547,7 @@ final class CallVideo: ObservableObject {
             RPScreenRecorder.shared().stopCapture(handler:nil)
             sharingChanged?(false)
         }
+        refusedSince = nil
         if local != .off { sendOff = true }
         local = .off
     }

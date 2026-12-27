@@ -37,6 +37,7 @@ mod people;
 pub mod presence;
 pub mod quotes;
 mod receive;
+pub mod releases;
 pub mod requests;
 mod saved;
 pub mod schema;
@@ -112,6 +113,13 @@ pub enum StoreError {
     /// The store was made for another identity, or a key is recorded twice.
     IdentityMismatch,
     Database(String),
+}
+
+impl StoreError {
+    /// The database could not write: nothing is wrong with what it was given, and later it may succeed.
+    pub fn not_written(&self) -> bool {
+        matches!(self, Self::DiskFull | Self::Constraint | Self::Database(_))
+    }
 }
 
 impl fmt::Display for StoreError {

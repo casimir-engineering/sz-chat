@@ -111,8 +111,10 @@ final class VideoEncoder {
     private var dimensions = CGSize.zero
     private var bitrate = 0
     private var expectedFPS = 0
+    private var floor = 0
     private var previousTuning: VideoTuning?
     private var lastFrame: TimeInterval = -.infinity
+    private var due: TimeInterval = -.infinity
     private var lastKey: TimeInterval = -.infinity
     private let context = CIContext(options:[.cacheIntermediates:false])
 
@@ -150,8 +152,8 @@ final class VideoEncoder {
         let limited = radio || tuning.burstLimit != nil
         let properties: [CFString:Any] = [
             kVTCompressionPropertyKey_RealTime:true, kVTCompressionPropertyKey_AllowFrameReordering:false,
-            kVTCompressionPropertyKey_ExpectedFrameRate:limited ? Int(tuning.fps) : 15, kVTCompressionPropertyKey_MaxKeyFrameInterval:30,
-            kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration:limited ? (radio && tuning.burstLimit != nil ? 8 : 4) : 2
+            kVTCompressionPropertyKey_ExpectedFrameRate:limited ? Int(tuning.fps) : 15, kVTCompressionPropertyKey_MaxKeyFrameInterval:limited ? 30 : 600,
+            kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration:limited ? (radio && tuning.burstLimit != nil ? 8 : 4) : 20
         ]
         guard VTSessionSetProperties(session, propertyDictionary:properties as CFDictionary) == noErr else {
             VTCompressionSessionInvalidate(session)
@@ -184,10 +186,20 @@ final class VideoEncoder {
         }
         dimensions = size
         bitrate = 0
+        floor = 0
         expectedFPS = 0
         lastKey = -.infinity
         encoder = session
         return true
+    }
+
+    /// A sharp whole picture outgrows what one message carries. A coarser one of the
+    /// same size looks better than a small one, and the pictures after it sharpen it again.
+    private func compress(_ session: VTCompressionSession, key: Bool, retries: Int) {
+        let next = key && retries > 0 ? 22 + 5 * min(VideoSender.compressions,retries) : 0
+        guard next != floor else { return }
+        floor = next
+        _ = VTSessionSetProperty(session,key:kVTCompressionPropertyKey_MinAllowedFrameQP,value:next as NSNumber)
     }
 
     func encode(_ source: CVPixelBuffer, rotation: Int, kbps: Int, requestKey: Bool, datagram: Bool = true,
@@ -198,7 +210,15 @@ final class VideoEncoder {
         var tuning = VideoTuning(screen:screen,kbps:kbps,datagram:datagram,radio:radio)
         let rate = tuning.kbps
         let limited = radio || tuning.burstLimit != nil
-        guard now - lastFrame >= 0.96 / tuning.fps else { return true }
+        let interval = 1 / tuning.fps
+        if limited {
+            guard now - lastFrame >= 0.96 * interval else { return true }
+        } else {
+            // Pictures from a camera come a little early or late. Measured from the last one,
+            // each early one would be left out, and 24 a second taken from 30 would be 15.
+            guard now >= due - 0.4 / 30 else { return true }
+            due = max(due,now - 0.5 * interval) + interval
+        }
         if let previousTuning { tuning.smooth(from:previousTuning,elapsed:now - lastFrame) }
         previousTuning = tuning
         lastFrame = now
@@ -252,16 +272,17 @@ final class VideoEncoder {
             let centered = prepared.cropped(to:CGRect(origin:.zero,size:picture)).transformed(by:offset)
             context.render(centered.composited(over:CIImage(color:.black)).cropped(to:CGRect(origin:.zero,size:size)),to:buffer)
         }
-        // VideoToolbox inserts its own periodic IDR. A second timer at
-        // this low frame rate can force another key on the very next frame.
+        // The other side asks for a whole picture when it needs one. Those made on a timer
+        // cost sharpness; at a low rate VideoToolbox still inserts its own.
         #if os(macOS)
-        let refresh = !limited && now - lastKey > 2
+        let refresh = !limited && now - lastKey > 10
         #else
-        let refresh = tuning.burstLimit == nil && now - lastKey > (radio ? 4 : 2)
+        let refresh = tuning.burstLimit == nil && now - lastKey > (radio ? 4 : 10)
         #endif
         let key = !lastKey.isFinite || refresh || (requestKey && now - lastKey >= 0.3)
         if key { lastKey = now }
         let properties: CFDictionary? = key ? [kVTEncodeFrameOptionKey_ForceKeyFrame:true] as CFDictionary : nil
+        if !limited { compress(encoder,key:key,retries:retries) }
         let codec = self.codec
         let result = VTCompressionSessionEncodeFrame(encoder, imageBuffer:buffer,
             presentationTimeStamp:CMTime(seconds:now, preferredTimescale:90_000),
@@ -469,7 +490,7 @@ struct VideoBudget {
     var paced: Bool { radio || rate < 96 }
 
     init(rate: Int = 480, key: Bool = false, udp: Bool = false, paused: Bool = false, probing: Bool = false,
-         radio: Bool = false, frameBytes: Int? = nil) {
+         radio: Bool = false, frameBytes: Int? = nil, most: Int? = nil) {
         self.radio = radio
         if radio {
             let tier = RadioVideoTier.at(probing ? 12 : rate)
@@ -479,7 +500,7 @@ struct VideoBudget {
             let requested = probing ? 32 : rate
             self.rate = requested < 48 ? 32 : (requested < 96 ? 48 : requested)
             let limit = VideoBurstLimit.forSource(rate:self.rate,screen:false,radio:false)
-            self.frameBytes = limit?.bytes ?? (udp ? VideoPacket.limit : 44_800)
+            self.frameBytes = limit?.bytes ?? min(most.flatMap { $0 > 0 ? $0 : nil } ?? (udp ? VideoPacket.always : 44_800),VideoPacket.limit)
         }
         self.key = key
         self.udp = udp
@@ -495,11 +516,11 @@ struct VideoBudget {
         let udp = !radio && (transport == "udp" || (transport == "mixed" && rate > 480))
         self.init(rate:rate,key:response["video_request_idr"] as? Bool ?? false,
                   udp:udp,paused:response["video_paused"] as? Bool ?? false,
-                  probing:response["video_probing"] as? Bool ?? false,radio:radio,frameBytes:cap)
+                  probing:response["video_probing"] as? Bool ?? false,radio:radio,frameBytes:cap,most:response["video_max_bytes"] as? Int)
     }
 }
 
-/// One capture queue, one pending packet. The polling thread invalidates stale callbacks immediately.
+/// One capture queue, a few pending packets. The polling thread invalidates stale callbacks immediately.
 final class VideoSender {
     let queue = DispatchQueue(label:"app.shenzhen.szchat.camera",qos:.userInitiated)
     private let lock = NSLock()
@@ -512,11 +533,14 @@ final class VideoSender {
     private var budget = VideoBudget()
     private var edgeLimit = 1920
     private var sizeRetries = 0
+    private var lastOversize: TimeInterval = -.infinity
+    fileprivate static let compressions = 4
     private var sendDeadline: TimeInterval = 0
     private var lastMetadata: TimeInterval = -.infinity
     private var lastDetection: TimeInterval = -.infinity
     private var detecting = false
-    private var packet: VideoPacket?
+    /// In order: at 30 a second the next picture can be ready before the last was taken.
+    private var packets: [VideoPacket] = []
     private var packetKbps = 0
     private var forceKey = false
     private var failures = 0
@@ -527,7 +551,7 @@ final class VideoSender {
 
     private func reset() {
         generation = UUID()
-        packet = nil
+        packets = []
         sendDeadline = 0
         failures = 0
         forceKey = true
@@ -554,11 +578,12 @@ final class VideoSender {
         lock.lock()
         defer { lock.unlock() }
         guard !stopped else { return }
-        if budget.rate < next.rate || budget.udp != next.udp || budget.radio != next.radio {
+        if budget.rate < next.rate || budget.frameBytes < next.frameBytes || budget.udp != next.udp || budget.radio != next.radio {
             edgeLimit = 1920
             sizeRetries = 0
             sendDeadline = 0
         }
+        if next.paced && !budget.paced { sizeRetries = 0 }
         // A successful 32 kbps probe continues the same dependency chain.
         // Rebuild when exiting a constrained IP tier so the encoder releases
         // its low-rate QP floor even when the picture size stays unchanged.
@@ -572,8 +597,9 @@ final class VideoSender {
     func take() -> VideoPacket? {
         lock.lock()
         defer { lock.unlock() }
-        defer { packet = nil }
-        if budget.paced, let packet {
+        guard !packets.isEmpty else { return nil }
+        let packet = packets.removeFirst()
+        if budget.paced {
             // VideoToolbox's average rate allows large bursts, particularly
             // after keyframes. Pace capture before encoding the next frame
             // so a slow writer cannot break a chain by dropping a delta.
@@ -617,9 +643,14 @@ final class VideoSender {
         let revision = generation
         let codec = format
         let now = ProcessInfo.processInfo.systemUptime
-        let skip = stopped || packet != nil || budget.paused
+        let skip = stopped || packets.count >= (budget.paced ? 1 : 2) || budget.paused
         let paced = budget.paced && now < sendDeadline
         let target = budget
+        // After some seconds without a picture that was too large, go back step by step.
+        if !target.paced && (sizeRetries > 0 || edgeLimit < 1920) && now - lastOversize > 4 {
+            if sizeRetries > 0 { sizeRetries -= 1 } else { edgeLimit = min(1920,edgeLimit * 4 / 3) }
+            lastOversize = now
+        }
         let limit = edgeLimit
         let retries = sizeRetries
         let request = forceKey
@@ -644,10 +675,12 @@ final class VideoSender {
             guard !self.stopped && self.generation == revision else { return }
             // First try stronger compression at the same resolution. Step
             // down if necessary, rebuilding the references with a fresh IDR.
-            if !target.paced || retries > (burst == nil ? 0 : 1) { self.edgeLimit = max(128,edge * 3 / 4) }
-            if target.paced { self.sizeRetries = min(8,self.sizeRetries + 1) }
+            let compressed = target.paced ? retries > (burst == nil ? 0 : 1) : retries >= Self.compressions
+            if compressed { self.edgeLimit = max(128,edge * 3 / 4) }
+            self.sizeRetries = min(target.paced ? 8 : Self.compressions,self.sizeRetries + 1)
+            self.lastOversize = ProcessInfo.processInfo.systemUptime
             self.reset()
-            if self.sizeRetries == 8 { self.sendDeadline = ProcessInfo.processInfo.systemUptime + 0.5 }
+            if target.paced && self.sizeRetries == 8 { self.sendDeadline = ProcessInfo.processInfo.systemUptime + 0.5 }
         }
         let started = encoder.encode(image, rotation:rotation, kbps:target.rate, requestKey:request,
                                      datagram:target.udp, radio:target.radio, screen:screen, textPriority:textPriority, crop:crop, faces:framing.faces,
@@ -656,8 +689,8 @@ final class VideoSender {
             self.lock.lock()
             defer { self.lock.unlock() }
             guard !self.stopped && self.generation == revision else { return }
-            if let value, self.packet == nil {
-                self.packet = value
+            if let value, self.packets.count < (target.paced ? 1 : 4) {
+                self.packets.append(value)
                 self.packetKbps = burst?.payloadKbps ?? target.rate
                 self.failures = 0
                 if value.key { self.forceKey = false }

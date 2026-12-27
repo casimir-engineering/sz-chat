@@ -171,7 +171,12 @@ struct Chat: View {
             } else if !data.text("group_notice").isEmpty {
                 Label(data.text("group_notice"), systemImage:"info.circle")
                     .font(.callout).multilineTextAlignment(.leading).padding().frame(maxWidth:.infinity).background(.bar)
-            } else if data.object("composer").flag("visible") { composer(features) }
+            } else if data.object("composer").flag("visible") {
+                VStack(spacing:0) {
+                    UpdateNote(banner:data.object("banner"))
+                    composer(features)
+                }
+            }
         }
         .navigationBarTitleDisplayMode(.inline)
         .modifier(BarOnPhoto())

@@ -40,6 +40,9 @@ pub(super) struct Rate {
     ip_recovery: Option<IpRecovery>,
     /// The line has room, whatever it loses: a few packets lost are the radio's, not ours.
     clear: bool,
+    /// Between two devices that both answer for pictures, this one says how much goes (`repair.rs`).
+    pub(super) line: repair::Line,
+    follows: bool,
 }
 
 impl Default for Rate {
@@ -62,12 +65,34 @@ impl Default for Rate {
             slow_writer: None,
             ip_recovery: None,
             clear: false,
+            line: repair::Line::default(),
+            follows: false,
         }
     }
 }
 
 impl Rate {
+    /// A new source or codec: the line stays the same.
+    pub(super) fn renew(&mut self) {
+        let old = std::mem::take(self);
+        (self.line, self.follows) = (old.line, old.follows);
+    }
+    pub(super) fn follow(&mut self, can: bool) {
+        self.follows = can && self.line.fresh();
+        if self.follows {
+            (self.paused_until, self.probing, self.awaiting) = (None, false, None);
+        }
+    }
+    pub(super) fn follows(&self) -> bool {
+        self.follows
+    }
+    pub(super) fn pace(&self, key: Option<usize>) -> f64 {
+        self.line.pace(key)
+    }
     pub(super) fn kbps(&self, udp: bool) -> u32 {
+        if udp && self.follows {
+            return self.line.kbps();
+        }
         if self.radio {
             return RADIO[self.level.min(RADIO.len() - 1)].0;
         }
@@ -77,6 +102,9 @@ impl Rate {
         self.radio.then(|| RADIO[self.level.min(RADIO.len() - 1)].1 * STREAM)
     }
     pub(super) fn narrow_ip_limit(&self) -> Option<usize> {
+        if self.follows {
+            return None;
+        }
         match (self.radio, self.level) {
             (false, 0) => Some(2 * DATAGRAM),
             (false, 1) => Some(NARROW_IP_MAX),
@@ -103,7 +131,7 @@ impl Rate {
         self.awaiting = None;
     }
     pub(super) fn paused(&self) -> bool {
-        self.paused_until.is_some()
+        self.paused_until.is_some() || self.follows && self.line.resting()
     }
     pub(super) fn probing(&self) -> bool {
         self.probing
@@ -174,11 +202,14 @@ impl Rate {
     /// What the way there and back says of the line. A crowded one lowers the rate, at the lowest it only waits.
     pub(super) fn line(&mut self, now: Instant, crowded: Option<bool>) {
         self.clear = crowded == Some(false);
-        if crowded == Some(true) && !self.radio && self.level > 0 && !self.paused() {
+        if crowded == Some(true) && !self.follows && !self.radio && self.level > 0 && !self.paused() {
             self.pressure(now, false);
         }
     }
     pub(super) fn voice(&mut self, now: Instant, loss: u8) {
+        if self.follows {
+            return;
+        }
         let loss = if self.clear && loss < LOSES { 0 } else { loss };
         if let Some(until) = self.paused_until.filter(|_| !self.radio) {
             if loss <= 1 {
@@ -235,7 +266,7 @@ impl Rate {
     }
     fn reduce(&mut self, now: Instant, severe: bool, network: bool) {
         self.clean = 0;
-        if self.paused() || self.reduced.is_some_and(|t| now.duration_since(t) < COOLDOWN) {
+        if self.follows || self.paused() || self.reduced.is_some_and(|t| now.duration_since(t) < COOLDOWN) {
             return;
         }
         self.reduced = Some(now);
@@ -270,7 +301,7 @@ impl Rate {
         });
     }
     pub(super) fn report(&mut self, now: Instant, loss: u8) {
-        if self.paused() || loss == 255 || self.awaiting.is_none() {
+        if self.follows || self.paused() || loss == 255 || self.awaiting.is_none() {
             return;
         }
         self.awaiting = None;
@@ -327,6 +358,10 @@ impl Rate {
     }
     // True means the encoder needs to start a new dependency chain.
     pub(super) fn tick(&mut self, now: Instant, udp: bool, peer_ready: bool) -> bool {
+        if self.follows {
+            self.awaiting = None;
+            return self.line.rested();
+        }
         if !udp && !self.radio {
             self.level = self.level.min(STREAM_LIMIT);
         }
@@ -430,7 +465,16 @@ mod tests {
         rate.share_radio(true);
         for i in 1..=30 {
             sample(&mut rate, start + Duration::from_millis(800 * i), 0);
-            assert_eq!(rate.kbps(false), if i < 3 { 12 } else if i < 11 { 24 } else { 48 });
+            assert_eq!(
+                rate.kbps(false),
+                if i < 3 {
+                    12
+                } else if i < 11 {
+                    24
+                } else {
+                    48
+                }
+            );
         }
         rate.share_radio(false);
         for i in 31..=38 {

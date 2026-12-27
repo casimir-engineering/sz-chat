@@ -80,6 +80,9 @@ void ChatWindow::State::refreshList() {
 				[this] { host->start(); }));
 		}
 	} else {
+		if (str(obj(inbox, "banner"), "kind") == u"update_required" && !str(obj(inbox, "banner"), "text").isEmpty()) {
+			rows->addWidget(updateCard());
+		}
 		if (!obj(inbox, "removed").isEmpty()) {
 			const auto card = removedCard();
 			card->layout()->setContentsMargins(st::inset, st::gap, st::inset, st::gap);

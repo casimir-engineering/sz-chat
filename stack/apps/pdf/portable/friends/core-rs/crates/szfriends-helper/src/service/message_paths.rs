@@ -120,7 +120,12 @@ impl State {
             let last = paths.last().copied().unwrap_or(head);
             if self.answers(last) && sent.elapsed() < SLOW {
                 self.send_message_on(last, &Frame::new(FrameType::Ping));
-                self.offer_again(head, &wire, CONFIRMED, None);
+                // An answer goes over another line all the same: they confirm it the moment it arrives, and the file
+                // waits for it.
+                let answer = self.store.outbox_entry(&token).ok().flatten().is_some_and(|e| e.kind == OutboxKind::Answer);
+                let other = (answer && paths.len() < 3).then(|| self.message_path(head, false, &paths)).flatten();
+                let went = other.filter(|id| !paths.contains(id)).filter(|&id| self.offer_over(head, id, &token));
+                self.offer_again(head, &wire, CONFIRMED, went);
                 continue;
             }
             self.ask_lines();
@@ -138,6 +143,24 @@ impl State {
         }
     }
 
+    /// The same answer once more, on another line. One that takes the file by blocks only: a second one by chunks would
+    /// start the file again.
+    fn answer_over(&mut self, head: u64, path: u64, entry: &OutboxEntry) -> bool {
+        let Some(transfer) = crate::service::sessions::answer_transfer(entry).filter(|_| entry.state == OutboxState::Sending)
+        else {
+            return false;
+        };
+        let accepts = crate::service::sessions::answer_kind(entry) == "offer_reply" && {
+            let payload: Option<serde_json::Value> = entry.payload.as_deref().and_then(|p| serde_json::from_slice(p).ok());
+            payload.is_some_and(|p| p["accept"] == true)
+        };
+        if accepts && !self.sessions.map.get(&head).is_some_and(|s| s.block_receivers.contains(&transfer)) {
+            return false;
+        }
+        let Some((_, frame)) = self.answer_frame(head, entry) else { return false };
+        self.store.apply_outbox_event(&entry.entry_id, OutboxEvent::Written).is_ok() && self.send_message_on(path, &frame)
+    }
+
     fn offer_again(&mut self, head: u64, wire: &str, wait: Duration, path: Option<u64>) {
         let offered = self.sessions.map.get_mut(&head).map(|s| &mut s.offered);
         if let Some(offer) = offered.and_then(|all| all.iter_mut().find(|o| o.wire == wire)) {
@@ -147,9 +170,13 @@ impl State {
         }
     }
 
-    /// Sends an offer that waits on `head` over line `path` too. They keep it once, whichever comes first.
+    /// Sends an offer that waits on `head`, or the answer to one, over line `path` too. They keep it once, whichever
+    /// comes first.
     fn offer_over(&mut self, head: u64, path: u64, token: &str) -> bool {
         let Ok(Some(entry)) = self.store.outbox_entry(token) else { return false };
+        if entry.kind == OutboxKind::Answer {
+            return self.answer_over(head, path, &entry);
+        }
         if entry.kind != OutboxKind::Offer || entry.state != OutboxState::Sending {
             return false;
         }
@@ -208,7 +235,8 @@ impl State {
             if s.meta.confirmed_at.is_some_and(|at| at.elapsed() < LATE) {
                 continue;
             }
-            for (wire, receipt) in s.receipts.iter_mut().filter(|(_, r)| !r.late && r.sent.elapsed() >= LATE) {
+            // Also those from before: the host connection may have ended before it had them. `also_send` knows.
+            for (wire, receipt) in s.receipts.iter_mut().filter(|(_, r)| r.late || r.sent.elapsed() >= LATE) {
                 receipt.late = true;
                 late.extend(s.expecting.get(wire).cloned());
             }
@@ -228,10 +256,19 @@ impl State {
     pub(in crate::service) fn target_for(&self, entry: &OutboxEntry) -> Option<u64> {
         let live = self.sessions.live_for(&entry.conversation_id);
         let conn = self.store.connection();
-        let Some(rule) = apart::of_entry(conn, entry) else { return live };
+        let rule = apart::of_entry(conn, entry);
+        // Nor does one go to a device whose app is too old to read it, while another of theirs is not.
+        let written = matches!(entry.kind, OutboxKind::Message | OutboxKind::Group | OutboxKind::Change | OutboxKind::Offer);
+        let oldest = if written { crate::service::routes::oldest_friend() } else { 0 };
+        if rule.is_none() && oldest == 0 {
+            return live;
+        }
         let may = |id: &u64| {
             let device = self.sessions.map.get(id).and_then(|s| s.channel.remote_identity());
-            device.is_some_and(|device| apart::friend_may(conn, &entry.conversation_id, rule, device))
+            device.is_some_and(|device| {
+                rule.is_none_or(|rule| apart::friend_may(conn, &entry.conversation_id, rule, device))
+                    && !szfriends_core::store::releases::before(conn, device, oldest)
+            })
         };
         live.filter(may).or_else(|| {
             let open = self.sessions.open_for(&entry.conversation_id);
@@ -241,7 +278,11 @@ impl State {
 
     /// Whether a live session carries `entry`, so that the mailbox need not: not once it waits there unconfirmed.
     #[cfg(feature = "online")]
+    /// Nor once a small file was not brought in time (small_files.rs).
     pub(in crate::service) fn goes_directly(&self, entry: &OutboxEntry) -> bool {
+        if crate::service::small_files::waits(self.store.connection(), entry) {
+            return false;
+        }
         let head = self.target_for(entry).and_then(|id| self.sessions.map.get(&id));
         head.is_some_and(|s| {
             !s.receipts.iter().any(|(wire, r)| {

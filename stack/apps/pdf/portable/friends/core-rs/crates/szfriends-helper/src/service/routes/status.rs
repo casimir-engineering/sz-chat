@@ -24,9 +24,28 @@ const NAME_WITHIN: Duration = Duration::from_secs(10);
 /// How often, at most, the sessions are looked at for a STATUS due.
 const CHECK_EVERY: Duration = Duration::from_millis(100);
 
-// The two public builds shipped together. No URL, credential, contact identifier
+// The first Android and Mac versions that carry this library. A friend's app looks for an update when it reads a higher
+// number than its own, at most once a minute, so the two should become public close together. No URL, credential, contact identifier
 // or device platform is transmitted. Unverified remote numbers are never forwarded.
-const SZCHAT_RELEASE: [u32; 2] = [112, 124];
+const SZCHAT_RELEASE: [u32; 2] = [115, 126];
+
+/// The oldest release of a friend's app that can read what this one sends (the Android number); 0: every one can. Compared
+/// with the number they SAY, `SZCHAT_RELEASE` of their library, which later versions on the same library say too: so it is
+/// that of the first library that reads it, and has to be above that of the last one that does not.
+const OLDEST_FRIEND: u32 = 0;
+
+pub(in crate::service) fn oldest_friend() -> u32 {
+    #[cfg(feature = "netsim")]
+    if let Some(oldest) = std::env::var("SZFRIENDS_TEST_OLDEST_FRIEND").ok().and_then(|n| n.parse().ok()) {
+        return oldest;
+    }
+    OLDEST_FRIEND
+}
+
+/// Whether none of that friend's devices reads an app as old as this one any more.
+pub(in crate::service) fn left_behind(c: &rusqlite::Connection, conversation: &str) -> bool {
+    szfriends_core::store::releases::left_behind(c, conversation, SZCHAT_RELEASE[0])
+}
 
 impl super::RoutesArea {
     /// Whether the app at the other end of session `id` shows `what` (`status::shows`).
@@ -87,14 +106,29 @@ impl State {
     fn learn_releases(&mut self) {
         let said = |id: &u64| {
             let device = *self.sessions.map.get(id)?.channel.remote_identity()?;
-            let [android, _] = self.routes.received.get(id)?.szchat_release?;
-            Some((device, android)).filter(|_| !self.is_own_device(&device))
+            let status = self.routes.received.get(id)?;
+            let [android, _] = status.szchat_release?;
+            Some((device, android, status.szchat_reads_from)).filter(|_| !self.is_own_device(&device))
         };
-        let all: Vec<([u8; 32], u32)> = self.status_sessions().iter().filter_map(said).collect();
-        for (device, android) in all {
+        let all: Vec<([u8; 32], u32, u32)> = self.status_sessions().iter().filter_map(said).collect();
+        let (oldest, mut updated) = (oldest_friend(), false);
+        for (device, android, reads_from) in all {
+            let waited = szfriends_core::store::releases::before(self.store.connection(), &device, oldest);
+            if self.store.note_release(&device, android, reads_from).unwrap_or(false) {
+                self.changed();
+                updated |= waited && android >= oldest;
+            }
             if self.store.friend_release(&device, android).unwrap_or(false) {
                 self.changed();
             }
+        }
+        if updated {
+            // They have updated: what waited for that goes now.
+            for id in self.status_sessions() {
+                self.deliver_pending(id);
+            }
+            #[cfg(feature = "online")]
+            self.mailbox.prompt(0.0);
         }
     }
 
@@ -294,6 +328,7 @@ impl State {
         status.group_level = self.routes.group_devices.2.filter(|_| status.group_devices.is_some());
         if self.clients.values().any(|c| c.audience.has("szchat.updates")) {
             status.szchat_release = Some(SZCHAT_RELEASE);
+            status.szchat_reads_from = oldest_friend();
         }
         status.shows |= szfriends_core::wire::status::shows::ENDS;
         if self.keeps_apart() {

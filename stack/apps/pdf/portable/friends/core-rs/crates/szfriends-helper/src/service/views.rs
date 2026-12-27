@@ -270,6 +270,18 @@ impl State {
                 if builder.audience().has(COMPARE) && self.compares_now(&person.conversation_id) {
                     data["compare_waiting"] = builder.compare_waiting(person);
                 }
+                if person.relation == Relation::Friend && builder.audience().one_app {
+                    let (conn, chat) = (self.store.connection(), &person.conversation_id);
+                    // By the host's word only while nobody of theirs is reached beside us.
+                    let host = world.profile.update_need == szfriends_core::presentation::UpdateNeed::Online;
+                    let behind = host && self.sessions.live_for(chat).is_none() || super::routes::left_behind(conn, chat);
+                    let ours = behind.then(|| builder.update_first(person));
+                    let oldest = super::routes::oldest_friend();
+                    let theirs = || szfriends_core::store::releases::all_before(conn, chat, oldest);
+                    if let Some(banner) = ours.or_else(|| theirs().then(|| builder.friend_updates_first(person))) {
+                        data["banner"] = banner;
+                    }
+                }
                 data
             }
         })

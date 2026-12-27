@@ -88,7 +88,7 @@ final class BroadcastHost {
             queue.async { [weak self] in
                 do {
                     try channel.send(JSONEncoder().encode(settings))
-                    let data = try channel.receive(maximum:180_000)
+                    let data = try channel.receive(maximum:BroadcastWire.Channel.most)
                     var received: VideoPacket?
                     if !data.isEmpty {
                         guard let fields = try JSONSerialization.jsonObject(with:data) as? JSON,

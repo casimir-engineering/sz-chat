@@ -215,6 +215,18 @@ impl SnapshotBuilder {
         self.notifications_banner(profile).unwrap_or(Value::Null)
     }
 
+    /// In a chat, in an app whose people know Friends only as that app: what has to happen before writing goes on.
+    pub fn update_first(&self, person: &PersonFacts) -> Value {
+        let words = [("app", self.audience().app_name.as_str()), ("name", &self.first_name_for_person(person))];
+        json!({"kind": "update_required", "text": self.strings.text_with("chat.update_first", &words)})
+    }
+
+    /// In a chat: their app is too old to read what is written here, which waits until they have updated.
+    pub fn friend_updates_first(&self, person: &PersonFacts) -> Value {
+        let words = [("app", self.audience().app_name.as_str()), ("name", &self.first_name_for_person(person))];
+        json!({"kind": "friend_update_required", "text": self.strings.text_with("chat.friend_updates_first", &words)})
+    }
+
     /// The list. `preview_items` is keyed by item id: each row describes `preview_items[person.last_message_item_id]`.
     /// Previews resolve mentions against the very people and profile this list shows.
     pub fn list(

@@ -158,11 +158,11 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget {
 			background: transparent; border: none;
 		}
-		QWidget#side, QWidget#chatHeader, QWidget#composerBar, QWidget#compareLine { background: $surface; }
+		QWidget#side, QWidget#chatHeader, QWidget#composerBar, QWidget#compareLine, QWidget#noticeLine { background: $surface; }
 		QWidget#side { border-right: $line solid $edge; }
 		QWidget#menuPanel { background: $surface; }
 		QWidget#menuEdge { background: $edge; }
-		QWidget#composerBar, QWidget#compareLine { border-top: $line solid $edge; }
+		QWidget#composerBar, QWidget#compareLine, QWidget#noticeLine { border-top: $line solid $edge; }
 		QWidget#chatHeader { border-bottom: $line solid $edge; }
 		QWidget#highlightedMessage { background: $match; border-radius: $curve; }
 		QWidget#selected { background: $selected; }

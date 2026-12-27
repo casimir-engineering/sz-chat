@@ -7,15 +7,50 @@ extension Dictionary where Key == String, Value == Any {
     func flag(_ key: String) -> Bool { self[key] as? Bool ?? false }
 }
 
-// One independent prediction chain per additional publisher. Never queue
-// stale images behind the main stream or block the audio queue.
+/// Pictures build on the one before. One that arrives while the last is still
+/// being decoded waits its turn, a few at most; losing one means asking for a whole picture.
+private struct PictureChain {
+    private static let limit = 8
+    private(set) var needsKey = true
+    private var waiting: [VideoPacket] = []
+    private var busy = false
+
+    mutating func add(_ packet: VideoPacket) {
+        if packet.key {
+            waiting = [packet]
+            needsKey = false
+        } else if !needsKey {
+            guard waiting.count < Self.limit else {
+                waiting = []
+                needsKey = true
+                return
+            }
+            waiting.append(packet)
+        }
+    }
+
+    mutating func next() -> VideoPacket? {
+        guard !busy, !waiting.isEmpty else { return nil }
+        busy = true
+        return waiting.removeFirst()
+    }
+
+    mutating func finished(_ decoded: Bool) {
+        busy = false
+        guard !decoded else { return }
+        if waiting.first?.key != true { waiting = [] }
+        needsKey = waiting.isEmpty
+    }
+}
+
+// One independent prediction chain per additional publisher, apart from
+// the main stream and the audio queue.
 private final class DesktopTile {
     let source: VideoSource
     let codec: VideoFormat
     let decoder = VideoDecoder()
     let queue = DispatchQueue(label:"app.shenzhen.szchat.tile",qos:.userInitiated)
-    var busy = false
-    var needsKey = true
+    var chain = PictureChain()
     var received = ProcessInfo.processInfo.systemUptime
 
     init(_ source: VideoSource, _ codec: VideoFormat) {
@@ -38,11 +73,10 @@ public final class DesktopMedia: NSObject {
     private var receiver: VideoFormat?
     private var decoder: VideoDecoder?
     private var viewing = false
-    private var decoding = false
+    private var chain = PictureChain()
     private var selection = VideoSelection()
     private var remote: VideoKind { selection.current?.kind ?? .off }
     private var missedKeys = 0
-    private var waitingForKey = false
     private var lastRequest: TimeInterval = -.infinity
     private var local: VideoKind = .off
     private var budget = VideoBudget()
@@ -87,7 +121,7 @@ public final class DesktopMedia: NSObject {
             packet.attach(to:&fields,kind:local)
         }
         let now = ProcessInfo.processInfo.systemUptime
-        if ((waitingForKey && decoder != nil) || tiles.values.contains(where:{ $0.needsKey })) &&
+        if ((chain.needsKey && decoder != nil) || tiles.values.contains(where:{ $0.chain.needsKey })) &&
             now - lastRequest >= 0.45 {
             fields["video_request_idr"] = true
             lastRequest = now
@@ -104,7 +138,8 @@ public final class DesktopMedia: NSObject {
         let receive = ready ? VideoFormat(rawValue:response.text("video_receive_codec")) : nil
         sender = send.flatMap { support.send.contains($0) ? $0 : nil }
         capture?.sender.select(sender)
-        if send == nil && capture != nil { endVideo() }
+        // Without a codec nothing is sent. The camera stays on: the codec is often back
+        // within a moment, and the call engine ends the sharing when it is not.
         let priority = response["desktop_text_priority"] as? Bool ?? true
         if priority != textPriority {
             textPriority = priority
@@ -128,34 +163,36 @@ public final class DesktopMedia: NSObject {
             resetPrimary()
         }
         updateTiles(response,enabled:group && response.flag("desktop_tiles"))
-        guard let decoder, remote != .off, screen == nil, let packet = VideoPacket(frame:response),
+        guard decoder != nil, remote != .off, screen == nil, let packet = VideoPacket(frame:response),
               packet.codec == receiver else { return }
-        guard !decoding else { waitingForKey = true; return }
-        if waitingForKey && !packet.key { return }
-        decoding = true
-        waitingForKey = false
+        chain.add(packet)
+        decodeNext()
+    }
+
+    private func decodeNext() {
+        guard let decoder, let packet = chain.next() else { return }
         decode.async { [weak self] in
             let image = decoder.decode(packet)
             DispatchQueue.main.async {
                 guard let self, self.decoder === decoder else { return }
-                self.decoding = false
+                self.chain.finished(image != nil)
                 if let image {
                     self.missedKeys = 0
                     self.image?(image,self.remote.rawValue,false)
-                } else {
-                    self.waitingForKey = true
-                    if packet.key { self.missedKeys += 1 }
+                } else if packet.key {
+                    self.missedKeys += 1
                     if self.missedKeys >= 2 {
                         self.support.failed(packet.codec,sending:false)
                         self.receiver = nil
                         self.decoder = nil
-                        self.waitingForKey = false
                         if self.support.receive.isEmpty {
                             self.setViewing(false)
                             self.event?("viewingFailed","This Mac can’t display the incoming video.")
                         }
                     }
                 }
+                // Showing a picture may have closed the viewer or changed the source.
+                if self.decoder === decoder { self.decodeNext() }
             }
         }
     }
@@ -167,13 +204,11 @@ public final class DesktopMedia: NSObject {
     }
 
     private func resetPrimary() {
-        decoding = false
+        chain = PictureChain()
         decoder = nil
-        waitingForKey = false
         missedKeys = 0
         guard viewing, remote != .off, receiver != nil else { return }
         decoder = VideoDecoder()
-        waitingForKey = true
         lastRequest = -.infinity
     }
 
@@ -196,18 +231,20 @@ public final class DesktopMedia: NSObject {
             if tiles[id]?.codec != packet.codec { tiles[id] = DesktopTile(source,packet.codec) }
             guard let entry = tiles[id] else { continue }
             entry.received = now
-            if entry.busy { entry.needsKey = true; continue }
-            if entry.needsKey && !packet.key { continue }
-            entry.busy = true
-            entry.needsKey = false
-            entry.queue.async { [weak self] in
-                let image = entry.decoder.decode(packet)
-                DispatchQueue.main.async {
-                    guard let self, self.viewing, self.tiles[id] === entry else { return }
-                    entry.busy = false
-                    if let image { self.tile?(image,id) }
-                    else { entry.needsKey = true }
-                }
+            entry.chain.add(packet)
+            decodeNext(entry)
+        }
+    }
+
+    private func decodeNext(_ entry: DesktopTile) {
+        guard let packet = entry.chain.next() else { return }
+        entry.queue.async { [weak self] in
+            let image = entry.decoder.decode(packet)
+            DispatchQueue.main.async {
+                guard let self, self.viewing, self.tiles[entry.source.id] === entry else { return }
+                entry.chain.finished(image != nil)
+                if let image { self.tile?(image,entry.source.id) }
+                self.decodeNext(entry)
             }
         }
     }

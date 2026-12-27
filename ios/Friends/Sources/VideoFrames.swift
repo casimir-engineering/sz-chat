@@ -82,6 +82,7 @@ struct VideoSupport {
 
     func advertise(_ fields: inout JSON) {
         fields["video_ready"] = true
+        fields["video_max_bytes"] = VideoPacket.limit
         fields["video_encoders"] = send.map(\.rawValue)
         fields["video_decoders"] = receive.map(\.rawValue)
     }
@@ -93,7 +94,9 @@ struct VideoSupport {
 }
 
 struct VideoPacket {
-    static let limit = 128 * 1024
+    /// What this app takes. How much may be sent is said with every answer; every app takes `always`.
+    static let limit = 512 * 1024
+    static let always = 128 * 1024
     let bytes: Data
     let rotation: Int
 

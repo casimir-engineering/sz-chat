@@ -2,11 +2,11 @@ use super::*;
 use std::collections::VecDeque;
 
 pub(super) struct Sending {
-    stride: usize,
+    pub(super) stride: usize,
     pub(super) image: Picture,
-    key: bool,
-    index: usize,
-    udp: bool,
+    pub(super) key: bool,
+    pub(super) index: usize,
+    pub(super) udp: bool,
 }
 
 pub(super) struct Tx {
@@ -21,13 +21,28 @@ pub(super) struct Tx {
     pub(super) peer: Option<Instant>,
     pub(super) need: bool,
     pub(super) rate: rate::Rate,
-    queue: VecDeque<Sending>,
+    pub(super) queue: VecDeque<Sending>,
     pub(super) last: Option<Instant>,
     debt: f64,
     next_fragment: Option<Instant>,
     short_write: Option<Instant>,
     mixer: bool,
     pub(super) burst: Option<Instant>,
+    /// Between two people (`repair.rs`): what went out lately, and what goes again.
+    pub(super) keeps: bool,
+    pub(super) store: VecDeque<Sending>,
+    pub(super) resend: VecDeque<(u64, usize)>,
+    pub(super) again: std::collections::HashMap<(u64, usize), Instant>,
+    /// The last picture that is out in full.
+    pub(super) whole: u64,
+    pub(super) keyed: Option<Instant>,
+    /// Their app takes pictures up to `BIG`.
+    pub(super) big: bool,
+    /// The line has not taken yet what went before.
+    pub(super) waits: bool,
+    pub(super) pumped: Option<Instant>,
+    pub(super) room: f64,
+    pub(super) epoch: Instant,
 }
 impl Default for Tx {
     fn default() -> Self {
@@ -50,6 +65,17 @@ impl Default for Tx {
             short_write: None,
             mixer: false,
             burst: None,
+            keeps: false,
+            store: VecDeque::new(),
+            resend: VecDeque::new(),
+            again: Default::default(),
+            whole: 0,
+            keyed: None,
+            big: false,
+            waits: false,
+            pumped: None,
+            room: 0.0,
+            epoch: Instant::now(),
         }
     }
 }
@@ -60,6 +86,7 @@ impl Tx {
     fn clear_frames(&mut self) {
         self.pending = None;
         self.queue.clear();
+        self.resend.clear();
         self.next_fragment = None;
         self.short_write = None;
     }
@@ -68,7 +95,7 @@ impl Tx {
         self.last = None;
         self.burst = None;
         self.debt = 0.0;
-        self.rate = rate::Rate::default();
+        self.rate.renew();
         if self.mixer {
             self.rate.tile_budget(480);
         }
@@ -82,7 +109,7 @@ impl Tx {
         self.rate.fallback_to_stream();
         self.need = self.source != 0;
     }
-    fn resync(&mut self) {
+    pub(super) fn resync(&mut self) {
         self.clear_frames();
         self.need = true;
         self.last = None;
@@ -103,6 +130,21 @@ impl Tx {
     pub(super) fn ready(&self) -> bool {
         self.peer.is_some_and(|t| t.elapsed() < Duration::from_secs(3))
     }
+    /// They take pictures, though nothing may have been heard for a while: a call that waits for a way keeps its codecs,
+    /// or the apps would end the camera.
+    pub(super) fn known(&self) -> bool {
+        self.ready() || self.keeps && self.peer.is_some_and(|t| t.elapsed() < Duration::from_secs(35))
+    }
+    /// The largest picture that goes now.
+    pub(super) fn most(&self, udp: bool) -> usize {
+        if !udp {
+            MAX_STREAM
+        } else if self.big && self.rate.follows() {
+            BIG
+        } else {
+            MAX
+        }
+    }
     pub(super) fn feedback(&mut self, data: &[u8]) {
         if data == [0] {
             self.peer = None;
@@ -122,6 +164,7 @@ impl Tx {
         // its fragments are still in flight. Finish that repair
         // first. Expiring the queued key already requests a replacement.
         if need == 1
+            && !(self.rate.follows() && self.keyed.is_some_and(|at| at.elapsed() < Duration::from_millis(600)))
             && !((self.rate.radio_limit().is_some() || self.rate.narrow_ip_limit().is_some())
                 && self.pending.iter().chain(&self.queue).any(|frame| frame.key))
         {
@@ -131,9 +174,18 @@ impl Tx {
     }
     pub(super) fn input(&mut self, v: &Value, udp: bool) -> Option<u64> {
         let radio = self.rate.radio_limit().is_some();
-        if self.pending.as_ref().is_some_and(|p| {
-            p.image.at.elapsed() >= assembly_deadline(radio, p.image.bytes.len()) || (p.udp && !udp)
-        }) {
+        let follows = self.rate.follows();
+        let patience = |p: &Sending| match (follows, p.key) {
+            // Another key picture would only have to cross the same line.
+            (true, true) => Duration::from_millis(2500),
+            (true, false) => Duration::from_millis(800),
+            _ => assembly_deadline(radio, p.image.bytes.len()),
+        };
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.image.at.elapsed() >= patience(p) || (p.udp && !udp))
+        {
             self.drop_frame();
         }
         if self.rate.tick(Instant::now(), udp, self.ready()) || self.rate.paused() {
@@ -166,7 +218,7 @@ impl Tx {
             None => 0,
             Some(value) => value.as_u64()?,
         };
-        if rotate > 270 || rotate % 90 != 0 || encoded.len() > MAX.div_ceil(3) * 4 {
+        if rotate > 270 || rotate % 90 != 0 || encoded.len() > self.most(true).div_ceil(3) * 4 {
             self.need = true;
             return None;
         }
@@ -198,7 +250,9 @@ impl Tx {
         }
         // A large IDR legitimately spans polls. Retain a small bounded
         // chain behind it instead of forcing a second IDR on every overlap.
-        if self.queue.len() >= 4 || self.queue.iter().map(|p| p.image.bytes.len()).sum::<usize>() + bytes.len() > MAX {
+        let (row, held) = if follows { (15, 4 * self.most(true)) } else { (4, MAX) };
+        if self.queue.len() >= row || self.queue.iter().map(|p| p.image.bytes.len()).sum::<usize>() + bytes.len() > held
+        {
             self.reject_capture();
             return barrier;
         }
@@ -209,7 +263,9 @@ impl Tx {
         self.last = Some(now);
         let allowance = self.rate.radio_limit().map_or((rate * 0.45).max(8192.0), |n| n as f64 * 1.5);
         let burst = key && self.burst.is_none_or(|t| t.elapsed() > Duration::from_millis(500));
-        if elapsed < 0.010
+        if follows {
+            // The line's own measure sets the rate, and what is too much waits its turn.
+        } else if elapsed < 0.010
             || !udp && bytes.len() > MAX_STREAM
             || self.rate.radio_limit().is_some_and(|cap| bytes.len() > cap)
             || self.rate.narrow_ip_limit().is_some_and(|cap| bytes.len() > cap)
@@ -227,6 +283,9 @@ impl Tx {
         }
         self.seq = self.seq.checked_add(1)?;
         self.need = false;
+        if key {
+            self.keyed = Some(now);
+        }
         self.format = Some(format);
         let image = Picture {
             meta: self.wire_v2.then_some(format),
@@ -235,12 +294,10 @@ impl Tx {
             rotation: (rotate / 90) as u8,
             bytes,
             at: now,
+            taken: None,
         };
-        let stride = if self.short_ok && self.wire_v2 && !udp && self.kbps(false) <= 48 {
-            RADIO_SHORT
-        } else {
-            size(udp)
-        };
+        let stride =
+            if self.short_ok && self.wire_v2 && !udp && self.kbps(false) <= 48 { RADIO_SHORT } else { size(udp) };
         let sending = Sending { stride, image, key, index: 0, udp };
         if self.pending.is_some() {
             self.queue.push_back(sending);
@@ -288,7 +345,9 @@ impl Tx {
         }
         let Some(p) = self.pending.as_mut() else { return };
         let kbps = self.rate.kbps(p.udp) as usize;
-        let bytes_per_sec = kbps * if p.key { 250 } else { 190 };
+        // A picture larger than the rate was meant for has to be out before the other side gives it up.
+        let hurry = if p.udp { p.image.bytes.len() * 5 } else { 0 };
+        let bytes_per_sec = (kbps * if p.key { 250 } else { 190 }).max(hurry);
         let limit = match (paced, p.udp, self.rate.probing()) {
             (true, _, _) => 1,
             (_, true, true) => 2,
@@ -317,7 +376,7 @@ impl Tx {
             }
             p.index += 1;
             if p.index * p.stride >= p.image.bytes.len() {
-                self.pending = self.queue.pop_front();
+                self.done();
                 self.rate.sent(Instant::now());
                 return;
             }

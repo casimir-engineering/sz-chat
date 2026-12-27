@@ -10,7 +10,9 @@ Use the existing `calls.direct` client capability and `call_poll` intent with th
 
 | Field | Request | Response |
 | --- | --- | --- |
-| `video_ready` | Send true on active polls with supported codecs. Explicit false withdraws support. | True when at least one direction is compatible and the peer reported within three seconds. |
+| `video_ready` | Send true on active polls with supported codecs. Explicit false withdraws support. | True when at least one direction is compatible and the peer reported within three seconds. From library 97 on a call between two people keeps it through up to 35 seconds without a word. |
+| `video_refused` | Read only | True only when the peer said that it takes no pictures, or none of its decoders fits our encoders. False or absent means not known, or fine, and it is false while the line is gone. A group's host sees true only when at least one guest is there and every active one said so. End a camera only after ten seconds of true; without a codec otherwise, pause and go on with a key frame when it is back. |
+| `video_max_bytes` | The largest frame this app takes, 524288. Absent means 131072. | The largest frame that may be sent now: 44800 on a stream, 131072 on UDP, 524288 on UDP when both apps take it. It changes during a call. Absent for a group's host. |
 | `video_encoders`, `video_decoders` | Arrays of working codecs (`av1`, `hevc`, `avc`). An empty array disables that direction. | Request only |
 | `video_send_codec`, `video_receive_codec` | Read only | Selected local encoder and decoder. Each is empty until that direction is available. |
 | `video` | Optional, one compressed access unit in standard padded base64 | One reassembled access unit if available, otherwise absent |
@@ -31,7 +33,7 @@ If an encoder or decoder fails, remove it from the corresponding array and keep 
 
 ### Compressed pictures
 
-Each frame must have a width and height of at least two pixels, a long edge up to 1,920 and a short edge up to 1,080. Metadata must agree with the sequence header after cropping. Use a single low-delay 8-bit layer. Scale frame rate and resolution with the target bitrate, up to 30 frames per second on a healthy UDP link. Keep key frames below 40 KiB on the fallback stream, which drops frames over 44,800 bytes. The overall ceiling is 131,072 bytes per frame before base64 encoding. Follow the returned bitrate and reduce resolution when needed.
+Each frame must have a width and height of at least two pixels, a long edge up to 1,920 and a short edge up to 1,080. Metadata must agree with the sequence header after cropping. Use a single low-delay 8-bit layer. Scale frame rate and resolution with the target bitrate, up to 30 frames per second on a healthy UDP link. Keep key frames below 40 KiB on the fallback stream, which drops frames over 44,800 bytes. The overall ceiling is 131,072 bytes per frame before base64 encoding, or what `video_max_bytes` says. Follow the returned bitrate and reduce resolution when needed.
 
 * AVC uses baseline H.264 Annex B with three- or four-byte start codes. Each IDR includes SPS and PPS in order before the slices.
 * HEVC uses Main profile Annex B. Each IDR includes VPS, SPS and PPS before type 19 or 20 slices.
@@ -56,6 +58,14 @@ The authenticated UDP fast path uses the same per-call directional ChaCha20-Poly
 The common 16-byte fragment header carries picture sequence (u64), total bytes (u32), zero-based index (u16), source (u8, 1 camera or 2 screen) and display rotation in quarter turns (u8). Version 2 adds five bytes before the picture data. The first holds exactly one codec bit in its low seven bits and the key flag in bit 7. Width and height are each u16. All multibyte numbers are big-endian. Full fragments carry 1,100 bytes on UDP or 560 on a stream unless short fragments are used. A version 2 authenticated datagram is at most 1,146 bytes. Bursts are bounded at 12 UDP datagrams per poll below 1,600 kbps, 16 at higher rates and eight fragments on the direct stream. A recovery probe sends at most two UDP datagrams or four stream fragments per poll. A queued stream control frame interrupts further video sending.
 
 The sender can retain four successors totaling at most 128 KiB behind one in-progress picture. This allows a large key frame to span several polls. The receiver keeps one partial picture and a bounded queue of completed pictures. Fragments may arrive out of order within a picture. A newer picture replaces an incomplete one. Conflicts, loss, backlog, dependency gaps and expiry at 300 ms trigger a request for a fresh key frame. For assembly only, small IP pictures of up to 3,300 bytes have 600 ms and Bluetooth pictures have 1,200 ms. Completed pictures still expire after 300 ms. There is no retransmission queue.
+
+### Between two devices from library 97 on
+
+In a call between two people, not over Bluetooth, both sides exchange UDP packet type 7 about every 40 ms: the highest packet counter seen, how many packets and bytes came, the queue on the line in milliseconds, the last picture sent in full, whether a key frame is needed, whether the app takes 512 KiB, and up to 90 missing fragments. Older versions ignore it, and pictures go to them as described above. Once it is answered, pictures go as packet type 8: the send time (u32, ms) and the picture's age (u16, ms) before the common fragment header.
+
+The sender keeps the pictures of the last 1.5 seconds, 3 MiB at most, and sends missing fragments again within its pace. The receiver assembles up to 48 pictures at once and hands them on in order. It gives a picture up after 400 ms and two round trips, 1.2 seconds at most, and only then asks for a key frame. It holds pictures by up to 120 ms so that they come evenly.
+
+The target starts at 2,400 kbps on a home network and 800 elsewhere, and goes up to 8,000. It doubles within a second while nothing waits in the line, until the line was full once, and then rises slowly. No picture goes out while more than 16 KiB wait in QUIC's own buffer, so sound never waits behind them. A queue over 60 ms in two reports cuts it to 85% of what arrives; loss counts only above 10%. At 48 kbps with a full line pictures rest for 2 to 8 seconds, for the sound. While a call runs, a near path's QUIC congestion window stays at 64 KiB or more, because CUBIC would take the packets Wi-Fi loses for a full line.
 
 ## Congestion and recovery
 

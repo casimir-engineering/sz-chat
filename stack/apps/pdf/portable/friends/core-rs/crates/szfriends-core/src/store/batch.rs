@@ -83,6 +83,11 @@ impl Store {
         self.batch.is_some()
     }
 
+    /// Whether the batch wrote anything that its end commits.
+    pub fn batch_wrote(&self) -> bool {
+        self.batch.as_ref().is_some_and(|b| b.depth == 0 && (b.begun || !b.pending.is_empty()))
+    }
+
     /// Commits the batch, then publishes what it verified (names claimed durably first) and returns those files, so
     /// the caller acknowledges each only now.
     pub fn end_batch(&mut self) -> Result<Vec<Published>> {
@@ -96,8 +101,7 @@ impl Store {
         }
         if batch.pending.is_empty() {
             if batch.begun {
-                self.conn.execute_batch("COMMIT")?;
-                self.vacuum_if_pending();
+                self.commit_batch()?;
             }
             return Ok(Vec::new());
         }
@@ -116,13 +120,16 @@ impl Store {
                 .filter(|candidate| taken.insert(candidate.clone()));
             if let Some(destination) = &destination {
                 let text = destination.to_string_lossy().into_owned();
-                set_column(&self.conn, &record.transfer_id, "final_path", &text)?;
-                set_column(&self.conn, &record.transfer_id, "publishing", &1)?;
+                let named = set_column(&self.conn, &record.transfer_id, "final_path", &text)
+                    .and_then(|_| set_column(&self.conn, &record.transfer_id, "publishing", &1));
+                if let Err(error) = named {
+                    self.undo_batch();
+                    return Err(error);
+                }
             }
             claimed.push((record, partial, destination));
         }
-        self.conn.execute_batch("COMMIT")?;
-        self.vacuum_if_pending();
+        self.commit_batch()?;
         // The moves, then one commit that records them received. A name taken meanwhile, or a folder that refuses,
         // publishes that file alone, as outside a batch.
         let mut moved = Vec::new();
@@ -170,6 +177,24 @@ impl Store {
             });
         }
         Ok(published)
+    }
+
+    /// The batch's commit. One that fails is undone as a whole: SQLite leaves some open (a full disk, a busy file), and
+    /// what is written next would join it.
+    fn commit_batch(&mut self) -> Result<()> {
+        if let Err(error) = self.conn.execute_batch("COMMIT") {
+            self.undo_batch();
+            return Err(error.into());
+        }
+        self.vacuum_if_pending();
+        Ok(())
+    }
+
+    fn undo_batch(&mut self) {
+        if !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+        super::memo::forget();
     }
 
     /// A history deletion made inside the batch scrubs the file now that it committed (`sync_history::vacuum`).

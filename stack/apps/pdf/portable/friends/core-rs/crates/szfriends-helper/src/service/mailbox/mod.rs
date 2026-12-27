@@ -38,12 +38,20 @@ const REST_POLL: f64 = 240.0;
 const LARGE: u64 = 1 << 20;
 /// How long a stored item that nobody fetched yet can wait before the host is asked about it again.
 const RECHECK_MAX: f64 = 120.0;
+/// A message or small file that did not go: tried again after this, and each time after twice as long.
+const AGAIN: f64 = 4.0;
+const AGAIN_MAX: f64 = 600.0;
 /// How long an answer to a small request may take before a fresh connection is tried, and again after that. On a
 /// lossy route one lost answer can hold a connection up for half a minute, longer than a woken phone stays awake.
 const PATIENCE: [f64; 3] = [8.0, 16.0, 45.0];
 
 fn key(value: &Value) -> Option<Key> {
     hex::decode(value.as_str()?).ok()?.try_into().ok()
+}
+
+/// Part of an upload under way: another one started now would take its place.
+fn is_upload(req: &Value) -> bool {
+    matches!(req["type"].as_str(), Some("mailbox_keys" | "mailbox_begin" | "mailbox_put"))
 }
 
 fn trusted(person: &Person) -> bool {
@@ -108,6 +116,8 @@ pub(super) struct Mailbox {
     paused: HashMap<String, (f64, usize)>,
     /// Entries the host already holds: when to ask about each again, and the wait after that.
     rechecks: HashMap<String, (f64, f64)>,
+    /// What a connection did not bring: when to give each to the host again, and the wait after that.
+    tries: HashMap<String, (f64, f64)>,
     /// How many connections in a row stopped answering.
     stalled: usize,
 }
@@ -151,6 +161,10 @@ fn waited(conn: &rusqlite::Connection, conversation: &str, now: f64) -> rusqlite
 
 /// The entries of a conversation the host may keep, newest first.
 fn for_mailbox(conn: &rusqlite::Connection, conversation: &str, through: f64) -> rusqlite::Result<Vec<String>> {
+    // Until they have updated, their app could not read it.
+    if szfriends_core::store::releases::all_before(conn, conversation, crate::service::routes::oldest_friend()) {
+        return Ok(vec![]);
+    }
     let live_only = szfriends_core::store::linked::says_sql(&LIVE_ONLY);
     conn.prepare(&format!(
         "SELECT o.entry_id FROM outbox o LEFT JOIN messages m
@@ -398,10 +412,54 @@ impl Mailbox {
     /// A message that a live session does not confirm.
     pub(super) fn also_send(&mut self, state: &State, person: &Person, entry: OutboxEntry) {
         let Some(root) = person.identity_key.filter(|_| trusted(person)) else { return };
-        let may = for_mailbox(state.store.connection(), &entry.conversation_id, unix_now()).unwrap_or_default();
-        if may.contains(&entry.entry_id) && !self.rechecks.contains_key(&entry.entry_id) {
-            self.queue.push_back(Job::Send(root, entry));
+        if self.rechecks.contains_key(&entry.entry_id) || self.tried(&entry.entry_id) {
+            return;
         }
+        self.try_later(&entry.entry_id);
+        let may = for_mailbox(state.store.connection(), &entry.conversation_id, unix_now()).unwrap_or_default();
+        if may.contains(&entry.entry_id) {
+            // Before the files that wait.
+            let file = |job: &Job| matches!(job, Job::Send(_, e) if e.kind == OutboxKind::Offer);
+            let at = self.queue.iter().position(file).unwrap_or(self.queue.len());
+            self.queue.insert(at, Job::Send(root, entry));
+        }
+    }
+    /// A small file that no connection brought in time (small_files.rs), behind every message that waits. Each time
+    /// after longer: a host that has no room, or no permission for them, is not asked without end.
+    pub(super) fn also_send_file(&mut self, person: &Person, entry: OutboxEntry) {
+        let Some(root) = person.identity_key.filter(|_| trusted(person)) else { return };
+        let id = &entry.entry_id;
+        if self.rechecks.get(id).is_some_and(|(at, _)| *at > unix_now()) || self.tried(id) {
+            return;
+        }
+        self.try_later(id);
+        self.queue.push_back(Job::Send(root, entry));
+    }
+    /// Whether this entry is on its way to the host, or was given to it a moment ago.
+    fn tried(&self, id: &str) -> bool {
+        self.tries.get(id).is_some_and(|(at, _)| *at > unix_now())
+            || self.uploading(id)
+            || self.queue.iter().any(|job| matches!(job, Job::Send(_, e) if e.entry_id == *id))
+    }
+    fn try_later(&mut self, id: &str) {
+        let wait = self.tries.get(id).map_or(AGAIN, |(_, wait)| (wait * 2.0).min(AGAIN_MAX));
+        self.tries.insert(id.to_owned(), (unix_now() + wait, wait));
+    }
+    /// Whether the upload under way is this entry's.
+    fn uploading(&self, id: &str) -> bool {
+        self.outgoing.as_ref().is_some_and(|up| up.entry.entry_id == id)
+            && (self.preparing.is_some() || self.window.pending.iter().chain(self.requests()).any(is_upload))
+    }
+    /// A message waits for the host while a file goes up: it goes first. The file goes on where it was.
+    fn message_waits(&self) -> bool {
+        self.outgoing.as_ref().is_some_and(|up| up.entry.kind == OutboxKind::Offer)
+            && self.queue.iter().any(|job| matches!(job, Job::Send(_, e) if e.kind != OutboxKind::Offer))
+    }
+    fn requests(&self) -> impl Iterator<Item = &Value> {
+        self.queue.iter().filter_map(|job| match job {
+            Job::Request(r) => Some(r),
+            _ => None,
+        })
     }
     /// Something was written: a look once words have waited long enough, and one for a file.
     pub(super) fn written(&mut self) {
@@ -487,6 +545,8 @@ impl Mailbox {
         }
         if r["ok"] != true {
             if matches!(op, "mailbox_begin" | "mailbox_put") {
+                let error: String = r["error"].as_str().unwrap_or("no reason").chars().take(40).collect();
+                crate::log!("mailbox: the host refused {op}: {error:?}");
                 self.failed_upload(state, r["error"].as_str().unwrap_or_default());
             } else if op == "mailbox_wake_quiet" {
                 self.quiet_failed();

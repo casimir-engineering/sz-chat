@@ -265,12 +265,19 @@ impl State {
         // for the file's, and let go of a file that was still on its way. It keeps the preview until that ACK.
         if self.store.transfer(wire).ok().flatten().is_some_and(|r| r.state == TransferState::Receiving) {
             self.sessions.preview_acks.insert(wire.to_owned());
-        } else {
+        } else if self.known_offer(wire, conversation) {
             self.send_ack(id, &id_bytes);
         }
         if kept {
             self.changed();
         }
+    }
+
+    /// Their offer is here, or was deleted here. A preview's receipt carries the offer's id, and they take it for the
+    /// offer's: for one that could not be kept there is none.
+    fn known_offer(&self, wire: &str, conversation: &str) -> bool {
+        self.store.transfer(wire).ok().flatten().is_some()
+            || szfriends_core::store::sync_history::is_deleted(self.store.connection(), wire, conversation).unwrap_or(false)
     }
 
     fn keep_thumbnail(&mut self, qoi: &[u8], width: u64, height: u64, transfer_id: &str, conversation: &str) -> bool {

@@ -349,7 +349,16 @@ struct ChatCallEngine::Session final : QObject {
 					|| ChatGallery::supported(published) != ChatGallery::supported(call))) {
 				view(false);
 			}
-			if (media && !source.isEmpty() && !canSend()) share({});
+			// The camera waits while the line is gone or the codec is missing for a moment.
+			// Only an app that says it can't show video ends the sharing.
+			if (source.isEmpty() || !result.value("video_refused").toBool()) {
+				unsendable.invalidate();
+			} else if (!unsendable.isValid()) {
+				unsendable.start();
+			}
+			const auto allowed = !conference || hosting || full;
+			if (media && !source.isEmpty()
+				&& (!allowed || (unsendable.isValid() && unsendable.elapsed() > 10000))) share({});
 			if (!media) return;
 			if (!viewing || autoView) {
 				const auto present = shouldPresentVideo();
@@ -500,6 +509,7 @@ struct ChatCallEngine::Session final : QObject {
 	QTimer next;
 	QTimer watchdog;
 	QElapsedTimer timer;
+	QElapsedTimer unsendable;
 #ifdef Q_OS_MACOS
 	QElapsedTimer videoWindow;
 	int videoSent = 0;

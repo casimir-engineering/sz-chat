@@ -349,6 +349,13 @@ impl SecureChannel {
         self.events.pop_front()
     }
 
+    /// The next frame of a call, or passed on for others, ahead of what waits before it.
+    pub fn poll_urgent(&mut self) -> Option<Event> {
+        let urgent = |e: &Event| matches!(e, Event::Frame(f) if matches!(f.frame_type, FrameType::Call | FrameType::RadioRelay));
+        let at = self.events.iter().position(urgent)?;
+        self.events.remove(at)
+    }
+
     /// The next write for the link, in order, sealed now.
     pub fn poll_transmit(&mut self) -> Option<Transmit> {
         let (write, counted) = self.transmit.pop_front()?;

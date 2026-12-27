@@ -295,6 +295,8 @@ pub(super) const CORE: &[(&str, &str)] = &[
         "banner.identity_unavailable",
         "Friends can’t open your identity on this computer, so nobody can reach you here until you reset Friends.",
     ),
+    ("chat.update_first", "Update {app} to keep writing with {name}."),
+    ("chat.friend_updates_first", "{name} needs to update {app} to get your messages."),
     ("banner.update_online", "Update {app} so Friends can go online. Friends nearby still work."),
     (
         "banner.update_store",

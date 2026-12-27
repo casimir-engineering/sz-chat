@@ -113,6 +113,8 @@ enum BroadcastWire {
     /// authorization boundary. Independent ephemeral keys protect the two
     /// directions, including against replay across calls or within one call.
     final class Channel {
+        /// The largest picture as text, with its fields.
+        static let most = VideoPacket.limit * 4 / 3 + 5_000
         let socket: Socket
         private let outgoing: SymmetricKey
         private let incoming: SymmetricKey
@@ -138,7 +140,7 @@ enum BroadcastWire {
         }
 
         func send(_ clear: Data) throws {
-            guard clear.count <= 180_000,
+            guard clear.count <= Self.most,
                   let record = try AES.GCM.seal(clear,using:outgoing,authenticating:data(sent)).combined
             else { throw Failure.invalid }
             try socket.write(data(UInt32(record.count)) + record)

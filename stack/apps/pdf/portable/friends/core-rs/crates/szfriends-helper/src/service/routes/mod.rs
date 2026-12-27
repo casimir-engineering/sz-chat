@@ -13,6 +13,7 @@ mod local;
 mod relay_hold;
 mod status;
 pub(super) use relay_hold::phone;
+pub(super) use status::{left_behind, oldest_friend};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};

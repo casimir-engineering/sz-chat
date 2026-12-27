@@ -65,6 +65,8 @@ pub struct Datagrams {
     pub receive: std::sync::Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>,
     /// The name of the way they take now.
     pub way: std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    /// So many bytes wait for the line.
+    pub waiting: std::sync::Arc<dyn Fn() -> usize + Send + Sync>,
 }
 
 impl std::fmt::Debug for Datagrams {
@@ -205,10 +207,12 @@ impl LinkStream {
             #[cfg(feature = "quic")]
             Self::Quic(stream) => {
                 let (out, back, ways) = (stream.datagrams(), stream.datagrams(), stream.datagrams());
+                let waits = stream.datagrams();
                 Some(Datagrams {
                     send: std::sync::Arc::new(move |data| out.send(data)),
                     receive: std::sync::Arc::new(move || back.receive()),
                     way: std::sync::Arc::new(move || ways.way()),
+                    waiting: std::sync::Arc::new(move || waits.waiting()),
                 })
             }
             _ => None,

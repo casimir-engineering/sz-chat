@@ -621,10 +621,14 @@ acceptance). There is no separate inbox; requests and offers are rows.
   pill turns back into the icon when that time passes, on Escape (which then closes nothing else), or when the
   pointer leaves the row. Block carries `arm` wherever it appears in the dropdown, on these row buttons and on
   every action button (§ Shared objects, Action), so it behaves the same everywhere.
-- `banner` is a notice at the top of the list only, never elsewhere: the one-time "Your ID changed to
+- `banner` is a notice at the top of the list: the one-time "Your ID changed to
   walnut-garden because walnut-valley was taken." (its action sends `dismiss_banner`), an unreadable identity with
   its reset action, or `update_required`: online Friends needs a newer app, or another app on this Mac
   already updated the Friends data and this helper cannot read it (ADR 0003); the text says which.
+- A conversation has a `banner` only while an app is too old; show its `text` above the composer. `update_required`:
+  this app; the way to update it belongs beside the text. `friend_update_required`: every device of the friend that
+  said its release; there is nothing to press. Writing stays possible: messages and files wait on this device and go
+  by themselves once an app that reads them answers. Neither has an `action`.
 - `name_prompt` appears until a name is chosen: an inline field at the top of the list that never blocks it.
 - `join`, with the helper capability `devices`, offers using the person's existing profile here instead (§ Joining,
   Offering it): views draw it in the name prompt's card while `name_prompt` shows, else as a card of its own above
@@ -2360,7 +2364,7 @@ action: @action               # reset_friends, with its confirm
 ```
 
 ```schema type.banner
-kind: enum(id_changed,identity_unavailable,update_required,notifications)
+kind: enum(id_changed,identity_unavailable,update_required,friend_update_required,notifications)
 text: string
 action: @action|null
 dismiss?: @action|null       # notifications: Not Now (dismiss_banner)
@@ -2490,6 +2494,7 @@ data.search_placeholder: string
 data.has_earlier: bool
 data.items: array
 data.items[]: @item
+data.banner?: @banner          # update_required or friend_update_required
 data.highlight_item_id: string|null
 data.request: @request_card|null
 data.composer: @composer

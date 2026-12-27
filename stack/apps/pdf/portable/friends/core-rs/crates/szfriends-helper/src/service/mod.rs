@@ -96,6 +96,8 @@ mod shares;
 mod shares_fs;
 mod shares_grants;
 mod shown_files;
+#[cfg(feature = "online")]
+mod small_files;
 mod tcp_health;
 mod test_routes;
 mod thumbnails;

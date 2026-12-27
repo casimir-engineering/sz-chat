@@ -39,7 +39,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 sender.select(codec)
                 sender.feedback(VideoBudget(rate:control.rate,key:control.key,udp:control.udp,
                                             paused:suspended || control.paused,probing:control.probing,
-                                            radio:control.radio,frameBytes:control.bytes))
+                                            radio:control.radio,frameBytes:control.bytes,most:control.bytes))
                 lock.withLock {
                     textPriority = control.textPriority
                     configured = !suspended && !control.paused
