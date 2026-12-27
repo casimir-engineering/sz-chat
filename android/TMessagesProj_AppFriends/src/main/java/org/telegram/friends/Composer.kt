@@ -107,9 +107,29 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         if (change == null) editor?.replaceBody("")
         drain()
     }
-    fun save(change: Changing) {
+    // What is asked before a changed message goes out.
+    var asking by remember(id) { mutableStateOf<JSONObject?>(null) }
+    fun save(change: Changing, asked: Boolean = false) {
         report(null)
-        scope.launch { change.save(id, group)?.let(report) }
+        // It can still be sent as a message of its own, where one can write and nothing else is written already.
+        fun late(): String {
+            if (!draft.empty || !enabled || !state.optBoolean("visible", true)) return tooLate("edit_message") + " Your new text stays here until you close it."
+            draft = draft.withBody(change.draft.value.body)
+            Changes.end(change)
+            return tooLate("edit_message") + " You can send your text as a new message."
+        }
+        val now = page.firstOrNull { it.string("item_id") == change.item }?.entries("actions")
+        val question = if (now == null) change.question else now.firstOrNull { it.string("action") == "edit_message" }?.optJSONObject("confirm")
+        if (isAppRef(id) && !change.same && now?.none { it.string("action") == "edit_message" } == true) report(late())
+        else if (question != null && !change.same && !asked) asking = question
+        else scope.launch { change.save(id, group, ::late)?.let(report) }
+    }
+    asking?.let { question ->
+        if (change == null) asking = null
+        else ActionConfirmation(PendingAction(change.item, MessageCommand("edit_message", "item_id", change.item), question), { asking = null }) {
+            asking = null
+            save(change, asked = true)
+        }
     }
     val context = androidx.compose.ui.platform.LocalContext.current
     fun take(given: GivenPictures, look: Boolean = false) {

@@ -243,7 +243,8 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                 selected = if (chosen.isEmpty()) null else item.string("item_id") in picked,
                                 onAction = { action ->
                                     val command = messageCommand(item, action)
-                                    if (action.string("action") == "edit_message") { search.edit(null); Changes.begin(account, id, item) }
+                                    if (ranOut(item, action)) error = tooLate(action.string("action"))
+                                    else if (action.string("action") == "edit_message") { search.edit(null); Changes.begin(account, id, item) }
                                     else if (action.string("action") in setOf("open", "open_file")) files.open(item, messages.asReversed())
                                     // Only gets what the person tapped.
                                     else if (command?.name == "accept_offer") transfer(command, "Couldn’t download this. Try again.")

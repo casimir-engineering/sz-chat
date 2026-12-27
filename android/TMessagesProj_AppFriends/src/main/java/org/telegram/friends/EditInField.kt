@@ -20,19 +20,21 @@ import org.json.JSONObject
 
 /** A sent message that is being changed in the writing field. What was written there before waits in the chat's own draft. */
 @Stable
-internal class Changing(val item: String, before: String) {
+internal class Changing(val item: String, before: String, val question: JSONObject? = null) {
     var before by mutableStateOf(before)
         private set
     val draft = mutableStateOf(Draft(before, plain = true))
     var saving by mutableStateOf(false)
         private set
 
-    /** Null once it is saved, else what the person should know. What they wrote stays then. */
-    suspend fun save(id: String, group: GroupSession?): String? {
+    val same get() = draft.value.body.trim() == before.trim()
+
+    /** Null once it is saved, else what the person should know. What they wrote stays then. [late]: the time for it is over. */
+    suspend fun save(id: String, group: GroupSession?, late: () -> String): String? {
         val words = draft.value
         val text = words.body.trim()
         if (saving) return null
-        if (text == before.trim()) { Changes.end(this); return null }
+        if (same) { Changes.end(this); return null }
         saving = true
         try {
             val fields = JSONObject().put("text", text)
@@ -45,7 +47,7 @@ internal class Changing(val item: String, before: String) {
             }
             return null
         } catch (cancel: CancellationException) { throw cancel }
-        catch (e: Exception) { return (e as? FriendsException)?.message ?: "Couldn’t change this message. Try again." }
+        catch (e: Exception) { return if (isAppRef(id) && (e as? FriendsException)?.code == "stale") late() else (e as? FriendsException)?.message ?: "Couldn’t change this message. Try again." }
         finally { saving = false }
     }
 }
@@ -58,7 +60,8 @@ internal object Changes {
 
     fun begin(account: String, chat: String, item: JSONObject) {
         val key = item.string("item_id")
-        if (of(account, chat)?.item != key) open["$account $chat"] = Changing(key, copyText(item))
+        if (of(account, chat)?.item != key) open["$account $chat"] = Changing(key, copyText(item),
+            item.entries("actions").firstOrNull { it.string("action") == "edit_message" }?.optJSONObject("confirm"))
     }
 
     fun end(change: Changing) { open.entries.removeAll { it.value === change } }

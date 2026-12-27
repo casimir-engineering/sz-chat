@@ -121,6 +121,14 @@ impl<'c> Reader<'c> {
             features.push("send".to_owned());
             features.extend(WORKING.into_iter().filter(|f| has(f)).map(str::to_owned));
         }
+        let recall_ms = extra["recall_ms"].as_i64().unwrap_or(0);
+        if recall_ms > 0 && head.replyable {
+            features.retain(|f| f != "recall" && f != "edit");
+            features.push("recall".into());
+            if extra["resend"] == true {
+                features.push("edit".into());
+            }
+        }
         // For what is read there too: `||` is shown as typed where a chat has the first and not the second.
         features.extend(["format", "hide"].into_iter().filter(|f| has(f)).map(str::to_owned));
         if people {
@@ -148,6 +156,7 @@ impl<'c> Reader<'c> {
             loads: has("load"),
             writes: notes::who_writes(state, id, thread),
             expires_s: extra["expires_s"].as_i64().unwrap_or(0),
+            recall_ms,
             mentioned: count(&mut self.mentioned)?.unwrap_or(0) != 0,
             at: count(&mut self.newest)?.unwrap_or(0),
         };
@@ -430,12 +439,23 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
         more.insert("mentioned".into(), json!(true));
     }
     let can = |f: &str| chat.features.iter().any(|x| x == f);
-    let there = row.own() && !(row.reply && facts.outbox_state != Some(OutboxState::Delivered));
+    let there = row.own() && !(row.reply && facts.outbox_state != Some(OutboxState::Delivered)) && in_time(chat, row.ts);
+    if there && chat.recall_ms > 0 && look != Look::Row {
+        // The view changes by itself once it is too late.
+        let mut due = state.connects.due.borrow_mut();
+        let ends = row.ts.min(now()) + chat.recall_ms;
+        *due = Some(due.map_or(ends, |at| at.min(ends)));
+    }
     if there && can("recall") {
         actions.push(("recall_message", builder.linked_recall_label()));
     }
     if there && can("edit") && !file.is_object() && !card && !coming && !partial {
-        actions.push(("edit_message", builder.linked_edit_label()));
+        // Taken back and sent anew: only an app that says so before.
+        if chat.recall_ms == 0 {
+            actions.push(("edit_message", builder.linked_edit_label()));
+        } else if builder.audience().has(EDIT_CONFIRM) {
+            actions.push((szfriends_core::presentation::RESEND, builder.linked_edit_label()));
+        }
     }
     let sender_id = extra["sender_id"].as_str().unwrap_or("").to_owned();
     let sender_picture = if chat.group && !row.own() && look != Look::Row {
@@ -444,6 +464,14 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
         None
     };
     Some(LinkedItem { facts, sender: row.sender, sender_id, sender_picture, more, actions })
+}
+
+/// An app that asks what the action `edit_message` has as its `confirm`.
+const EDIT_CONFIRM: &str = "edit.confirm";
+
+/// Whether a message of then can still be taken back there.
+fn in_time(chat: &LinkedChat, ts: i64) -> bool {
+    chat.recall_ms == 0 || now() - ts < chat.recall_ms
 }
 
 fn member_picture(state: &State, app: &str, thread: &str, member: &str) -> Option<String> {
@@ -866,7 +894,7 @@ fn tell_read(state: &mut State, id: &str, thread: &str) -> Result<()> {
             .store
             .connection()
             .query_row(
-                "SELECT event FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0 AND mine=0
+                "SELECT event FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0 AND mine=0 AND status<>'said'
                 ORDER BY ts DESC,seq DESC LIMIT 1",
                 [id, thread],
                 |r| r.get(0),
@@ -1736,6 +1764,9 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
             if !row.own() {
                 return Err(IntentError::new("not_allowed"));
             }
+            if !in_time(&chat, row.ts) {
+                return Err(IntentError::new("stale"));
+            }
             on_message(state, &app, &thread, &row, "recall", json!({}))
         }
         "edit_message" => {
@@ -1743,6 +1774,18 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
             let row = item_in(state, req, &app, &thread)?;
             if !row.own() {
                 return Err(IntentError::new("not_allowed"));
+            }
+            if chat.recall_ms > 0 {
+                if !state.clients.get(&client).is_some_and(|c| c.audience.has(EDIT_CONFIRM)) {
+                    return Err(unavailable());
+                }
+                if !in_time(&chat, row.ts) {
+                    return Err(IntentError::new("stale"));
+                }
+                // Nothing is taken back for the same words.
+                if req["text"].as_str().is_some_and(|text| text.trim() == row.body.trim()) {
+                    return Ok(json!({}));
+                }
             }
             let text = field(req, "text", 3000).map_err(|_| IntentError::field("invalid_field", "text"))?;
             on_message(state, &app, &thread, &row, "edit", json!({"text":text}))
@@ -1814,6 +1857,7 @@ pub(super) fn delete(
             let is_it = names.is_none()
                 || (data["kind"] == "event" && about("event_id"))
                 || (matches!(data["kind"].as_str(), Some("reply" | "result")) && about("reply_id"))
+                || (data["kind"] == "action" && data["action"] == "edit" && about("reply_id"))
                 || (ended && matches!(data["kind"].as_str(), Some("reactions" | "action")) && (about("event_id") || about("target_reply_id")));
             if is_it {
                 if let Some(reply) = data["reply_id"].as_str().filter(|_| data["kind"] == "reply" && !ended) {

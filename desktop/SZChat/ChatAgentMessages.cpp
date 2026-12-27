@@ -263,7 +263,9 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::editMessage(Run run, QVarian
 	auto result = Prepared();
 	result.title = tr("Change your message in %1?").arg(whom(old.chat));
 	result.detail = tr("Now: %1").arg(shortened(ChatWords::dotted(plainText(old.item)), 300)) + u"\n\n"_q + tr("New: %1").arg(text);
-	result.button = tr("Change");
+	const auto ask = editQuestion(old.item);
+	if (!ask.isEmpty()) result.detail += u"\n\n"_q + str(ask, "body");
+	result.button = ask.isEmpty() ? tr("Change") : str(ask, "confirm_label");
 	result.always = !isLinked(old.chat);
 	result.to = { old.chat };
 	result.run = [=, this]() -> ChatAgent::Task<Outcome> {

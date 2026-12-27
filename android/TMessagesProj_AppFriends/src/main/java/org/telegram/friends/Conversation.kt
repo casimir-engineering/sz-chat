@@ -171,16 +171,18 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
         ActionConfirmation(operation, { pending = null }) {
             if (pending == operation) {
                 pending = null
+                val late = tooLate(operation.command.name)
                 scope.launch {
                     try {
-                        check(operation.stillOffered(snapshot)) { "This action is no longer available." }
+                        check(operation.stillOffered(snapshot)) { if (operation.command.name in forAWhile) late else "This action is no longer available." }
                         FriendsHost.call(operation.command.name, operation.command.arguments().apply {
                             if (operation.command.name == "recall_message") put("conversation_id", id)
                         })
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        error = e.message ?: "Couldn’t perform that action."
+                        error = if (operation.command.name in forAWhile && (e as? app.shenzhen.friends.plugin.FriendsException)?.code == "stale") late
+                            else e.message ?: "Couldn’t perform that action."
                     }
                 }
             }
@@ -320,6 +322,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 onAction = { action ->
                                     val command = messageCommand(item, action)
                                     when {
+                                        ranOut(item, action) -> error = tooLate(action.string("action"))
                                         action.string("action") == "edit_message" -> { search.edit(null); Changes.begin(ownerId, id, item) }
                                         action.string("action") == "load_item" -> scope.launch {
                                             try { FriendsHost.call("load_item", JSONObject().put("conversation_id", id).put("item_id", item.string("item_id"))) }

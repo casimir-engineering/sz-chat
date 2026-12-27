@@ -253,6 +253,12 @@ pub(super) const JOIN: &[(&str, &str)] = &[
     ("recall.confirm.body.file", "It disappears from the chat for everyone. Anyone who saved it keeps their copy."),
     ("recall.confirm.button", "Delete"),
     ("linked.edit", "Edit"),
+    ("resend.confirm.title", "Send it as a new message?"),
+    (
+        "resend.confirm.body",
+        "Your message is taken back and the changed text is sent as a new one. Others can see that a message was taken back.",
+    ),
+    ("resend.confirm.button", "Send"),
     ("linked.said.photo", "Photo"),
     ("linked.said.sticker", "Sticker"),
     ("file.sticker", "a sticker"),

@@ -140,9 +140,19 @@ internal val downloads = setOf("accept_offer", "fetch_from_friend", "fetch_from_
 private val inline = setOf("accept_offer", "fetch_from_friend", "fetch_from_device", "retry_item", "open", "open_file", "load_item")
 private val destructive = setOf("decline_offer", "cancel_transfer", "cancel_message", "recall_message")
 
-// Taking a message back brings its own question, which ActionConfirmation shows.
+/** What can be done with an own message for a while only. */
+internal val forAWhile = setOf("recall_message", "edit_message")
+
+/** Whether [action], which was offered when the menu came up, isn't any more. */
+internal fun ranOut(item: JSONObject, action: JSONObject) =
+    action.string("action") in forAWhile && item.entries("actions").none { it.string("action") == action.string("action") }
+
+internal fun tooLate(action: String) =
+    if (action == "edit_message") "It’s too late to change this message." else "It’s too late to delete this message for everyone."
+
+// These two bring their own question: ActionConfirmation shows it, and for a changed text the writing field.
 private fun simpleAction(action: JSONObject) =
-    (action.isNull("confirm") || action.string("action") == "recall_message") && action.isNull("arm") && action.string("label").isNotBlank()
+    (action.isNull("confirm") || action.string("action") in forAWhile) && action.isNull("arm") && action.string("label").isNotBlank()
 
 fun canRunInline(action: JSONObject) = simpleAction(action) && action.string("action") in inline
 

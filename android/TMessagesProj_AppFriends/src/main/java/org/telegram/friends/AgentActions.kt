@@ -1110,7 +1110,10 @@ internal class AgentHands(
         sendable(text)
         if (item.entries("actions").none { it.string("action") == "edit_message" && messageCommand(item, it) != null }) throw ToolFailure("This message can’t be changed any more.")
         if (copyText(item).let { told(item, it) != it }) throw ToolFailure("This message has hidden words that you don’t see, so you can’t change it. Offer to open the chat.")
-        return Prepared("Change this message to ${title(chat)}?", "Now: ${short(covered(item), 300)}\n\nNew: $text", "Change", always = lasting(chat), to = listOf(chat)) {
+        val question = item.entries("actions").firstOrNull { it.string("action") == "edit_message" }?.optJSONObject("confirm")
+        val both = "Now: ${short(covered(item), 300)}\n\nNew: $text"
+        return Prepared("Change this message to ${title(chat)}?", if (question == null) both else "${question.string("body")}\n\n$both",
+            question?.string("confirm_label").orEmpty().ifBlank { "Change" }, always = question == null && lasting(chat), to = listOf(chat)) {
             assistantCall("edit_message", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")).put("text", text))
             done("Changed a message to ${quoted(chat)}: ${short(text)}")
         }

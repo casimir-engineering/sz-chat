@@ -33,6 +33,8 @@ pub(super) const TRANSLATED: &[&str] = &["\"translation\":{"];
 pub(super) const CODE: &[&str] = &["\"contact_code\":"];
 /// And the one after that: whether its chats may be translated and listened to.
 pub(super) const AI: &[&str] = &["\"ai\":"];
+/// And the one after that: how long a message can be taken back.
+pub(super) const RECALL: &[&str] = &["\"recall_ms\":"];
 /// Longer than the message itself: a thousand Chinese characters are several thousand letters.
 const TRANSLATION: usize = 16_000;
 const FEATURES: [&str; 15] = [
@@ -41,6 +43,8 @@ const FEATURES: [&str; 15] = [
 /// Base64 of 12 KiB, and of 16 KiB.
 pub(super) const PREVIEW: usize = 16_400;
 const ICON: usize = 21_900;
+/// A year.
+const RECALL_MOST: i64 = 31_536_000_000;
 const USERNAME: usize = 64;
 const CONTACT_CODE: usize = 500;
 const PHONE: usize = 32;
@@ -155,6 +159,12 @@ pub(super) fn extra(v: &Value, kind: i32) -> String {
         if let Some(after) = ends::of_chat(v) {
             out["expires_s"] = json!(after);
         }
+        if let Some(ms) = v["recall_ms"].as_i64().filter(|ms| (1..=RECALL_MOST).contains(ms)) {
+            out["recall_ms"] = json!(ms);
+            if v["resend"] == true {
+                out["resend"] = json!(true);
+            }
+        }
         if v["reaction_choices"] == "any" {
             out["reaction_choices"] = json!("any");
         } else if let Some(all) = v["reaction_choices"].as_array() {
@@ -251,6 +261,8 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
             Ok(reply) if ["failed", "submitted", "expired", "sent", "gone"].contains(&status) => {
                 if !outgoing {
                     adding::result(c, &app, &reply, status, &v["add"])?;
+                    let why = line(v, "words", 200).and_then(undirected);
+                    not_taken_back(c, &app, &reply, &Said { seq, status, why, ts: time(v, "timestamp_ms") })?;
                 }
                 settle(c, &app, &reply, status, outgoing)
             }
@@ -382,6 +394,29 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
                 params![app, reply, seq, outgoing, thread, event, action, data.to_string(), ts],
             )
             .map_err(internal)?;
+            if outgoing && matches!(action, "recall" | "edit") {
+                // On another of the person's devices its result can come first.
+                let limited = "SELECT 1 FROM szp_threads WHERE app=?1 AND thread=?2 AND outgoing=0 AND instr(extra,'\"recall_ms\":')>0";
+                let first = "SELECT seq,body FROM messages WHERE conversation_id=?1 AND direction=0 AND cancelled=0
+                    AND instr(body,'\"reply_id\":\"'||?2||'\"')>0 AND instr(body,'\"kind\":\"result\"')>0 ORDER BY seq DESC LIMIT 1";
+                let first: Option<(i64, String)> = match exists(c, limited, [app.as_str(), thread])? {
+                    true => c
+                        .query_row(first, [peer, reply.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .optional()
+                        .map_err(internal)?,
+                    false => None,
+                };
+                if let Some((seq, body)) = first {
+                    let v: Value =
+                        body.rsplit_once(MARK).and_then(|(_, raw)| serde_json::from_str(raw).ok()).unwrap_or_default();
+                    let status = v["status"].as_str().unwrap_or("");
+                    if v["source"] == source {
+                        settle(c, &app, &reply, status, false)?;
+                        let why = line(&v, "words", 200).and_then(undirected);
+                        not_taken_back(c, &app, &reply, &Said { seq, status, why, ts: time(&v, "timestamp_ms") })?;
+                    }
+                }
+            }
         }
         "media" => {
             let part = v["part"].as_str().filter(|p| ["original", "preview"].contains(p));
@@ -402,6 +437,61 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
         _ => {}
     }
     Ok(true)
+}
+
+/// What the app said became of an action, and the message that brought it.
+struct Said<'a> {
+    seq: i64,
+    status: &'a str,
+    why: Option<String>,
+    ts: Option<i64>,
+}
+
+/// In a chat with `recall_ms`: a message could not be taken back, or its changed text did not go out. The app's words
+/// about the first stand in the chat as a line of their own. The changed text stands there as a message that wasn't sent:
+/// "Try again" sends it like any other.
+fn not_taken_back(c: &Connection, app: &str, reply: &str, said: &Said) -> Result<()> {
+    if !matches!(said.status, "failed" | "expired" | "gone") {
+        return Ok(());
+    }
+    let asked = "SELECT x.seq,x.thread,x.action,x.data FROM szp_actions x JOIN szp_threads t ON t.app=x.app AND t.thread=x.thread
+        AND t.outgoing=0 WHERE x.app=?1 AND x.reply=?2 AND x.outgoing=1 AND x.action IN('recall','edit')
+        AND instr(t.extra,'\"recall_ms\":')>0 AND (x.action='recall' OR instr(t.extra,'\"resend\":true')>0)";
+    let found: Option<(i64, String, String, String)> = c
+        .query_row(asked, [app, reply], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .optional()
+        .map_err(internal)?;
+    let Some((asked, thread, action, data)) = found else { return Ok(()) };
+    let newest = "SELECT coalesce(max(ts),0) FROM szp_items WHERE app=?1 AND thread=?2 AND kind=outgoing";
+    let newest: i64 = c.query_row(newest, [app, thread.as_str()], |r| r.get(0)).map_err(internal)?;
+    // Not one of long ago that another device tells of.
+    let ts = said.ts.unwrap_or_else(now).min(now());
+    let at = if now() - ts < 60_000 { ts.max(newest + 1) } else { ts };
+    let put = "INSERT OR REPLACE INTO szp_items(seq,app,thread,event,kind,outgoing,title,sender,body,ts,replyable,target,
+        status,search,seen,extra) VALUES(?1,?2,?3,?4,?5,?6,'','',?7,?8,0,'',?9,?10,1,?11)";
+    if action == "recall" {
+        let Some(why) = &said.why else { return Ok(()) };
+        // `said`: the app has no message by that name, so nothing answers it or is read up to it.
+        let extra = json!({"notice":true}).to_string();
+        c.execute(put, params![said.seq, app, thread, reply, EVENT, false, why, at, "said", "", extra]).map_err(internal)?;
+        return Ok(());
+    }
+    let data: Value = serde_json::from_str(&data).unwrap_or_default();
+    let text = data["text"].as_str().unwrap_or("");
+    // Seen in the app all the same, under this very name.
+    let there = "SELECT 1 FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0 AND mine=1 AND twin=?3";
+    // Here already, or sent anew.
+    let again = "SELECT 1 FROM szp_items WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1 AND (event=?3
+        OR instr(extra,'\"again\":\"'||?3||'\"')>0)";
+    let args = [app, thread.as_str(), reply];
+    if text.is_empty() || exists(c, there, args)? || exists(c, again, args)? {
+        return Ok(());
+    }
+    let search = format!("\n\n{text}").to_lowercase();
+    c.execute(put, params![asked, app, thread, reply, REPLY, true, text, at, "", search, ""]).map_err(internal)?;
+    let why = said.why.as_ref().map(|why| json!({"words":why}).to_string()).unwrap_or_default();
+    c.execute(put, params![said.seq, app, thread, reply, RESULT, false, "", at, "failed", "", why]).map_err(internal)?;
+    Ok(())
 }
 
 /// The answer to an action. False: no action has this ID.

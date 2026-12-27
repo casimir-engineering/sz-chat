@@ -416,6 +416,14 @@ pub(crate) fn vpn(session: Option<u64>, here: bool, there: Option<bool>, around:
     });
 }
 
+/// Something of ours stayed without a confirmation on session `id`, for `after`, and went over another line as well.
+pub(crate) fn unanswered(id: u64, over: RouteMethod, then: RouteMethod, after: Duration) {
+    with(|sink| {
+        let n = sink.number(Some(id));
+        sink.say(format_args!("{n} unanswered {} {}ms then {}", kind(over), after.as_millis(), kind(then)));
+    });
+}
+
 /// This device changed the network.
 pub(crate) fn network_changed() {
     with(|sink| {
