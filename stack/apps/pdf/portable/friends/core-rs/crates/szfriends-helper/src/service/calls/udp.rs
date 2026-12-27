@@ -23,6 +23,9 @@ const TILE: u8 = 6;
 /// What came, and what is missed (`video/repair.rs`); older versions skip it, and pictures with their time.
 const SAID: u8 = 7;
 const VIDEO3: u8 = 8;
+/// From 99 on: filler, and what came of it (`video/probe.rs`).
+const FILLER: u8 = 9;
+const FILLED: u8 = 10;
 const MTU: usize = 1200;
 enum Carrier {
     Socket(UdpSocket),
@@ -126,6 +129,7 @@ pub(super) struct Path {
     /// When sound or pictures last lost anything beside the stream.
     lost: Option<Instant>,
     again: VecDeque<(Instant, u8, Vec<u8>)>,
+    filler: video::probe::Heard,
     confirmed: Option<Instant>,
     /// The newest probe was answered before the next one left: only on such a line do pictures leave the stream, which
     /// repairs a lost piece by itself. Beside it a lost piece costs a whole new picture, on a long line for seconds.
@@ -163,6 +167,7 @@ impl Path {
             trips: Trips::default(),
             lost: None,
             again: VecDeque::new(),
+            filler: Default::default(),
             confirmed: None,
             near: None,
             degraded: None,
@@ -319,6 +324,7 @@ impl Path {
     pub fn video(&mut self, p: &[u8], step: u8, small: bool) -> bool {
         let kind = match step {
             video::FRAME3 => return self.pictures() && self.send(VIDEO3, p),
+            video::FILLER => return self.pictures() && self.send(FILLER, p),
             video::FRAME2 => VIDEO2,
             _ => VIDEO,
         };
@@ -350,11 +356,12 @@ impl Path {
         // One spare byte exposes truncation. A bounded receive burst drains two video polls
         // plus voice and path control, even when the UI missed a poll.
         let mut b = [0; MTU + 1];
+        let now = Instant::now();
         for _ in 0..300 {
             let Some(len) = self.carrier.receive(&mut b) else { break };
             let Some((n, p)) = self.open(&b[..len]) else { continue };
             self.alive = Some(Instant::now());
-            came |= !matches!(p[0], PROBE | ECHO | SAID);
+            came |= !matches!(p[0], PROBE | ECHO | SAID | FILLER | FILLED);
             match p[0] {
                 PROBE if p.len() == 1 => {
                     self.send(ECHO, &n.to_be_bytes());
@@ -380,11 +387,16 @@ impl Path {
                     self.said = Some(Instant::now());
                     pictures.heard(&p[1..], self.round());
                 }
+                FILLER if p.len() > 2 => self.filler.pad(p[1], p[2] == 1, now, self.bytes),
+                FILLED => pictures.probed(&p[1..]),
                 VIDEO2 => pictures.receive(video::FRAME2, &p[1..], true),
                 _ => {}
             }
         }
         if self.echoed() {
+            if let Some(word) = self.filler.word(now) {
+                self.send(FILLED, &word);
+            }
             if let Some(said) = pictures.say(self.top, self.got, self.bytes, self.round()) {
                 self.send(SAID, &said);
             }

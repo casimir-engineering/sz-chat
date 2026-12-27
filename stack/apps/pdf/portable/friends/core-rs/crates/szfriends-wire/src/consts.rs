@@ -226,3 +226,6 @@ pub const CAPABILITY_CALLS_ANYWHERE: u32 = 1 << 25;
 pub const CAPABILITY_GROUP_FILES: u32 = 1 << 26;
 /// Keeps a running call while there is no way to the other device, and knows RESUME. Older peers end it after 7 s.
 pub const CAPABILITY_CALLS_RESUME: u32 = 1 << 27;
+/// Online, a direct iroh connection takes the place of a data channel, calls included. An older peer that takes calls
+/// keeps the data channel and closes the other, so both have to know.
+pub const CAPABILITY_IROH_FIRST: u32 = 1 << 29;

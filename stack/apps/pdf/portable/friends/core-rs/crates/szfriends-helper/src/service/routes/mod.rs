@@ -245,6 +245,7 @@ impl State {
         let now = Instant::now();
         self.take_peer_statuses();
         self.check_iroh_bindings();
+        self.close_replaced();
         self.gather_local_status(now);
         self.mobile_data_pass(now);
         #[cfg(feature = "quic")]

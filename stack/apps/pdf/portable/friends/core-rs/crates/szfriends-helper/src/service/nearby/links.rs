@@ -121,6 +121,8 @@ pub struct LinkMeta {
     pub datagrams: Option<crate::nearby::stream::Datagrams>,
     /// The datagrams its iroh connection had received when the silence watch last looked (`sessions.rs`).
     pub iroh_rx_seen: Option<u64>,
+    /// The iroh connection that could take this data channel's place, since when, and what it had received by then.
+    pub replaced: Option<(u64, std::time::Duration, u64)>,
     /// The datagrams its iroh connection had received when the oldest message or PING was written that the other side
     /// has not answered as far as we know (`message_paths.rs`).
     pub asked: Option<u64>,
@@ -542,10 +544,12 @@ impl State {
             && matches!(new_route, RouteMethod::Internet | RouteMethod::Relay)
             && quic(id) != quic(current)
         {
-            // Keep a direct ICE session when both endpoints negotiated calls.
-            // A migrating iroh carrier cannot guarantee direct-only media.
+            // An app from before keeps a direct data channel for calls. Nothing here may hang on what only this side
+            // knows, or each side would close the other one.
+            let pair = [id, current];
             if new_route == RouteMethod::Internet
-                && [id, current].iter().all(|i| self.sessions.map[i].channel.direct_calls())
+                && !pair.iter().all(|i| self.sessions.map[i].channel.iroh_first())
+                && pair.iter().all(|i| self.sessions.map[i].channel.direct_calls())
             {
                 return Some(!quic(id));
             }

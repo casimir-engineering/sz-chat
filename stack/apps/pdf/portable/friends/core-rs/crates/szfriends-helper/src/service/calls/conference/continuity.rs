@@ -165,6 +165,9 @@ pub(super) struct Backup {
     announced: bool,
 }
 impl Backup {
+    pub(in crate::service::calls) fn runs_on(&self, link: u64) -> bool {
+        self.pairs.values().any(|pair| pair.link == Some(link))
+    }
     fn register(&mut self, state: &mut State, link: u64, id: Id, group: &str) {
         if self.registered || self.lost.is_some() {
             return;
@@ -503,6 +506,7 @@ impl State {
                 pulse: now,
                 moved: now,
                 moves: 0,
+                falls: 0,
                 their_moves: None,
                 line: gap::Line::new(false),
                 unconfirmed: false,
@@ -611,7 +615,7 @@ impl Backup {
                     .keys()
                     .copied()
                     .filter(|l| *l != old && state.matches_pair(p, *l, group))
-                    .min_by_key(|l| rank(state.sessions.map[l].channel.initiator_route()));
+                    .min_by_key(|l| state.line_rank(&state.sessions.map[l]));
             }
             if p.link.is_none() && !p.leader {
                 if let Some(endpoint) = p.endpoint {

@@ -234,6 +234,11 @@ impl State {
         Ok(out)
     }
 }
+impl Guest {
+    pub(super) fn runs_on(&self, link: u64) -> bool {
+        self.backup.runs_on(link)
+    }
+}
 impl Room {
     pub(super) fn has_leg(&self, link: u64) -> bool {
         self.legs.contains_key(&link)
@@ -272,7 +277,7 @@ impl Room {
                 let name = state.carrier_conversation(link)?;
                 (self.waiting.contains(name) && s.channel.group_calls()
                     && !state.defer_call_link(link, name, self.started.elapsed()))
-                    .then(|| (rank(s.channel.initiator_route()), link))
+                    .then(|| (state.line_rank(s), link))
             })
             .collect();
         candidates.sort_unstable();

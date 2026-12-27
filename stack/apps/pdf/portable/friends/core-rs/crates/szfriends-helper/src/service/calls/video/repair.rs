@@ -365,6 +365,13 @@ pub(super) struct Line {
     cut: Option<Instant>,
     /// What went through when the line was last too full.
     ceiling: Option<f64>,
+    /// The rate before it fell, and when it last did.
+    before: Option<(f64, Instant)>,
+    /// The line began, or began again after a break.
+    began: bool,
+    /// A burst goes until then (`probe.rs`): what waits or is lost is its own.
+    probed: Option<Instant>,
+    queue: Option<u16>,
     /// Even the least is too much since then; pictures rest for the sound.
     starved: Option<Instant>,
     rests: Option<Instant>,
@@ -382,6 +389,10 @@ impl Default for Line {
             grown: None,
             cut: None,
             ceiling: None,
+            before: None,
+            began: true,
+            probed: None,
+            queue: None,
             starved: None,
             rests: None,
             rested: 0,
@@ -419,14 +430,59 @@ impl Line {
         let free = self.home && self.rate >= 2400.0 && self.full == 0 && self.ceiling.is_none();
         key.filter(|_| free).map_or(pace, |bytes| pace.max((bytes as f64 / 0.07).min(6_500_000.0)))
     }
+    fn falls(&mut self, now: Instant) {
+        let rate = self.before.filter(|(_, at)| now.duration_since(*at) < Duration::from_secs(2)).map(|(rate, _)| rate);
+        self.before = Some((rate.unwrap_or(self.rate).max(self.rate), now));
+    }
+    pub fn rate(&self) -> f64 {
+        self.rate
+    }
+    pub fn full(&self) -> bool {
+        self.queue.is_some_and(|q| q > FULL)
+    }
+    /// Nothing waits in the line, and it did not lately.
+    pub fn calm(&self) -> bool {
+        self.fresh()
+            && self.rests.is_none()
+            && self.queue.is_some_and(|q| q < ROOM)
+            && self.cut.is_none_or(|at| at.elapsed() > Duration::from_millis(500))
+    }
+    /// Once after each beginning.
+    pub fn began(&mut self) -> bool {
+        std::mem::take(&mut self.began)
+    }
+    /// What the rate was, where it fell by more than a third in the last seconds.
+    pub fn dropped(&self) -> Option<f64> {
+        self.before.filter(|(rate, at)| self.rate < rate * 0.66 && at.elapsed() < Duration::from_secs(5)).map(|b| b.0)
+    }
+    pub fn probed(&mut self, now: Instant) {
+        self.probed = Some(now + Duration::from_millis(200));
+    }
+    /// A burst showed that the line carries so much, and whether that is all.
+    pub fn carries(&mut self, kbps: f64, all: bool) {
+        if all {
+            self.ceiling = Some(kbps);
+        } else if self.ceiling.is_some_and(|c| kbps > c) {
+            self.ceiling = None;
+        }
+        let least = if all { LEAST } else { self.rate };
+        self.rate = kbps.clamp(least, MOST);
+    }
     pub fn told(&mut self, said: &Said) {
         let now = Instant::now();
-        if self.past.back().is_some_and(|(_, top, ..)| *top > said.top) || !self.fresh() {
+        let moved = self.past.back().is_some_and(|(_, top, ..)| *top > said.top);
+        if moved || !self.fresh() {
             // Another path, or a break: what was before says nothing.
             self.past.clear();
-            (self.full, self.grown) = (0, None);
+            (self.full, self.grown, self.began) = (0, None, true);
+            self.ceiling = self.ceiling.filter(|_| !moved);
         }
-        (self.told, self.started) = (Some(now), true);
+        (self.told, self.started, self.queue) = (Some(now), true, said.queue);
+        if self.probed.is_some_and(|until| now < until) {
+            self.past.clear();
+            (self.full, self.grown) = (0, None);
+            return;
+        }
         self.past.push_back((now, said.top, said.got, said.bytes));
         while self.past.front().is_some_and(|(at, ..)| now.duration_since(*at) > Duration::from_millis(1000)) {
             self.past.pop_front();
@@ -453,6 +509,7 @@ impl Line {
         }
         if self.full >= 2 {
             if quiet(400) {
+                self.falls(now);
                 self.ceiling = Some(arrives);
                 self.rate = (arrives * 0.85).clamp(self.rate * 0.4, self.rate * 0.95).max(LEAST);
                 self.cut = Some(now);
@@ -460,6 +517,7 @@ impl Line {
             self.grown = None;
         } else if loss > 0.1 {
             if quiet(1000) {
+                self.falls(now);
                 self.rate = (self.rate * (1.0 - 0.5 * loss)).max(LEAST);
                 self.cut = Some(now);
             }
@@ -516,11 +574,25 @@ impl Tx {
             self.keep(sent);
         }
     }
-    pub(super) fn pump_line(&mut self, mut send: impl FnMut(Vec<u8>) -> bool) {
+    pub(super) fn pump_line(&mut self, mut send: impl FnMut(u8, Vec<u8>) -> bool) {
         if self.rate.paused() {
             self.resync();
             return;
         }
+        let mut went = 0;
+        self.pump_pictures(|packet| {
+            went += packet.len() + 25;
+            send(FRAME3, packet)
+        });
+        if self.source != 0 && !self.waits {
+            for pad in self.prober.step(went, &mut self.rate.line) {
+                if !send(FILLER, pad) {
+                    return;
+                }
+            }
+        }
+    }
+    fn pump_pictures(&mut self, mut send: impl FnMut(Vec<u8>) -> bool) {
         // What was cut for the stream starts again beside it, in larger parts.
         for p in self.pending.iter_mut().chain(&mut self.queue).filter(|p| !p.udp) {
             (p.stride, p.index, p.udp) = (DATAGRAM, 0, true);
@@ -606,6 +678,10 @@ impl Video {
         let big = self.rx.big;
         let (source, seq) = (self.tx.source, if self.tx.source == 0 { self.tx.seq } else { self.tx.whole });
         Some(Said { top, got, bytes, queue, need: self.rx.need && self.rx.source != 0, big, source, seq, asks }.write())
+    }
+    /// What came of a burst of filler.
+    pub(in super::super) fn probed(&mut self, data: &[u8]) {
+        self.tx.prober.answer(data, &mut self.tx.rate.line);
     }
     /// What the other side says of the pictures from here, and of its own.
     pub(in super::super) fn heard(&mut self, data: &[u8], round: Duration) {
