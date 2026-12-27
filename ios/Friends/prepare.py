@@ -1,4 +1,5 @@
 """Compile the same Friends iOS sources as Tauri and Telegram's own bubble renderer."""
+import licenses
 import re
 import shutil
 import subprocess
@@ -9,7 +10,8 @@ out.mkdir(exist_ok=True)
 plugin = Path("../../stack/apps/pdf/portable/friends/tauri/ios/Sources")
 shutil.copyfile(plugin.parents[2] / "service/identity/wordlist/friends-id-words-v1.txt", out / "friends-id-words-v1.txt")
 # The licences of what the library is built from: their texts have to come with every copy of the app.
-shutil.copyfile(plugin.parents[2] / "ACKNOWLEDGEMENTS.txt", out / "ACKNOWLEDGEMENTS.txt")
+thanks = (plugin.parents[2] / "ACKNOWLEDGEMENTS.txt").read_text().rstrip("\n")
+(out / "ACKNOWLEDGEMENTS.txt").write_text(licenses.GAP.join([thanks, *licenses.entries()[0]]) + "\n")
 subprocess.run(["xcrun", "swift", "icon.swift"], check=True)
 cases = []
 for source in sorted(plugin.glob("*.swift")):
@@ -22,6 +24,9 @@ for source in sorted(plugin.glob("*.swift")):
         said = '"lowPower": ProcessInfo.processInfo.isLowPowerModeEnabled,'
         assert code.count(said) == 1 and '"background"' not in code
         code = code.replace(said, said + ' "background": AppPlace.background,')
+        tunnels = "    let tunnels = own.filter"
+        assert code.count(tunnels) == 1 and '"charging"' not in code
+        code = code.replace(tunnels, "    out.merge(AppPlace.power) { $1 }\n" + tunnels)
     elif source.name == "Notifications.swift":
         # Replace the plugin's preview and deep-link behavior only in this native client.
         start = code.index("    let info = response.notification.request.content.userInfo")

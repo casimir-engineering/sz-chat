@@ -237,7 +237,7 @@ struct MessageBubble: View {
                     }
                     if !inside && !end.isEmpty {
                         // Without a bubble the time stands on the wallpaper.
-                        if bare { MessageEnd.Line(end:end).padding(.horizontal,8).padding(.vertical,3).background(.regularMaterial,in:Capsule()) }
+                        if bare { MessageEnd.Line(end:end).padding(.horizontal,8).padding(.vertical,3).background(.regularMaterial,in:RoundedRectangle(cornerRadius:12)) }
                         // Its room. It stands at the right end of it.
                         else { MessageEnd.Line(end:end).hidden() }
                     }

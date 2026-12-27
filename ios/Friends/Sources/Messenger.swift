@@ -1009,6 +1009,7 @@ struct Profile: View {
             }
             ProfileLinks()
             if core.supportsFeedback { FeedbackSettings() }
+            Section { NavigationLink { Licenses() } label: { Label("Licenses",systemImage:"doc.text").shown() } }
         }
         .screen("Settings")
         .scanButton()

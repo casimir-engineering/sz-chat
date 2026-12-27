@@ -84,8 +84,20 @@ struct MessageEnd {
         @Environment(\.colorScheme) private var scheme
 
         var body: some View {
+            // A whole sentence, such as why it wasn't sent, gets the width of the bubble. The time follows below it.
+            let long = end.words.firstIndex { !$0.fixed.isEmpty && $0.text.count > 40 }
+            VStack(alignment:.trailing,spacing:1) {
+                if let long {
+                    let word = end.words[long]
+                    Text(verbatim:word.text).shown(ifFixed:word.fixed).fixedSize(horizontal:false,vertical:true)
+                }
+                line(end.words.indices.filter { $0 != long })
+            }.font(.caption2).foregroundStyle(.secondary).accessibilityElement(children:.combine)
+        }
+
+        private func line(_ shown: [Int]) -> some View {
             HStack(spacing:3) {
-                ForEach(end.words.indices,id:\.self) { at in
+                ForEach(shown,id:\.self) { at in
                     let word = end.words[at]
                     if word.fixed.isEmpty || word.fixed == "Edited" { Text(verbatim:word.text).shown() }
                     // The state can name the other person.
@@ -102,7 +114,7 @@ struct MessageEnd {
                         .foregroundStyle(sign == .waiting ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color(uiColor:UIColor(rgb:scheme == .dark ? 0x7fc3ff : 0x3fae4b))))
                         .accessibilityLabel(end.meaning)
                 }
-            }.font(.caption2).foregroundStyle(.secondary).accessibilityElement(children:.combine)
+            }
         }
 
         private var tick: some View { Tick().stroke(style:StrokeStyle(lineWidth:1.4,lineCap:.round,lineJoin:.round)).frame(width:10,height:7.5) }

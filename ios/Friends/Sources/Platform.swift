@@ -9,15 +9,32 @@ enum AppPlace {
 
     static var background: Bool { lock.withLock { behind } }
 
+    /// Whether this iPhone is charging and how full it is, as far as iOS says it.
+    static var power: [String: Any] { lock.withLock { fed } }
+    private static var fed: [String: Any] = [:]
+
     /// Called once, on the main thread, while the app launches.
     static func watch() {
         set(UIApplication.shared.applicationState == .background)
         for (name, value) in [(UIApplication.didEnterBackgroundNotification, true), (UIApplication.willEnterForegroundNotification, false)] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in set(value) }
         }
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        readPower()
+        for name in [UIDevice.batteryStateDidChangeNotification, UIDevice.batteryLevelDidChangeNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in readPower() }
+        }
     }
 
     private static func set(_ value: Bool) { lock.withLock { behind = value } }
+
+    private static func readPower() {
+        let device = UIDevice.current
+        var now: [String: Any] = [:]
+        if device.batteryState != .unknown { now["charging"] = device.batteryState != .unplugged }
+        if device.batteryLevel >= 0 { now["battery"] = Int((device.batteryLevel * 100).rounded()) }
+        lock.withLock { fed = now }
+    }
 }
 
 public class Plugin: NSObject {

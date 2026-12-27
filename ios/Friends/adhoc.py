@@ -147,7 +147,7 @@ def stage(parent):
     (work / "Bridge").symlink_to(ROOT / "Bridge")
     for name in ("Sources", "UITests", "Broadcast"):
         shutil.copytree(ROOT / name, work / name)
-    for name in ("project.yml", "project-broadcast.yml", "Simulator.entitlements", "prepare.py", "icon.swift"):
+    for name in ("project.yml", "project-broadcast.yml", "Simulator.entitlements", "prepare.py", "licenses.py", "GPL-2.0.txt", "icon.swift"):
         shutil.copyfile(ROOT / name, work / name)
     return work
 
