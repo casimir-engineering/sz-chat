@@ -4,6 +4,7 @@ spoken.py <new installer> <helper> <folder>"""
 
 import json
 import pathlib
+import subprocess
 import sys
 
 sys.argv.insert(1, sys.argv[1])
@@ -118,11 +119,42 @@ def _():
     time.sleep(2)
     shot("profile")
     click("openNotices")
-    time.sleep(1)
-    text = find("notices").iface_value.CurrentValue
+    time.sleep(1.5)
+    shown = lambda: find("notices").iface_value.CurrentValue
+    names = lambda: [(i.element_info.name or "") for i in find("noticeNames").descendants(control_type="ListItem") if i.is_visible()]
+    first, some = shown(), names()
     shot("licenses")
-    say("licenses:", len(text), "characters, beginning", repr(text[:30]))
-    right("the licenses", text.startswith("libsodium") and "pinyin-data" in text and "Shenzhen Friends includes" not in text)
+    say("licenses, at first:", some[:12], "...", repr(first[:60]))
+    right("a license is shown at once", bool(some) and first.startswith(some[0]))
+    # With the mouse.
+    find("noticeNames").descendants(control_type="ListItem")[3].click_input()
+    time.sleep(0.6)
+    say("the fourth name:", some[3], "->", repr(shown()[:50]))
+    right("the mouse chooses", shown().startswith(some[3]))
+    keyboard.send_keys("{DOWN}")
+    time.sleep(0.6)
+    say("arrow down:", some[4], "->", repr(shown()[:50]))
+    right("the arrow keys choose", shown().startswith(some[4]))
+    field = [f for f in parts(control_type="Edit") if f.is_visible() and (f.element_info.automation_id or "").endswith("noticesDialog.listSearch")]
+    say("search fields:", [f.element_info.automation_id for f in field] or [(f.element_info.automation_id, f.element_info.name) for f in parts(control_type="Edit") if f.is_visible()])
+    for typed_, want in (("pinyin", "How Chinese characters are read, pinyin-data"), ("telegram", "Telegram Desktop"), ("libsodium", "libsodium"), ("zstd", "zstd")):
+        field[0].click_input()
+        keyboard.send_keys("^a{DEL}")
+        paste(typed_)
+        time.sleep(0.8)
+        say("search", typed_, "->", names(), repr(shown()[:50]))
+        right("licenses: " + typed_, any(n.startswith(want) for n in names()) and shown().startswith(tuple(names())))
+        if typed_ == "pinyin":
+            shot("licenses-pinyin")
+    field[0].click_input()
+    keyboard.send_keys("^a{DEL}")
+    paste("qqqq")
+    time.sleep(0.8)
+    say("search qqqq ->", names(), repr(shown()[:30]))
+    shot("licenses-nothing")
+    right("nothing found, nothing shown", not names() and not shown())
+    keyboard.send_keys("^a{DEL}")
+    time.sleep(0.6)
     click("closeNotices")
     time.sleep(0.6)
 
@@ -189,6 +221,21 @@ def _():
     say("byte for byte:", [f.name for f in mine_()])
     shot("arrived")
     right("the file comes from a friend", ok and not before)
+
+
+@step("the licenses in the dark")
+def _():
+    subprocess.run([str(home / "SZ Chat.exe"), "--quit"], timeout=30)
+    subprocess.run(["reg", "add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme", "/t", "REG_DWORD", "/d", "0", "/f"])
+    time.sleep(5)
+    subprocess.Popen([str(home / "SZ Chat.exe")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    screen.window(60)
+    time.sleep(4)
+    click("menu")
+    time.sleep(1.5)
+    click("openNotices")
+    time.sleep(1.5)
+    shot("licenses-dark")
 
 
 say("FAILED: " + ", ".join(failed) if failed else "all steps done")
