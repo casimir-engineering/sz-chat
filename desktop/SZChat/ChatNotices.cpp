@@ -27,12 +27,7 @@ void ChatWindow::State::noticesPage() {
 	const auto box = new QVBoxLayout(popup);
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::inset);
-#ifdef Q_OS_MACOS
-	const auto about = tr("SZ Chat uses software and data made by others. These are their licenses.");
-#else
-	const auto about = tr("SZ Chat uses software and data made by others. These are the licenses of some of them.");
-#endif
-	box->addWidget(label(about, u"meta"_q, true));
+	box->addWidget(label(tr("SZ Chat uses software and data made by others. These are their licenses."), u"meta"_q, true));
 
 	const auto list = new QListWidget();
 	list->setObjectName(u"noticeNames"_q);

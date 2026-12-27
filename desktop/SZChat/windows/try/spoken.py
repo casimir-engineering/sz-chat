@@ -34,7 +34,7 @@ for i, name in enumerate(NAMES):
 click("closeAdd")
 for name, peer in peers.items():
     peer.ask("send_message", conversation_id=chat[name], client_token=secrets.token_hex(16), text="Hello")
-time.sleep(4)
+time.sleep(45 if "file" in sys.argv else 4)  # Windows shows them one after the other, over the lower right.
 
 
 def right(what, good):

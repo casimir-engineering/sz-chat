@@ -201,14 +201,48 @@ Folded folded(const QString &text) {
 // When it was sent, and at the end of it how far it got.
 class TimeText final : public QLabel {
 public:
-	TimeText(const QString &text, QString sign) : QLabel(text), _sign(std::move(sign)) {
+	// Longer words than `widest` go on below, such as those of an app about why a message couldn’t be sent.
+	// Those longer than `least` can do it too, once the window is smaller.
+	TimeText(const QString &text, QString sign, int widest, int least) : QLabel(text), _sign(std::move(sign)) {
 		setTextFormat(Qt::PlainText);
 		setProperty("kind", u"time"_q);
 		setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 		setAttribute(Qt::WA_TransparentForMouseEvents);
+		const auto natural = room(1 << 14);
+		_long = natural.width() > std::min(widest, least);
+		if (!_long) {
+			setFixedSize(natural);
+			return;
+		}
+		setWordWrap(true);
+		setContentsMargins(0, 0, _sign.isEmpty() ? 0 : kSign, 0);
+		_widest = widest;
+	}
+
+	bool isLong() const {
+		return _long;
+	}
+
+	// What it takes where there is so much width.
+	QSize room(int width) const {
 		const auto metrics = QFontMetrics(ChatUi::font(st::small));
-		const auto words = text.isEmpty() ? 0 : metrics.horizontalAdvance(text) + st::unit;
-		setFixedSize(words + (_sign.isEmpty() ? 0 : kSign), metrics.height());
+		const auto beside = _sign.isEmpty() ? 0 : kSign;
+		const auto words = text().isEmpty() ? 0 : metrics.horizontalAdvance(text()) + st::unit;
+		if (words + beside <= width) return { words + beside, metrics.height() };
+		const auto area = QRect(0, 0, std::max(width - beside - st::unit, 1), 1 << 14);
+		return { width, metrics.boundingRect(area, Qt::TextWordWrap, text()).height() };
+	}
+
+	QSize sizeHint() const override {
+		return _long ? room(_widest) : size();
+	}
+
+	QSize minimumSizeHint() const override {
+		return _long ? QSize(0, 0) : size();
+	}
+
+	int heightForWidth(int width) const override {
+		return _long ? room(width).height() : height();
 	}
 
 protected:
@@ -216,12 +250,15 @@ protected:
 		QLabel::paintEvent(event);
 		auto p = QPainter(this);
 		p.setRenderHint(QPainter::Antialiasing);
-		drawSign(p, _sign, rect(), palette().windowText().color());
+		const auto line = QFontMetrics(ChatUi::font(st::small)).height();
+		drawSign(p, _sign, QRect(0, height() - line, width(), line), palette().windowText().color());
 	}
 
 private:
 	static constexpr auto kSign = 18;
 	QString _sign;
+	bool _long = false;
+	int _widest = 0;
 
 };
 
@@ -306,15 +343,16 @@ public:
 		const auto high = arrange(area, width) + st::line;
 		if (!_time || !area.lineCount()) return high;
 		const auto last = area.lineAt(area.lineCount() - 1);
-		const auto beside = !area.text().isRightToLeft() && last.naturalTextWidth() + st::gap + _time->width() <= width;
-		return beside ? high : high + _time->height();
+		const auto time = _time->room(width);
+		const auto beside = !area.text().isRightToLeft() && last.naturalTextWidth() + st::gap + time.width() <= width;
+		return beside ? high : high + time.height();
 	}
 
 	// Stands behind the last word, or below it where there is no room.
-	void setTime(QLabel *time) {
+	void setTime(TimeText *time) {
 		_time = time;
 		time->setParent(this);
-		setProperty("time", st::gap + time->width());
+		setProperty("time", st::gap + time->sizeHint().width());
 		updateGeometry();
 	}
 
@@ -365,7 +403,9 @@ protected:
 
 	void resizeEvent(QResizeEvent *event) override {
 		QLabel::resizeEvent(event);
-		if (_time) _time->move(width() - _time->width(), height() - _time->height());
+		if (!_time) return;
+		if (_time->isLong()) _time->resize(_time->room(width()));
+		_time->move(width() - _time->width(), height() - _time->height());
 	}
 
 	void paintEvent(QPaintEvent *) override {
@@ -570,7 +610,7 @@ private:
 	QElapsedTimer _sinceWord;
 	QPoint _wordAt, _downAt;
 	QPointer<QShortcut> _keys;
-	QLabel *_time = nullptr;
+	TimeText *_time = nullptr;
 	bool _arriving = false;
 
 };
@@ -986,7 +1026,7 @@ public:
 		_sign = sign;
 		setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 		setContentsMargins(0, 0, kSign, 0);
-		setMinimumWidth(sizeHint().width());
+		setMinimumWidth(std::min(sizeHint().width(), st::sideMin - 2 * st::bubbleSide));
 	}
 
 	QSize sizeHint() const override {
@@ -1469,7 +1509,9 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		if (options.remove) add(QObject::tr("Delete…"), u"delete_item"_q);
 		if (const auto meaning = statusWords(item); mine && !meaning.isEmpty()) {
 			menu->addSeparator();
-			menu->addAction(meaning)->setEnabled(false);
+			// Why it wasn’t sent stands below the message in full.
+			const auto shown = signOf(item) == u"failed" ? menu->fontMetrics().elidedText(meaning, Qt::ElideRight, st::sideMin) : meaning;
+			menu->addAction(shown)->setEnabled(false);
 		}
 		menu->popup(card->mapToGlobal(pos));
 	});
@@ -1486,12 +1528,14 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	if (!stamp.isEmpty()) meta += (meta.isEmpty() ? QString() : u"   "_q) + stamp;
 	if (!tile && (!meta.isEmpty() || !sign.isEmpty())) {
 		const auto last = column->count() ? column->itemAt(column->count() - 1)->widget() : nullptr;
+		const auto widest = limit - 2 * st::bubbleSide;
 		if (body && last == body) {
-			body->setTime(new TimeText(meta, sign));
+			body->setTime(new TimeText(meta, sign, widest, st::sideMin - 2 * st::bubbleSide));
 		} else {
-			const auto below = bare ? notice(meta.isEmpty() && sign.isEmpty() ? status : meta, limit) : new TimeText(meta, sign);
+			const auto time = bare ? nullptr : new TimeText(meta, sign, widest, widest);
+			const auto below = bare ? notice(meta.isEmpty() && sign.isEmpty() ? status : meta, widest) : time;
 			if (bare && !sign.isEmpty()) static_cast<Notice*>(below)->setSign(sign);
-			column->addWidget(below, 0, bare && !mine ? Qt::AlignLeft : Qt::AlignRight);
+			column->addWidget(below, 0, time && time->isLong() ? Qt::Alignment() : bare && !mine ? Qt::AlignLeft : Qt::AlignRight);
 		}
 	}
 	for (const auto value : offers) {
