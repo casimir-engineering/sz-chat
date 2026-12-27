@@ -30,6 +30,7 @@ VERSION = b"SZP1"
 BINARY = b"SZB1"          # a frame with bytes: a piece of a file, a picture, a long list
 HOST, PORT, PATH = '127.0.0.1', 38473, '/v1/events'
 LIMIT = 524288
+TRANSLATED = 16000       # a translation of one message, which often is longer than the message
 TEXT, LONGEST = 3000, 100000     # one message in SZ Chat; what a source may give, which run.py passes on as several
 CHUNK = 1048576          # of a file
 FILE_MAX = 2 * 1024**3
@@ -37,9 +38,10 @@ PREVIEW_MAX, PICTURE_MAX, ICON_MAX = 12288, 65536, 16384
 DAY = 86400000
 STAY = 31536000          # seconds: the longest time a message that disappears may have
 SLUG = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}')
+LANGUAGE = re.compile(r'[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}')
 FIELDS = {'source','event_id','thread_id','thread','sender','text','timestamp_ms'}
 FLAGS = ('can_reply','from_me','history','group','update','mentions_me','notice','edited','recalled','removed','for_older','partial')
-RICH = {'origin','sender_id','media','coming','card','quote','mentions','expires','forget'}
+RICH = {'origin','sender_id','media','coming','card','quote','mentions','expires','forget','translation'}
 RECORD = {'kind','source','event_id','timestamp_ms'}
 KINDS = {  # besides RECORD: required, optional
     'thread': ({'thread_id','thread'}, {'app_name','group','can_reply','features','picture','member_count','person','reaction_choices','expires_s'}),
@@ -47,7 +49,9 @@ KINDS = {  # besides RECORD: required, optional
     'recall': ({'thread_id','rev'}, {'history','removed'}),
     'read': ({'thread_id','rev'}, set()),  # everything up to this message was read over there
     'members': ({'thread_id','members'}, set()),
-    'app': ({'app_name','icon'}, {'scheme'}),
+    'app': ({'app_name','icon'}, {'scheme','contact_code','add_contact'}),
+    # What became of a request that the person sent. The source says the state, the bridge the rest.
+    'contact_request': ({'state'}, {'rev','app_name','name','picture','contact','thread_id','alert'}),
     # The app can't go on without the person: signed out over there, or something to confirm on their phone.
     'needs_you': ({'app_name','rev'}, {'done','title','text','text_desktop','open','thread_id','since_ms','reminder','alert'}),
     # Whether messages come in over there. Never kept: only the newest counts, and only while it is new.
@@ -55,7 +59,7 @@ KINDS = {  # besides RECORD: required, optional
     'typing': ({'thread_id','what'}, {'name'}),  # somebody writes there now. Kept by nobody
     'request': ({'app_name','name','text','state','rev'}, {'picture','can_decline','thread_id'})}
 # What the person can do in a chat, besides text.
-FEATURES = ('photo','file','voice','quote','mention','react','recall','edit','read','load','contact','typing')
+FEATURES = ('photo','file','voice','quote','mention','react','recall','edit','read','load','contact','typing','format','hide')
 MEDIA = {'photo': 'Photo', 'video': 'Video', 'voice': 'Voice message', 'file': 'File'}
 COMING = ('photo','video','sticker')
 SMALL = 'card'             # the `ref` of a card's picture that is only here: the source is never asked for it
@@ -73,6 +77,7 @@ PLAIN = {'source','reply_id','event_id','thread_id','timestamp_ms','text'}
 REPLY_LEASE = 90000
 LATER = 20000             # and one that the source gave back untouched comes again after this
 REPLY_AGE = 86400000     # an answer waits this long for its source, as in any chat app
+GOES_ON, FILE_GOES_ON = 30000, 600000  # after so long without a result the next answer of that chat is given out, too: never past a file on its way
 
 
 def now():
@@ -267,6 +272,11 @@ def validate_rich(event):
         number(event['expires']['after_s'], 1, STAY)
         number(event['expires'].get('at_ms', 1), 1, now() + STAY * 1000 + 300000)
     check(event.get('forget', True) is True)
+    if 'translation' in event:
+        shape(event['translation'], {'language', 'text'})
+        check(type(event['translation']['language']) is str and LANGUAGE.fullmatch(event['translation']['language']))
+        line(event['translation']['text'], TRANSLATED, several=True)
+        check(not event.get('recalled'))
     check(not (event.get('edited') or event.get('recalled')) or event.get('update'))
     check(not event.get('removed') or event.get('recalled'))
     check(not event.get('partial') or not event.get('recalled') and 'coming' not in event)
@@ -354,10 +364,33 @@ def validate(event, source, *, queued=False, longest=TEXT):
         if 'open' in event:  # an app and nothing in it
             check(type(event['open']) is str and event['open'].endswith('://') and len(event['open']) <= 34 and 'thread_id' not in event)
             scheme(event['open'][:-3])
+    elif kind == 'contact_request':
+        token(event['event_id'])
+        check(event['state'] in ('waiting','accepted','declined','expired'))
+        if 'name' in event:
+            line(event['name'], 200)
+        if 'picture' in event:
+            token(event['picture'])
+        if 'contact' in event:
+            slug(event['contact'])
     elif kind == 'app':
         image(event['icon'], ICON_MAX)
+        if 'add_contact' in event:
+            adds = event['add_contact']
+            shape(adds, {'by'}, {'labels','asks','greeting','own_greeting','remark'})
+            by, labels = adds['by'], adds.get('labels', {})
+            check(type(by) is list and by and len(set(by)) == len(by) and set(by) <= {'username','phone'} and type(labels) is dict and set(labels) <= set(by))
+            for label in labels.values():
+                line(label, 40)
+            check(all(adds.get(flag, True) is True for flag in ('asks','own_greeting')))
+            number(adds.get('greeting', 1), 1, 200)
+            number(adds.get('remark', 1), 1, 64)
         if 'scheme' in event:
             scheme(event['scheme'])
+        if 'contact_code' in event:
+            code = event['contact_code']
+            line(code, 500)
+            check(len(code.encode()) <= 500 and code == code.strip())
     return event
 
 
@@ -436,15 +469,102 @@ def unseal(key, frame, source, *, queued=False, longest=TEXT):
     return validate(unpack(key,frame),source,queued=queued,longest=longest)
 
 
-def pieces(text):
-    """A long text as several, cut at a line or a space where there is one, and never inside an emoji."""
-    found = []
+SIGN = re.compile(r'`|\*\*|__|~~|\|\|')
+SIGNS = ('```', '`', '**', '__', '~~', '||')     # as the apps look for them
+
+
+def styled(text, features):
+    """Where styles and hidden words lie in a text: [(start, end, begin, end sign)] with the signs, the outer before the inner. The apps' rules, PROTOCOL.md."""
+    found, hides = [], 'hide' in features or 'format' not in features      # neither: nobody said, and `||` is covered
+
+    def word(sign):
+        return sign.isascii() and sign.isalnum()
+
+    def opens(sign, at, start, to, inside):
+        if start >= to or sign == '```' and inside:
+            return False
+        before = text[at-1:at]
+        return sign[0] == '`' or not (text[start].isspace() or sign == '__' and (word(before) or before == '_') or sign == '**' and before.isdigit() and text[start].isdigit())
+
+    def closes(sign, start, to):
+        at = text.find(sign, start, to)
+        if sign[0] == '`':
+            return at if at > start and (text[start:at].strip() if sign == '```' else '\n' not in text[start:at]) else -1
+        while at >= 0:
+            while at + 2 < to and text[at+2] == sign[0]:
+                at += 1
+            if at > start and not text[at-1].isspace() and not (sign == '__' and word(text[at+2:at+3])) and text[start:at].strip(sign[0]):
+                return at
+            at = text.find(sign, at + 2, to)
+        return -1
+
+    def walk(at, to, inside):
+        endless = set()                         # none after it has an end either
+        while at < to:
+            begin = SIGN.search(text, at, to)
+            if not begin:
+                return
+            at = begin.start()
+            sign = next((s for s in SIGNS if s not in inside and s not in endless and text.startswith(s, at) and opens(s, at, at + len(s), to, inside)), None)
+            end = closes(sign, at + len(sign), to) if sign else -1
+            if end < 0:
+                endless.add(sign)
+                at += not sign
+                continue
+            if hides if sign == '||' else 'format' in features:
+                found.append((at, end + len(sign), *(('```\n', '\n```') if sign == '```' else (sign, sign))))
+            if sign[0] != '`':
+                walk(at + 2, end, inside + (sign,))
+            at = end + len(sign)
+    walk(0, len(text), ())
+    return found
+
+
+def pieces(text, features=()):
+    """A long text as several, cut at a line or a space where there is one, and never inside an emoji. A style or hidden words that go on in the next one
+    end in this one and begin again there: else the signs would show, and the words be open."""
     text = text.strip()
-    while len(text) > TEXT:
-        end = max(text.rfind('\n', TEXT // 2, TEXT), 0) or max(text.rfind(' ', TEXT // 2, TEXT), 0)
+    runs = styled(text, features)
+    if not runs:
+        return _pieces(text)
+    found, at, most, begin = [], 0, TEXT - 30, ''      # room for the signs of all styles, twice
+
+    def add(at, end, over):
+        words = text[at:end].rstrip()
+        piece = begin + words + ''.join(run[3] for run in reversed(over))
+        covered, off = [run[:2] for run in styled(piece, ('hide',))], len(begin) - at
+        for start, stop, sign, _ in runs:
+            start, stop = max(start, at) + off, min(stop, at + len(words)) + off
+            if sign == '||' and start < stop and not any(a <= start and stop <= b for a, b in covered):
+                piece = '||' + piece.replace('|', '¦').replace('`', '´') + '||'   # odd signs beside it would open it: all of it is covered then
+                break
+        found.append(piece)
+
+    while len(text) - at > most:
+        end = max(text.rfind('\n', at + most // 2, at + most), 0) or max(text.rfind(' ', at + most // 2, at + most), 0) or at + len(_pieces(text[at:at+most+1], most)[0])
+        for start, stop, first, last in reversed(runs):     # not in a sign or right beside it
+            if start < end < start + len(first.strip()) + 1:
+                end = start if start > at else end
+            elif stop - len(last.strip()) - 1 <= end < stop:
+                end = stop
+        over = [run for run in runs if run[0] < end < run[1]]
+        add(at, end, over)
+        begin = ''.join(run[2] for run in over)
+        at = end
+        while at < len(text) and (text[at] == '\n' if begin.endswith('\n') else text[at].isspace()):
+            at += 1
+    if at < len(text):
+        add(at, len(text), [])
+    return found
+
+
+def _pieces(text, most=TEXT):
+    found = []
+    while len(text) > most:
+        end = max(text.rfind('\n', most // 2, most), 0) or max(text.rfind(' ', most // 2, most), 0)
         if not end:
-            end = TEXT
-            while end > TEXT - 40 and (text[end] in '\u200d\ufe0f' or text[end-1] == '\u200d' or unicodedata.combining(text[end])
+            end = most
+            while end > most - 40 and (text[end] in '\u200d\ufe0f' or text[end-1] == '\u200d' or unicodedata.combining(text[end])
                                        or '\U0001f3fb' <= text[end] <= '\U0001f3ff' or '\U0001f1e6' <= text[end] <= '\U0001f1ff'):
                 end -= 1
         found.append(text[:end].rstrip())
@@ -519,6 +639,8 @@ class Queue:
                 self.db.execute('ALTER TABLE replies ADD COLUMN rich INTEGER NOT NULL DEFAULT 0')
             if 'holder' not in [row[1] for row in self.db.execute('PRAGMA table_info(replies)')]:
                 self.db.execute('ALTER TABLE replies ADD COLUMN holder TEXT')  # the connector process that has it
+            if 'goes_on' not in [row[1] for row in self.db.execute('PRAGMA table_info(replies)')]:
+                self.db.execute('ALTER TABLE replies ADD COLUMN goes_on INTEGER NOT NULL DEFAULT 0')  # from when it holds up no other
             self.db.execute("CREATE INDEX IF NOT EXISTS replies_lane ON replies(lane) WHERE state='pending'")
             self.db.execute('CREATE TABLE IF NOT EXISTS events (id BLOB PRIMARY KEY, created INTEGER, frame BLOB)')
             self.db.execute('CREATE INDEX IF NOT EXISTS events_expiry ON events (created) WHERE frame IS NULL')
@@ -579,7 +701,7 @@ class Queue:
         # A chat keeps its order. What only reads never waits for what is being sent.
         action = item.get('action', '')
         lane = self.tag(b'lane', '\0'.join([action if action in ('read', 'contact', 'fetch', 'resolve', 'load', 'needs_you_tap') else '', item['thread_id'], item['reply_id']
-                                            if action in ('fetch', 'resolve', 'load') else item['event_id'] if action in ('accept', 'decline', 'start') else '']))
+                                            if action in ('fetch', 'resolve', 'load') else item['event_id'] if action in ('accept', 'decline', 'start', 'add') else '']))
         with self.available, self.db:
             self.db.execute("DELETE FROM replies WHERE state='done' AND created<?",(now()-8*DAY,))
             if self.db.execute("SELECT 1 FROM replies WHERE id=?",(tag,)).fetchone():
@@ -621,21 +743,26 @@ class Queue:
                         # Lease 1, not 0: it was given out before, so it comes back marked `again`.
                         self.db.execute("UPDATE replies SET lease=1 WHERE state='pending' AND lease>? AND holder IS NOT ?",
                                         (now(), session))
+                        self.adding_session(session)
                         self.sessions.add(session)
                     row = self.db.execute("""SELECT id,frame,lease,holder FROM replies r WHERE state='pending' AND lease<=? AND rich<=?
                         AND NOT EXISTS(SELECT 1 FROM replies o WHERE o.lane=r.lane AND o.state='pending' AND o.rowid<r.rowid
-                        AND o.rich<=?) ORDER BY rowid LIMIT 1""",(now(),rich,rich)).fetchone()
+                        AND o.rich<=? AND NOT (o.goes_on BETWEEN 1 AND ? AND o.lease>? AND o.holder IS NOT 'later'))
+                        ORDER BY rowid LIMIT 1""",(now(),rich,rich,now(),now())).fetchone()
                     if row:
                         tag, data, lease, holder = row
                         item = self._reply(tag,data)
                         if item["timestamp_ms"] <= now()-REPLY_AGE:
                             self.db.execute("UPDATE replies SET state='expired' WHERE id=?",(tag,))
                             continue
-                        self.db.execute("UPDATE replies SET lease=?,holder=? WHERE id=?",(now()+REPLY_LEASE,session,tag))
+                        if self.hand_over(tag, item):
+                            continue
+                        self.db.execute("UPDATE replies SET lease=?,holder=?,goes_on=? WHERE id=?",
+                                        (now()+REPLY_LEASE,session,now()+(FILE_GOES_ON if 'media' in item else GOES_ON),tag))
                         for private in ('path', 'was'):
                             item.pop(private, None)
                         return dict(item, poll_id=poll_id, **({'again': True} if rich and lease and holder != 'later' else {}))
-                item = rich and self.moment()
+                item = rich and self.moment(session)
                 if item:
                     return dict(item, poll_id=poll_id)
                 remaining = end-time.monotonic()
@@ -644,11 +771,20 @@ class Queue:
                 # An answer whose lease ends meanwhile comes back without anything new arriving.
                 self.available.wait(min(remaining, 5))
 
-    def moment(self):
+    def moment(self, session=None):
         """What counts only now and is kept nowhere. Only the hub of run.py has that."""
 
+    def adding_session(self, session):
+        pass
+
+    def hand_over(self, tag, item):
+        return False
+
+    def answer(self, reply_id, **said):
+        check(False)
+
     def _hold(self, reply_id, session):
-        self.db.execute("UPDATE replies SET lease=?,holder=? WHERE id=? AND state='pending' AND lease>0 AND holder IS NOT 'later'",
+        self.db.execute("UPDATE replies SET lease=?,holder=? WHERE id=? AND state IN ('pending','given') AND lease>0 AND holder IS NOT 'later'",
                         (now()+REPLY_LEASE, session, self.tag(b'reply',reply_id)))
 
     def put_off(self, reply_id):
@@ -662,7 +798,7 @@ class Queue:
         tag = self.tag(b'reply',reply_id)
         with self.lock, self.db:
             row = self.db.execute("SELECT state,lease FROM replies WHERE id=?", (tag,)).fetchone()
-            check(row and row[0] in ('pending','done',status) and row[1] > 0)
+            check(row and (row[0] in ('pending','done',status) or row[0] == 'submitted' and status in ('sent','failed')) and row[1] > 0)
             self.db.execute("UPDATE replies SET state=? WHERE id=? AND state='pending'",(status,tag))
             self.available.notify_all()
 
@@ -682,12 +818,13 @@ class Queue:
         with self.lock, self.db:
             self.db.execute("UPDATE replies SET state='expired' WHERE state='pending' AND created<=?", (now()-REPLY_AGE,))
             return [dict(self._reply(tag, data),status=status) for tag,data,status in self.db.execute(
-                "SELECT id,frame,state FROM replies WHERE state NOT IN ('pending','done','sending') ORDER BY rowid LIMIT 32")]
+                "SELECT id,frame,state FROM replies WHERE state NOT IN ('pending','given','done','sending') ORDER BY rowid LIMIT 32")]
 
-    def finish(self, reply_id):
+    def finish(self, reply_id, status=None):
+        """This result is delivered. Another one may have come meanwhile."""
         with self.lock, self.db:
-            self.db.execute("UPDATE replies SET state='done', frame=NULL WHERE id=? AND state!='done'",
-                            (self.tag(b'reply',reply_id),))
+            self.db.execute("UPDATE replies SET state='done', frame=NULL WHERE id=? AND state=coalesce(?,state)",
+                            (self.tag(b'reply',reply_id), status))
 
     def drain(self, send, limit=None):
         count = 0
@@ -777,11 +914,16 @@ class Ingress(BaseHTTPRequestHandler):
             item = q.poll(data["poll_id"], alive=self.listening, **more)
             return item and seal(q.key, item)
         if self.path == "/v1/results":
-            shape(data, {"reply_id","timestamp_ms","status"}, {"message"})
+            if "found" in data:  # what a search found
+                shape(data, {"reply_id","timestamp_ms","found"})
+                check(type(data["found"]) is dict)
+                q.answer(data["reply_id"], **data["found"])
+                return self.server.ready.set()
+            shape(data, {"reply_id","timestamp_ms","status"}, {"message","add"})
             token(data["reply_id"])
             if data["status"] == "later":
                 return q.put_off(data["reply_id"])
-            q.complete(data["reply_id"], data["status"], **({"message": data["message"]} if "message" in data else {}))
+            q.complete(data["reply_id"], data["status"], **{key: data[key] for key in ("message", "add") if key in data})
             self.server.ready.set()
         elif self.path == "/v1/devices":
             shape(data, {"timestamp_ms"})
@@ -842,7 +984,7 @@ class Sender:
         for result in queue.results():
             ack = self.exchange({"op":"result","item":result})
             check(ack.get("accepted") is True and ack.get("reply_id")==result["reply_id"])
-            queue.finish(result["reply_id"])
+            queue.finish(result["reply_id"], result["status"])
         batch = self.exchange({"op":"requests","source":queue.source})
         check(type(batch) is dict and type(batch.get("replies")) is list)
         for item in batch["replies"]:

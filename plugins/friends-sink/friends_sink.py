@@ -20,7 +20,7 @@ APP_ID = "app.shenzhen.szchat"
 MAX_LINE = 65536
 FLAGS = ("can_reply", "from_me", "history", "group", "update")
 RICH = ("origin", "sender_id", "media", "coming", "card", "quote", "mentions", "mentions_me", "notice", "edited", "recalled", "removed",
-        "features", "picture", "member_count", "person", "reaction_choices", "partial", "expires", "expires_s", "forget")
+        "features", "picture", "member_count", "person", "reaction_choices", "partial", "expires", "expires_s", "forget", "translation")
 MAX_MESSAGE = 32768
 RECHECK_SECONDS = 60
 START_SECONDS = 45
@@ -347,12 +347,17 @@ def full_event(event: dict[str, Any]) -> dict[str, Any]:
                  if key in event}
         return {"kind": "app", **{key: event[key] for key in ("source", "event_id", "timestamp_ms", "app_name", "rev", "alert") if key in event},
                 "needs_you": {"id": event["event_id"], **inner}}
+    if event.get("kind") == "contact_request":  # so, too
+        inner = {key: event[key] for key in ("rev", "name", "picture", "state", "contact", "thread_id") if key in event}
+        return {"kind": "app", **{key: event[key] for key in ("source", "event_id", "timestamp_ms", "app_name", "rev", "alert") if key in event},
+                "contact_request": {"id": event["event_id"], **inner}}
     if event.get("kind", "thread") != "thread":
         return event
     clean = {**validate_event(plain(event)), **{key: event[key] for key in RICH if key in event and key != "origin"}}
     shown = "media" if "media" in clean else "card"
     shorter = [lambda: clean[shown].pop("preview", None) and clean[shown].update(has_preview=True),
-               lambda: clean.pop("mentions", None), lambda: clean.get("quote", {}).pop("text", None)]
+               lambda: clean.pop("mentions", None), lambda: clean.get("quote", {}).pop("text", None),
+               lambda: clean.pop("translation", None)]
     if shown in clean:
         clean[shown] = dict(clean[shown])
     else:
@@ -394,9 +399,11 @@ def send_result(ipc: FriendsIpc, recipient: str, item: dict[str, Any]) -> dict[s
         raise SinkError("Unsupported result")
     meta = {key:item[key] for key in ("source","thread_id","event_id","reply_id")}
     meta.update(kind="result",status=status,timestamp_ms=int(time.time()*1000))
+    if "added" in item:
+        meta["add"] = item["added"]
     message = f"Reply · {status}\n\nSZP2 " + json.dumps(meta,separators=(",",":"))
     ipc.call("send_message",conversation_id=recipient,text=message,
-             client_token=idempotency_token(recipient, meta["source"], "result/"+meta["reply_id"]))
+             client_token=idempotency_token(recipient, meta["source"], "result/"+meta["reply_id"]+("/"+status if item.get("later") else "")))
     return {"accepted":True, "reply_id":meta["reply_id"]}
 
 

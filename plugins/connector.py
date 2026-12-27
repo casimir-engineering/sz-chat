@@ -29,9 +29,9 @@ import pictures
 from bridge import check
 from source_api import AppSource
 
-# The last three are no features of a chat: look here whether needs_you() and link() exist, and whether a text may have
+# The last ones are no features of a chat: look here whether needs_you(), link() and AddContact exist, and whether a text may have
 # bridge.LONGEST characters instead of 3,000.
-FEATURES = bridge.FEATURES + ('needs_you', 'link', 'long_text')
+FEATURES = bridge.FEATURES + ('needs_you', 'link', 'long_text', 'contact_code', 'late_result', 'add_contact')
 ENCODED = 'b64.'
 
 
@@ -152,11 +152,35 @@ class Member:
 
 
 @dataclass(frozen=True)
+class AddContact:
+    """For icon(): the person can look somebody up in your app and ask them to become a contact. You get `find` and `add`."""
+    by: tuple = ('username',)       # username, phone
+    labels: dict = field(default_factory=dict)  # what your app calls it: {'username': 'Demo ID'}, up to 40 characters
+    asks: bool = False              # the other one has to accept first
+    greeting: int | None = None     # words to go with it, up to so many characters (200 at most). None: your app has none
+    own_greeting: bool = False      # without a greeting your app sends one of its own
+    remark: int | None = None       # a name of the person's own for them, up to so many characters (64 at most)
+
+
+@dataclass(frozen=True)
+class Found:
+    """Who a search found. `id`: the same for the same person each time. You get it back with `add` in a.message_id."""
+    id: str
+    name: str
+    line: str | None = None         # what else your app shows about them, such as the region
+    picture: object = field(default=None, repr=False)
+    contact: object = None          # is one already: their ID in contacts(), or True if you don't know it
+    chat: str | None = None         # thread_id of the chat of two with them
+    me: bool = False                # it is the person themself
+    message: bool = False           # one can write to them without adding
+
+
+@dataclass(frozen=True)
 class Action:
     """What the person did in SZ Chat. The IDs are yours, as you published them."""
-    kind: str                       # message, react, recall, edit, read, fetch, resolve, load, accept, decline, start or typing
+    kind: str                       # message, react, recall, edit, read, fetch, resolve, load, accept, decline, start, typing, find or add
     thread_id: str
-    message_id: str | None          # the message it is about: quoted, reacted to, recalled, edited, read up to, fetched. start: the contact
+    message_id: str | None          # the message it is about: quoted, reacted to, recalled, edited, read up to, fetched. start: the contact. add: Found.id
     reply_id: str                   # unique, the same when it comes again: use it as idempotency key
     text: str = field(repr=False)
     again: bool = False             # you got it before, and did not finish it: see whether it went out already
@@ -167,6 +191,9 @@ class Action:
     part: str = 'original'          # fetch: original or preview
     event_id: str = ''              # what publish() returned for that message
     timestamp_ms: int = 0
+    by: str | None = None           # find: username or phone. `text` is what the person typed
+    country: str | None = field(default=None, repr=False)  # find by phone: the country's digits, such as 49
+    remark: str = field(default='', repr=False)  # add: the person's own name for them. `text` is the greeting
 
 
 class Connector(AppSource):
@@ -200,9 +227,9 @@ class Connector(AppSource):
         try:
             bridge.post(self._port, self._key, frame)
         except ValueError:  # a bridge from before these, still running
-            older = {k: v for k, v in frame.items() if k not in ('person', 'card', 'scheme', 'removed', 'coming', 'reaction_choices', 'for_older', 'partial', 'forget', 'expires_s')}
-            if {'load', 'contact', 'typing'} & set(frame.get('features', ())):
-                older['features'] = [feature for feature in frame['features'] if feature not in ('load', 'contact', 'typing')]
+            older = {k: v for k, v in frame.items() if k not in ('translation', 'person', 'card', 'scheme', 'contact_code', 'add_contact', 'removed', 'coming', 'reaction_choices', 'for_older', 'partial', 'forget', 'expires_s')}
+            if {'load', 'contact', 'typing', 'format', 'hide'} & set(frame.get('features', ())):
+                older['features'] = [feature for feature in frame['features'] if feature not in ('load', 'contact', 'typing', 'format', 'hide')]
             if 'sticker' in frame.get('media', {}):
                 older['media'] = {k: v for k, v in frame['media'].items() if k != 'sticker'}
             if older == frame:
@@ -212,9 +239,11 @@ class Connector(AppSource):
     def publish(self, thread_id, message_id, *, thread, sender, text='', sender_id=None, media=None, card=None, older=None, quote=None,
                 mentions=(), mentions_me=False, notice=None, from_me=False, group=False, can_reply=False,
                 history=False, update=False, edited=False, reply_id=None, message_timestamp_ms=None, coming=None, for_older=False, partial=False,
-                expires=None, expires_at_ms=None, forget=False):
+                expires=None, expires_at_ms=None, forget=False, translation=None):
         """older: with a card and no text, what apps that know no cards show in place of its title ("🧧 Red packet").
         media with a card: a photo that is the card's picture, if you have more than Card.picture.
+        translation: {'language': 'en', 'text': '…'}, if your app has one by itself; text is always the original. The language is that of
+        the translation. Later: the same message again with update=True. New words without one end it.
         notice: about the chat, not by a person. False with an update: it was one by mistake, and is a message of `sender`.
         partial: text is only the beginning. Publish the message again with update=True and the whole text once you have it.
         for_older: only for devices that know nothing of needs_you().
@@ -255,7 +284,7 @@ class Connector(AppSource):
             thread=thread, sender=sender, text=text, sender_id=sender_id and _wire(sender_id), media=described, card=about, quote=quote,
             mentions=[{'id': _wire(i)} for i in mentions] or None, mentions_me=mentions_me, notice=notice, from_me=from_me,
             group=group, can_reply=can_reply, history=history, update=update or edited, edited=edited, reply_id=reply_id,
-            rev=self._tick() if update or edited else None, message_timestamp_ms=message_timestamp_ms, for_older=for_older, partial=partial, forget=forget,
+            rev=self._tick() if update or edited else None, message_timestamp_ms=message_timestamp_ms, for_older=for_older, partial=partial, forget=forget, translation=translation,
             expires=None if expires is None else {'after_s': expires, **({'at_ms': expires_at_ms} if expires_at_ms else {})},
             **({} if coming is None else {'coming': coming and dict(self._coming(coming), **({'caption': False} if worded else {}))}))
         return self.event_id(thread_id, message_id)
@@ -324,8 +353,9 @@ class Connector(AppSource):
 
     def link(self, state, since=None, checked=None):
         """Whether messages come in from the app: `ok`, `starting` (also while it tries again) or `down`. Say it at every
-        change, and with `ok` about once a minute: after five minutes without a word it counts as down. since: with `down`, when the last look worked. checked: with `ok`, when
-        you last really looked over there; leave it out if you didn't. Both in ms. Waiting for the person is needs_you().
+        change, and `ok` and `starting` again about once a minute: `ok` counts as down after five minutes without a word,
+        `starting` after two minutes in which nothing else came from you either. since: with `down`, when the last look
+        worked. checked: with `ok`, when you last really looked over there; leave it out if you didn't. Both in ms. Waiting for the person is needs_you().
         False: the bridge that runs now doesn't know this yet."""
         try:
             self._frame(kind='link', event_id='link', state=state, since_ms=since, checked_ms=checked)
@@ -431,15 +461,28 @@ class Connector(AppSource):
                 raise
             self._binary('/v1/members', dict(fields, members=older))
 
-    def icon(self, picture, scheme=None):
-        """The app's own icon. scheme: how links into the app begin, without the colon, if cards have an `open`."""
+    def icon(self, picture, scheme=None, contact_code=None, add_contact=None):
+        """The app's own icon. scheme: how links into the app begin, without the colon, if cards have an `open`.
+        contact_code: the text inside the QR code by which others add this person over there, up to 500 bytes. The apps draw it.
+        add_contact: an AddContact, if your app can add people by a username or a phone number.
+        The last call says it all: call again with everything when one of them changes, also with the same picture. Without
+        contact_code there is none any more, so keep the last one for the times you can't read it. Whoever has it can add the
+        person: never in a log."""
         data = _bytes(picture)
-        self._frame(kind='app', app_name=self._name, event_id='icon', icon=base64.b64encode(data).decode(), scheme=scheme)
+        adds = add_contact and {k: v for k, v in dict(by=list(add_contact.by), labels=add_contact.labels, asks=add_contact.asks, greeting=add_contact.greeting,
+                                                      own_greeting=add_contact.own_greeting, remark=add_contact.remark).items() if v}
+        self._frame(kind='app', app_name=self._name, event_id='icon', icon=base64.b64encode(data).decode(), scheme=scheme,
+                    contact_code=contact_code, add_contact=adds)
 
     def request(self, request_id, *, name, text='', picture=None, state='waiting', can_decline=False, thread_id=None):
         """Someone asks to become a contact, or what became of it: accepted (with the chat it opened), declined or expired."""
         self._frame(kind='request', app_name=self._name, event_id=_wire(request_id), name=name, text=text, state=state,
                     picture=self._picture(picture), can_decline=can_decline, thread_id=thread_id, rev=self._tick())
+
+    def contact_request(self, request_id, state, *, contact=None, thread_id=None):
+        """What became of an `add` that you finished as sent. request_id: its a.reply_id. accepted (give contacts() and a thread() without
+        messages first, and say here which ones they are), declined (only if your app says so to the person as well) or expired."""
+        self._frame(kind='contact_request', event_id=request_id, state=state, contact=contact and _wire(contact), thread_id=thread_id)
 
     def _picture(self, picture):
         if not picture:
@@ -516,11 +559,11 @@ class Connector(AppSource):
         media, kind = data.get('media'), data.get('action', 'message')
         if media:
             media = Media(**{'ref': '', **{k: v for k, v in media.items() if k in Media.__dataclass_fields__}})
-        about = data['event_id'] if kind == 'needs_you_tap' else _own(data['event_id']) if kind in ('accept', 'decline', 'start') else data.get('message_id')
+        about = data['event_id'] if kind == 'needs_you_tap' else _own(data['event_id']) if kind in ('accept', 'decline', 'start') else _own(data['message_id']) if kind == 'add' else data.get('message_id')
         action = Action(kind, data['thread_id'], about, data['reply_id'], data['text'], data.get('again', False), media,
                         tuple(_own(m['id']) for m in data.get('mentions', [])), data.get('emoji'), data.get('on', True),
                         data.get('part', 'original'), data.get('quote', {}).get('event_id', '') if kind == 'message' else data['event_id'],
-                        data['timestamp_ms'])
+                        data['timestamp_ms'], data.get('by'), data.get('country'), data.get('remark', ''))
         if kind == 'typing':
             return action  # nothing to finish
         with self._guard:
@@ -529,21 +572,55 @@ class Connector(AppSource):
 
     def finish(self, action, status='sent', message_id=None):
         """sent, submitted (handed over, not confirmed), failed, expired, or gone for a file or an address that can't be had.
+        After submitted you can call it once more, with sent or failed, as soon as you know (`late_result` in FEATURES).
         message_id: the ID the app gave to the message, so that you can publish it like any other."""
         if not isinstance(action, Action):
             return super().finish(action, status)
         if action.kind == 'typing':
             return
+        if action.kind == 'find':  # without an answer
+            return self.not_found(action, 'failed')
         fields = dict(source=self._source, timestamp_ms=bridge.now(), reply_id=action.reply_id, status=status)
         if message_id:
             fields['message'] = dict(thread_id=action.thread_id, event_id=self.event_id(action.thread_id, message_id), origin=message_id)
         self._call('/v1/results', bridge.seal(self._key, fields))
         self._release(action)
 
+    def found(self, action, person):
+        """Answers a `find` with the one person it found, a Found. More than one, or not sure who: not_found(). Keep what you need for the
+        `add` in memory, ten minutes at most: no number, username or name in a log or a file."""
+        about = dict(id=_wire(person.id), name=_plain(person.name, 200), line=_plain(person.line, 200), picture=self._picture(person.picture),
+                     contact=person.contact if person.contact in (None, False, True) else _wire(person.contact), chat=person.chat, me=person.me, message=person.message)
+        self._answer(action, {'is': 'person', 'person': {k: v for k, v in about.items() if v}})
+
+    def not_found(self, action, why='none', *, until=None, words=None):
+        """Answers a `find`: `none` (whatever the reason: the apps say that nobody was found, not that there is no such account),
+        `later` (too often; until: from when again, in ms), `needs_you` (say needs_you() first), `refused` (not this way, or
+        not in words that fit; words: your app's own) or `failed`."""
+        self._answer(action, dict({'is': why}, **{k: v for k, v in (('until_ms', until), ('words', _plain(words, 500))) if v}))
+
+    def _answer(self, action, found):
+        self._call('/v1/results', bridge.seal(self._key, dict(source=self._source, timestamp_ms=bridge.now(), reply_id=action.reply_id, found=found)))
+        self._release(action)
+
+    def added(self, action, what='sent', *, until=None, words=None, contact=None, thread_id=None):
+        """Answers an `add`. You get each only once, so send at most once. sent: they have to accept, tell the rest with contact_request().
+        added: a contact now. Nothing was sent: contact (was one already), later (until), needs_you, changed (another name or picture than
+        before: look again right before you send), refused (words), waiting (asked before). unsure: it may have gone out; you can say
+        `sent` or `added` later, once you know. No answer counts as unsure."""
+        status = {'sent': 'sent', 'added': 'sent', 'contact': 'gone', 'refused': 'gone', 'waiting': 'gone', 'unsure': 'submitted'}.get(what, 'failed')
+        add = dict({'is': what}, **{k: v for k, v in (('until_ms', until), ('words', _plain(words, 500)), ('contact', contact and _wire(contact)), ('thread_id', thread_id)) if v})
+        self._call('/v1/results', bridge.seal(self._key, dict(source=self._source, timestamp_ms=bridge.now(), reply_id=action.reply_id, status=status, add=add)))
+        self._release(action)
+
     def later(self, action):
         """Not now, and nothing of it was done: the same action comes again within 90 seconds, for up to 24 hours. Until then
         it waits with a clock, and what the person wrote after it in that chat waits behind it. While you are signed out over
         there this is the answer to every message."""
+        if action.kind == 'find':
+            return self.not_found(action, 'later')
+        if action.kind == 'add':
+            return self.added(action, 'later')
         self._release(action)
         if action.kind == 'typing':
             return
@@ -599,17 +676,17 @@ class Connector(AppSource):
     def serve(self, handle, workers=16):
         """Calls handle(action) for everything the person does, chats side by side, for ever. If handle() returns without
         finish(), give() or later(), the action is finished as sent, a `fetch`, `resolve` or `load` as gone. If it fails with
-        an error, as failed."""
+        an error, as failed. A `find` without an answer is failed, an `add` unsure."""
         free = threading.Semaphore(workers)
 
         def work(action):
             try:
-                status = 'gone' if action.kind in ('fetch', 'resolve', 'load') else 'sent'
+                status = 'gone' if action.kind in ('fetch', 'resolve', 'load') else 'submitted' if action.kind == 'add' else 'sent'
                 try:
                     handle(action)
                 except Exception as problem:  # its kind, never its words: they may hold a message
                     print(f'{action.kind} failed: {type(problem).__name__}', file=sys.stderr, flush=True)
-                    status = 'gone' if isinstance(problem, FileNotFoundError) and action.kind == 'fetch' else 'failed'
+                    status = 'gone' if isinstance(problem, FileNotFoundError) and action.kind == 'fetch' else 'submitted' if action.kind == 'add' else 'failed'
                 wait = 1
                 while action.reply_id in self._held:
                     try:

@@ -20,6 +20,7 @@ import zlib
 
 import base
 import bridge
+from adding import PLAINLY
 from bridge import now
 import friends_sink as sink
 import qr
@@ -171,6 +172,7 @@ class Hub:
                         busy |= self.deliver(device)
                         self.replies(device)
                         self.note(device)
+                        self.found(device)
                 except sink.Rejected as problem:
                     # Only this device waits.
                     print(f"{device['name'] or 'A device'}: {problem}", file=sys.stderr, flush=True)
@@ -181,6 +183,7 @@ class Hub:
             self.news = False
             self.store.publish_echoes()
             self.store.end()
+            self.store.tend_requests()
             if time.monotonic() - self.reminded > 15:
                 self.reminded = time.monotonic()
                 self.store.remind()
@@ -212,6 +215,12 @@ class Hub:
                 if time.monotonic() - said < 10:
                     self.ipc.call('plugin_note', peer_id=device['conversation'], source=self.store.source, typing=about)
 
+    def found(self, device):
+        """What a search of this device found. It asks again until it has the answer."""
+        found = self.store.answer_for(device['id'])
+        if found:
+            self.ipc.call('plugin_note', peer_id=device['conversation'], source=self.store.source, found=found)
+
     def asking(self):
         # Every second while the source waits for replies, or a device may want a picture.
         near = time.monotonic() - self.polled < 20 or any(d['level'] > 1 for d in self.store.devices())
@@ -228,6 +237,11 @@ class Hub:
             self.store.understands(device['id'], level)
         if self.store.types:
             self.store.writes_here(device['id'], found.get('typing', []))
+        for item in found.get('find', []) if self.store.adds else ():
+            try:
+                self.store.search(device['id'], item)
+            except (ValueError, KeyError, TypeError):
+                continue
         for item in found.get('replies', []):
             try:
                 self.store.asked(item, device['id'])
@@ -242,6 +256,8 @@ class Hub:
             conversation = devices.get(asker)
             if not asker and len(devices) == 1:
                 conversation, = devices.values()  # a reply taken before devices had names
+            if item.get('action') == 'add':
+                item.setdefault('added', {'is': PLAINLY[item['status']]})
             item['thread_id'], item['event_id'] = item.get('was', (item['thread_id'], item['event_id']))
             if conversation:
                 try:
@@ -250,7 +266,7 @@ class Hub:
                         self.ipc.call('plugin_media_done', peer_id=conversation, reply_id=item['reply_id'])
                 except sink.Rejected:
                     pass
-            self.store.finish(item['reply_id'])
+            self.store.finish(item['reply_id'], item['status'])
 
     def files(self):
         """Gives the helper the files that devices asked for, and removes each once it is there."""
