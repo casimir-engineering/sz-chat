@@ -121,13 +121,14 @@ def _():
     click("openNotices")
     time.sleep(1.5)
     shown = lambda: find("notices").iface_value.CurrentValue
-    names = lambda: [(i.element_info.name or "") for i in find("noticeNames").descendants(control_type="ListItem") if i.is_visible()]
+    items = lambda: [i for i in parts(control_type="ListItem") if i.is_visible() and i.element_info.rectangle.width() > 0]
+    names = lambda: [i.element_info.name or "" for i in items()]
     first, some = shown(), names()
     shot("licenses")
     say("licenses, at first:", some[:12], "...", repr(first[:60]))
     right("a license is shown at once", bool(some) and first.startswith(some[0]))
     # With the mouse.
-    find("noticeNames").descendants(control_type="ListItem")[3].click_input()
+    items()[3].click_input()
     time.sleep(0.6)
     say("the fourth name:", some[3], "->", repr(shown()[:50]))
     right("the mouse chooses", shown().startswith(some[3]))

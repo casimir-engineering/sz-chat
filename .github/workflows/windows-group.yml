@@ -6,9 +6,9 @@ on:
 permissions:
   contents: read
   actions: read
-# Try 140851
+# Try 141437
 jobs:
-  spoken:
+  spokenfile:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -23,7 +23,17 @@ jobs:
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/spoken.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
+          python desktop/SZChat/windows/try/spoken.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p file
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-spoken, path: shots, retention-days: 3 }
+        with: { name: shots-spokenfile, path: shots, retention-days: 3 }
+  inno:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Get-ChildItem 'C:\Program Files (x86)\Inno Setup*' | ForEach-Object { $_.FullName; Get-ChildItem $_.FullName -File | Where-Object Name -match 'licen|ISCC' | ForEach-Object { "$($_.Length) $($_.Name) $($_.VersionInfo.ProductVersion)"; if ($_.Name -match 'licen') { Copy-Item $_.FullName out } } }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: inno, path: out, retention-days: 3 }

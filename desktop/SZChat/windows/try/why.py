@@ -1,36 +1,93 @@
-"""Why two people don't find each other: what each helper holds, and whether the host answers."""
+"""A linked app says why a message couldn't be sent, in few and in many words, under a short message.
+The connector of plugins/ can't say that yet, so its words are put in on the way.
 
-import base64
-import glob
+why.py <new installer> <helper> <folder>"""
+
+import ctypes
+import ctypes.wintypes
 import json
 import os
 import pathlib
-import socket
-import sqlite3
-import ssl
+import subprocess
 import sys
 import time
-import urllib.parse
 
-crates = pathlib.Path("stack/apps/pdf/portable/friends/core-rs/crates")
-listed = json.loads((crates / "szfriends-online/resources/bootstrap-hosts.json").read_text())["payload"]
-for count, url in enumerate(json.loads(base64.b64decode(listed + "=="))["hosts"][0]["urls"]):
-    host = urllib.parse.urlsplit(url).hostname
-    try:
-        began = time.monotonic()
-        with socket.create_connection((host, 443), 10) as plain, ssl.create_default_context().wrap_socket(plain, server_hostname=host) as s:
-            s.sendall(f"GET /v1 HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
-            print("host", count, s.version(), s.recv(12), round(time.monotonic() - began, 2), "s")
-    except OSError as error:
-        print("host", count, type(error).__name__)
-for home in [pathlib.Path(os.environ["LOCALAPPDATA"]) / "SZChat" / "Friends", *pathlib.Path(sys.argv[1]).glob("*/SZChat/Friends")]:
-    print(home, sorted(p.name for p in home.iterdir()))
-    for techniques in home.glob("online-*.json"):
-        print(techniques.name, techniques.stat().st_size)
-    for name in glob.glob(str(home / "*.sqlite*")) + glob.glob(str(home / "*.db")):
-        if name.endswith(("-wal", "-shm")):
-            continue
-        base = sqlite3.connect(f"file:{pathlib.Path(name).as_posix()}?mode=ro", uri=True)
-        print(name, base.execute("SELECT friends_id_state, name FROM profile").fetchall())
-        tables = [r[0] for r in base.execute("SELECT name FROM sqlite_master WHERE type='table'")]
-        print({t: n for t in tables if (n := base.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0])})
+new, helper, work = (pathlib.Path(a).resolve() for a in sys.argv[1:4])
+work.mkdir(parents=True, exist_ok=True)
+sys.argv = ["linked.py", str(helper), str(work)]
+subprocess.run([str(new), "/VERYSILENT", "/SUPPRESSMSGBOXES"])
+home = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Programs" / "SZ Chat"
+subprocess.Popen([str(home / "SZ Chat.exe")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+source = pathlib.Path(__file__).with_name("linked.py").read_text(encoding="utf-8")
+__file__ = str(pathlib.Path(__file__).with_name("linked.py"))
+import screen
+screen.window(60)
+time.sleep(12)
+exec(compile(source[:source.index('app = Connector.open(work / "demo")')], "linked.py", "exec"))
+from screen import parts
+
+began = time.monotonic()
+WHY = {"why": "The chat is closed.",
+       "why long": "This message is longer than Parlour allows for a chat like this one. Shorten it, or send it in two parts, and please wait a minute in between."}
+WHY["🙂"] = WHY["why long"]
+words = {}
+plain_result = friends_sink.send_result
+
+
+def with_words(ipc, recipient, item):
+    class Through:
+        def call(self, what, **more):
+            if item["status"] == "failed" and item["reply_id"] in words:
+                more["text"] = more["text"].replace('"status":"failed"', '"status":"failed","words":' + json.dumps(words[item["reply_id"]]))
+            return ipc.call(what, **more)
+    return plain_result(Through(), recipient, item)
+
+
+friends_sink.send_result = with_words
+
+
+def say(*what):
+    print(f"RESULT [{time.monotonic() - began:5.1f}]", *what, flush=True)
+
+
+def handle(action):
+    if action.kind != "message":
+        return
+    words[action.reply_id] = WHY.get(action.text, "")
+    time.sleep(2)
+    app.finish(action, "failed" if words[action.reply_id] else "sent")
+
+
+app = Connector.open(work / "demo")
+app.thread("max", title="Max", can_reply=True)
+app.publish("max", "1", thread="Max", sender="Max", can_reply=True, text="Hello", message_timestamp_ms=int(time.time() * 1000))
+threading.Thread(target=app.serve, args=(handle,), daemon=True).start()
+screen.chat("Max")
+find(text="Hello", seconds=60)
+for text in ("fine", "why", "why long", "🙂"):
+    click("composer")
+    if text.isascii():
+        screen.typed(text)
+    else:
+        subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value $env:CLIP"], env=dict(os.environ, CLIP=text), check=True)
+        keyboard.send_keys("^v")
+        time.sleep(0.5)
+    keyboard.send_keys("{ENTER}")
+    time.sleep(7)
+shot("wide")
+named = lambda: [p.element_info.name for p in parts() if p.is_visible() and "Not sent" in (p.element_info.name or "")]
+seen_ = named()
+say("said:", seen_)
+handle_ = screen.window().handle
+area = ctypes.wintypes.RECT()
+ctypes.windll.user32.GetWindowRect(handle_, ctypes.byref(area))
+ctypes.windll.user32.MoveWindow(handle_, area.left, area.top, 700, area.bottom - area.top, True)
+time.sleep(2)
+shot("narrow")
+ctypes.windll.user32.MoveWindow(handle_, area.left, area.top, 420, area.bottom - area.top, True)
+time.sleep(2)
+shot("narrowest")
+good = all(any(why in n for n in seen_) for why in WHY.values())
+say("all steps done" if good else "FAILED: the words aren't there")
+running.close()
+os._exit(0 if good else 1)
