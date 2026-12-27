@@ -88,9 +88,10 @@ final class DesktopCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         let scale = min(1,320/max(source.extent.width, source.extent.height))
         let scaled = source.transformed(by:CGAffineTransform(scaleX:-scale, y:scale))
         let thumbnail = previewContext.createCGImage(scaled,from:scaled.extent)
-        DispatchQueue.main.async { [weak self] in
+        // The slot is given back even when the camera is gone by then: macOS ends the app otherwise.
+        DispatchQueue.main.async { [weak self, previewSlot] in
+            defer { previewSlot.signal() }
             if let thumbnail { self?.preview?(thumbnail) }
-            self?.previewSlot.signal()
         }
     }
 
