@@ -1,8 +1,9 @@
 //! Whether the person's computer that runs a linked app's connector can be heard from here (plugins/PROTOCOL.md, **Is the
 //! link working?**). Looked at only while an app that shows it is in front. Never an old "ok": who stood still, or
-//! changed the network, asks again first. A message that just came in from the app says by itself that all of it works.
-//! Looking for it is no news for the first minute: a phone lets go of its connections at rest, so every return to the app
-//! begins with that, and mostly it takes a few seconds.
+//! changed the network, asks again first. That the computer answers is not enough for `ok`: its app has to have confirmed
+//! within the last minutes that messages come in (`notes.rs`). What isn't known yet is not told at all, for the first
+//! minute: a phone lets go of its connections at rest, so every return to the app begins with that, and mostly it takes a
+//! few seconds.
 use super::chats::{self, App};
 use super::*;
 use std::time::{Duration, Instant};
@@ -20,7 +21,7 @@ const WAITED: i64 = 5_000;
 const ASK_EVERY: Duration = Duration::from_secs(20);
 const ANSWER: Duration = Duration::from_secs(8);
 /// Ticks come every second: after such a gap this device slept.
-const SLEPT: i64 = 10_000;
+pub(super) const SLEPT: i64 = 10_000;
 /// Without a host for so long, this device itself has no Internet.
 const NO_INTERNET: i64 = 20_000;
 /// An app is told a newer sign of life at least this often, and the disk keeps it.
@@ -54,7 +55,8 @@ pub(in crate::service) struct Links {
 }
 
 impl Link {
-    /// `ok`, `starting`, `down`, or nothing to say. With it since when: the last sign of life, or since it is looked for.
+    /// `ok`: its computer answers. `quiet`: that isn't known yet. `starting`, `down`, or nothing to say. With it since
+    /// when: the last sign of life, or since it is looked for.
     /// `waits`: whether a message of the person's own waits for it.
     fn state(&self, now: i64, offline: bool, waits: impl Fn() -> bool) -> (&'static str, i64) {
         let since = self.heard.max(self.looking);
@@ -67,7 +69,7 @@ impl Link {
         } else if now - since > PATIENT || now - since > WAITED && waits() {
             ("starting", since)
         } else {
-            ("ok", since)
+            ("quiet", since)
         }
     }
 }
@@ -85,7 +87,12 @@ impl State {
             return;
         }
         if self.phone_in_background() {
-            return; // the gap says it when the app is back
+            // Nothing stands there when the app is back, not even for the moment until it is looked at again.
+            let links = self.connects.links.of.values_mut();
+            if links.fold(false, |shown, link| !std::mem::take(&mut link.told.0).is_empty() || shown) {
+                self.changed();
+            }
+            return;
         }
         let _ = self.link_look();
     }
@@ -137,9 +144,6 @@ impl State {
         let generation = self.routes.generation();
         let slept = links.at == 0 || !(0..=SLEPT).contains(&(now - links.at));
         let anew = slept || generation != links.generation;
-        if slept {
-            self.connects.notes.away();
-        }
         (links.at, links.generation) = (now, generation);
         links.no_host = if self.lacks_host() { links.no_host.or(Some(now)) } else { None };
         let offline = links.no_host.is_some_and(|at| now - at >= NO_INTERNET);
@@ -242,13 +246,17 @@ pub(super) fn describe(state: &State, builder: &SnapshotBuilder, list: &mut Valu
             }
         } else if link.told.0.is_empty() {
             continue;
-        } else {
-            // One from before it fell silent proves nothing. Later than an answer can take, it came another way.
-            let after = link.told.1 + (ASK_EVERY + ANSWER).as_millis() as i64;
-            if let Some(came) = came.filter(|came| link.told.0 == "ok" || *came > after) {
-                row = json!({"app_id":facts.id,"state":"ok","heard_ms":came.max(link.told.1)});
+        } else if matches!(link.told.0, "ok" | "quiet") {
+            if !notes::join(state, &facts.id, &mut row, came) {
+                continue;
             }
-            notes::join(state, &facts.id, &mut row, came);
+        } else {
+            // One from before it fell silent proves nothing. Later than an answer can take, it came another way: then
+            // nobody knows.
+            let after = link.told.1 + (ASK_EVERY + ANSWER).as_millis() as i64;
+            if came.is_some_and(|came| came > after) {
+                continue;
+            }
         }
         out.push(row);
     }

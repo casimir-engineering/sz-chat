@@ -310,10 +310,11 @@ pub(super) fn outgoing_copy(state_dir: &Path, source: &Path) -> Option<PathBuf> 
     inside.then(|| state_dir.join(parts[at..].iter().collect::<PathBuf>()))
 }
 
-/// The copies `transfer` was sent from, unless another message was sent from the same one.
+/// The copies `transfer` was sent from, unless another message was sent from the same one. Windows writes the path
+/// with backslashes.
 pub(super) fn unused_copy(conn: &rusqlite::Connection, transfer: &str) -> super::Result<Option<String>> {
     use rusqlite::OptionalExtension;
-    let sql = "SELECT source_path FROM transfers t WHERE transfer_id=?1 AND source_path LIKE '%/Outgoing/%'
+    let sql = "SELECT source_path FROM transfers t WHERE transfer_id=?1 AND replace(source_path,'\\','/') GLOB '*/Outgoing/*'
         AND NOT EXISTS(SELECT 1 FROM transfers o WHERE o.source_path=t.source_path AND o.transfer_id<>t.transfer_id)";
     Ok(conn.query_row(sql, [transfer], |r| r.get(0)).optional()?)
 }
@@ -321,7 +322,12 @@ pub(super) fn unused_copy(conn: &rusqlite::Connection, transfer: &str) -> super:
 /// Deletes private files a deletion left behind: nothing outside the state directory.
 pub(crate) fn delete_private(state_dir: &Path, files: impl IntoIterator<Item = PathBuf>) {
     for file in files {
-        let path = outgoing_copy(state_dir, &file).unwrap_or_else(|| state_dir.join(file));
+        let path = match outgoing_copy(state_dir, &file) {
+            Some(copy) => copy,
+            // A folder of that name somewhere else, among received files say, is the person's.
+            None if file.components().any(|p| p == std::path::Component::Normal(OUTGOING.as_ref())) => continue,
+            None => state_dir.join(file),
+        };
         if path.starts_with(state_dir) && !path.components().any(|p| p == std::path::Component::ParentDir) {
             let _ = fs::remove_file(&path);
             // Each copy has a folder of its own.

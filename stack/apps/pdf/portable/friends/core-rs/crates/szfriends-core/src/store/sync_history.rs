@@ -298,7 +298,7 @@ pub fn delete_history(conn: &Connection, state_dir: &Path, conversation: Option<
         }
         // The app's own copies of what was sent, unless another chat still shows one.
         let mut statement = conn.prepare(&format!(
-            "SELECT DISTINCT source_path FROM transfers t WHERE {files_of} AND source_path LIKE '%/Outgoing/%' AND (?1 IS NULL \
+            "SELECT DISTINCT source_path FROM transfers t WHERE {files_of} AND replace(source_path, '\\', '/') GLOB '*/Outgoing/*' AND (?1 IS NULL \
              OR NOT EXISTS (SELECT 1 FROM transfers o WHERE o.source_path = t.source_path AND o.conversation_id <> ?1))"
         ))?;
         for path in statement.query_map([conversation], |r| r.get::<_, String>(0))? {
