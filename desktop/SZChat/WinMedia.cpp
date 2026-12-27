@@ -113,6 +113,49 @@ public:
 
 };
 
+// Two quiet notes every three seconds while a call waits for the network. The same samples in every app.
+class Tone {
+public:
+	Tone() {
+		constexpr auto pi = 3.14159265358979323846;
+		constexpr auto level = 2000.;
+		constexpr auto edge = 720;
+		const auto note = [&](int from, int count, int pitch) {
+			for (auto i = 0; i != count; ++i) {
+				const auto closest = std::min(i, count - 1 - i);
+				const auto rise = closest >= edge ? 1. : .5 - .5 * std::cos(pi * closest / edge);
+				_notes[size_t(from + i)] = qint16(std::floor(level * rise * std::sin(2 * pi * pitch * i / kRate) + .5));
+			}
+		};
+		note(0, 5760, 620);
+		note(7680, 7680, 480);
+	}
+	void start() {
+		_at = 0;
+		_left = kFade;
+		_on = true;
+	}
+	// The rest fades, so that it doesn't click.
+	void stop() { _on = false; }
+	bool sounds() const { return _on || (_left && _at < int(_notes.size())); }
+	void add(qint16 *samples, size_t count) {
+		for (auto i = size_t(); i != count && sounds(); ++i) {
+			const auto value = _at < int(_notes.size()) ? _notes[size_t(_at)] * _left / kFade : 0;
+			samples[i] = qint16(std::clamp(samples[i] + value, -32768, 32767));
+			_at = (_at + 1) % (kRate * 3);
+			if (!_on) --_left;
+		}
+	}
+
+private:
+	static constexpr auto kFade = kRate / 100;
+	std::array<qint16, 15360> _notes = {};
+	int _at = 0;
+	int _left = 0;
+	bool _on = false;
+
+};
+
 } // namespace
 
 struct ChatMedia::State {
@@ -277,14 +320,32 @@ struct ChatMedia::State {
 					std::copy_n(received.begin(), have, samples);
 					std::fill(samples + have, samples + room, qint16());
 					received.erase(received.begin(), received.begin() + have);
+					tone.add(samples, room);
 				}
 				if (FAILED(writer->ReleaseBuffer(room, 0))) break;
 			}
 			Sleep(5);
 		}
+		if (stopping) quiet(client.Get(), writer.Get(), size);
 		--running;
 		client->Stop();
 		return true;
+	}
+
+	// The call is over in the middle of a note: its last 10 ms, and what the device still has.
+	void quiet(IAudioClient *client, IAudioRenderClient *writer, UINT32 size) {
+		const auto lock = std::scoped_lock(mutex);
+		tone.stop();
+		constexpr auto count = UINT32(kRate / 100);
+		auto waiting = UINT32();
+		BYTE *data = nullptr;
+		if (!tone.sounds() || FAILED(client->GetCurrentPadding(&waiting)) || size - waiting < count
+			|| FAILED(writer->GetBuffer(count, &data))) return;
+		const auto samples = reinterpret_cast<qint16*>(data);
+		std::fill(samples, samples + count, qint16());
+		tone.add(samples, count);
+		if (FAILED(writer->ReleaseBuffer(count, 0))) return;
+		for (auto i = 0; i != 12 && SUCCEEDED(client->GetCurrentPadding(&waiting)) && waiting; ++i) Sleep(5);
 	}
 
 	ChatMedia *owner;
@@ -293,6 +354,8 @@ struct ChatMedia::State {
 	std::mutex mutex;
 	std::deque<qint16> recorded;
 	std::deque<qint16> received;
+	Tone tone;
+	bool interrupted = false;
 	bool muted = false;
 	std::atomic<int> running = 0;
 	std::atomic<bool> stopping = false;
@@ -360,7 +423,12 @@ QJsonObject ChatMedia::poll() {
 
 void ChatMedia::receive(const QJsonObject &response) {
 	const auto packets = response["audio"].toArray();
+	const auto interrupted = response["interrupted"].toBool() && !response["conference"].toBool();
 	const auto lock = std::scoped_lock(_state->mutex);
+	// Their sound is back before the library says so. Then the tone stays off until the network goes again.
+	if (interrupted && !_state->interrupted && packets.isEmpty()) _state->tone.start();
+	else if (!interrupted || !packets.isEmpty()) _state->tone.stop();
+	_state->interrupted = interrupted;
 	for (auto i = std::max(qsizetype(0), packets.size() - 5); i < packets.size(); ++i) {
 		const auto bytes = QByteArray::fromBase64(packets[i].toString().toLatin1());
 		if (bytes.size() != kBytes || _state->received.size() >= kSamples * 5) continue;
