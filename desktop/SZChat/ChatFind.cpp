@@ -201,7 +201,8 @@ void LongCombo::showPopup() {
 	for (auto i = 0; i < count(); ++i) {
 		choices.append({ QString::number(i), itemText(i), true, i == currentIndex() });
 	}
-	pickFrom(this, mapToGlobal(QPoint(0, height())), width(), choices, [this, guard = QPointer<QWidget>(this)](QString id) {
+	// Below the window: a list that belongs to the field itself gets no background from the style.
+	pickFrom(window(), mapToGlobal(QPoint(0, height())), width(), choices, [this, guard = QPointer<QWidget>(this)](QString id) {
 		if (!guard) return;
 		setCurrentIndex(id.toInt());
 		if (guard) Q_EMIT activated(id.toInt());
