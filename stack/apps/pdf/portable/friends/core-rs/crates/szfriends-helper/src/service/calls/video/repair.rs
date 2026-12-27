@@ -272,6 +272,11 @@ impl Rx {
             self.deliver(image, IN_A_ROW + 4);
         }
     }
+    /// So many pictures are not whole, and so many of their parts are missing.
+    pub(super) fn open(&self) -> (usize, usize) {
+        let left = |l: &Lane| (l.parts.len(), l.parts.values().map(|p| p.batch.left).sum());
+        self.lane.as_ref().map_or((0, 0), left)
+    }
     /// Whether the front picture's moment has come.
     pub(super) fn due(&self) -> bool {
         let taken = self.ready.front().and_then(|(image, _)| image.taken);

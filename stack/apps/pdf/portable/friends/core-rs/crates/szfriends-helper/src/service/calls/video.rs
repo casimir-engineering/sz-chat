@@ -7,6 +7,7 @@ pub(super) use gallery::TILE;
 pub(super) mod focus;
 mod rate;
 mod repair;
+mod stops;
 mod tx;
 use super::{udp, Call, Phase, State};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -383,6 +384,8 @@ pub(super) struct Video {
     born: Born,
     /// Their app said that it takes no pictures.
     refuses: bool,
+    seen: stops::Flow,
+    given: stops::Flow,
 }
 struct Born(Instant);
 impl Default for Born {
@@ -654,6 +657,7 @@ impl State {
                 self.video_control(call, step, bytes)
             }
         });
+        video.watch_stops(call, self.call_display_route(call), v, out);
         if call.line.gone() {
             out["video_refused"] = json!(false);
         }
