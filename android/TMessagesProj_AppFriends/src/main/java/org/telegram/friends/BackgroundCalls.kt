@@ -347,6 +347,7 @@ internal object BackgroundCalls {
     fun networkTurned(context: Context, done: () -> Unit) {
         work(context) { Quiet.fetch() }
         if (Quiet.tries(context)) testing(context) { Quiet.attempt(context) }
+        if (PushWake.due(context)) testing(context) { PushWake.attempt(context) }
         scope.launch {
             delay(5_000) // Until the errand has taken over.
             done()

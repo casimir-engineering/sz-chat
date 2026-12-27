@@ -643,7 +643,7 @@ private fun MessengerScreens() {
                             folders, { page = Page.Folders(account, current, it) }, { launchAssistant(current, it) },
                             groupList, plugins, { page = Page.NewGroup(account) },
                             { id, target -> page = Page.Group(account, id, target) },
-                            { page = Page.FriendsSee(current) },
+                            { page = Page.FriendsSee(current) }, { page = Page.Notifications },
                             { connecting = it }, { ref ->
                                 val id = ref.substringAfter(':')
                                 page = when {

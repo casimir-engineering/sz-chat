@@ -3,11 +3,22 @@ package org.telegram.friends
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger as Line
 import android.os.PowerManager
+import android.os.RemoteException
 import android.os.UserManager
 import android.util.Base64
 import android.util.Log
@@ -15,8 +26,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import app.shenzhen.friends.plugin.FriendsException
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.math.BigInteger
@@ -44,6 +57,7 @@ import javax.crypto.spec.SecretKeySpec
 private const val PLAY = "com.google.android.gms"
 private const val CAPABILITY = "push.wake.v1"
 private const val FRESH = 24 * 3600_000L
+private const val MINUTE = 60_000L
 
 private fun encode(bytes: ByteArray) =
     Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
@@ -145,6 +159,21 @@ private class Registration(private val prefs: SharedPreferences) {
 
     fun setToken(token: String) = prefs.edit(commit = true) { putString("token", token) }
 
+    /** Why the last attempt failed and on which network, how many did in a row, and when the first and the last were. */
+    val why: String? get() = prefs.getString("why", null)
+    val fails: Int get() = prefs.getInt("fails", 0)
+    val failing: Long get() = prefs.getLong("why_from", 0)
+    val failed: Long get() = prefs.getLong("why_at", 0)
+    val failedOn: String? get() = prefs.getString("why_on", null)
+
+    fun failed(why: String, network: String) = prefs.edit {
+        val now = System.currentTimeMillis()
+        if (fails == 0) putLong("why_from", now)
+        putString("why", why).putString("why_on", network).putLong("why_at", now).putInt("fails", fails + 1)
+    }
+
+    fun worked() { if (fails > 0) prefs.edit { remove("why").remove("why_on").remove("why_at").remove("why_from").remove("fails") } }
+
     val reached: Boolean get() = !prefs.getString("seen", null).isNullOrEmpty()
 
     /** False for an event this phone acted on before, also in an earlier process. */
@@ -169,12 +198,26 @@ internal object PushWake {
     private fun registration(context: Context) =
         Registration(context.getSharedPreferences("push_wake", Context.MODE_PRIVATE))
 
-    private var play: Boolean? = null
-    fun supported(context: Context) = play ?: try {
+    /** Asked each time: the person can switch Google's services on or off while the app runs. */
+    fun supported(context: Context) = play(context) == true
+
+    /** False: switched off. Null: not on this phone. */
+    private fun play(context: Context): Boolean? = try {
         context.packageManager.getApplicationInfo(PLAY, 0).enabled
     } catch (_: PackageManager.NameNotFoundException) {
-        false
-    }.also { play = it }
+        null
+    }
+
+    enum class Without { ABSENT, OFF, UNREACHED }
+
+    /** Why no push can come to this phone. Null where one can, or where that is still being found out. */
+    fun without(context: Context): Without? = when (play(context)) {
+        null -> Without.ABSENT
+        false -> Without.OFF
+        else -> registration(context).run {
+            Without.UNREACHED.takeIf { !known && fails >= 3 && failed - failing > 10 * MINUTE && why?.startsWith("google") == true }
+        }
+    }
 
     /** A call reaches this phone even when Android has stopped the app. */
     fun active(context: Context) = supported(context) && registration(context).run { known && token != null }
@@ -189,58 +232,123 @@ internal object PushWake {
     /** [account] null: nothing is known yet, so nothing changes. */
     fun update(context: Context, account: String?) {
         if (account == null) return
-        if (!supported(context)) { missing = true; return }
+        if (!supported(context)) {
+            missing = true
+            job?.cancel()
+            job = null
+            return
+        }
         val next = Wanted(account, IncomingNotifications.canNotify(context))
         if ((next == wanted && job != null) || CAPABILITY !in FriendsHost.helperCapabilities()) return
         wanted = next
         job?.cancel()
         val app = context.applicationContext
+        val local = registration(app)
+        if (!local.known) follow(app)
         job = scope.launch {
             // The host may be out of reach for hours. Try sooner after a change, then rarely.
             var wait = 2_000L
             while (true) {
-                val done = try {
+                asking = coroutineContext.job
+                // It may change meanwhile, and the new one deserves an attempt of its own.
+                val network = Quiet.network(app)
+                val why = try {
                     synchronize(app, next)
                 } catch (e: TimeoutCancellationException) {
-                    false
+                    "host: no answer"
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (BuildConfig.DEBUG) Log.w("SZChat.Push", "Registration failed", e)
-                    false
+                    "host: " + ((e as? FriendsException)?.code ?: e.javaClass.simpleName)
+                } finally {
+                    if (asking === coroutineContext.job) asking = null
                 }
+                if (why == null) local.worked() else local.failed(why, network)
+                if (BuildConfig.DEBUG) Log.i("SZChat.Push", why ?: "registered")
+                rounds.value++
+                val done = why == null
                 delay(if (done) FRESH else wait)
                 wait = if (done) 2_000L else minOf(wait * 2, 15 * 60_000L)
             }
         }
     }
 
-    /** The host connection came back or the person opened the app: no reason to wait out a retry. */
-    fun retry(context: Context) {
+    private var asking: Job? = null
+    private val rounds = MutableStateFlow(0)
+
+    /**
+     * The network changed or the person opened the app: no reason to wait out a retry. [again]: also with an address
+     * that worked once, as Google or the host may have dropped it.
+     */
+    fun retry(context: Context, again: Boolean = false) {
         val now = wanted ?: return
-        if (registration(context).known) return
+        if (asking != null || !again && registration(context).known) return
         wanted = null
         update(context, now.account)
     }
 
-    private suspend fun synchronize(context: Context, wanted: Wanted): Boolean {
+    /**
+     * Without an address, and time to wake the phone for the next attempt: on another network at once, on the same one
+     * rarer the longer it has been in vain.
+     */
+    fun due(context: Context) = supported(context) && Quiet.online(context) && registration(context).run {
+        !known && account != null && (Quiet.network(context) != failedOn || (System.currentTimeMillis() - failed).let {
+            it < 0 || it >= ((failed - failing) / 2).coerceIn(2 * MINUTE, 6 * 60 * MINUTE) })
+    }
+
+    /** Ends with the next attempt, or with the one that goes on. */
+    suspend fun attempt(context: Context) {
+        val before = rounds.value
+        retry(context)
+        rounds.first { it != before }
+    }
+
+    private var following: ConnectivityManager.NetworkCallback? = null
+
+    /** Until there is an address, every new network is a new chance. */
+    private fun follow(context: Context) {
+        if (following != null) return
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            // Called for the present one at once: that attempt goes on already.
+            private var first = manager.activeNetwork != null
+            override fun onAvailable(network: Network) {
+                scope.launch {
+                    if (registration(context).known) {
+                        if (following != null) manager.unregisterNetworkCallback(requireNotNull(following))
+                        following = null
+                    } else if (!first) {
+                        delay(3_000) // A VPN needs a moment, too.
+                        retry(context)
+                    }
+                    first = false
+                }
+            }
+        }
+        following = callback
+        manager.registerDefaultNetworkCallback(callback)
+    }
+
+    /** Null once the host has confirmed the present address, otherwise what stood in the way. */
+    private suspend fun synchronize(context: Context, wanted: Wanted): String? {
         FriendsHost.ready.first { it }
         val local = registration(context)
         val hostKey = FriendsHost.call("push_key", timeoutMs = 5_000).optString("key")
-        if (hostKey.length !in 80..100) return false
+        if (hostKey.length !in 80..100) return "host: not connected"
         if (!local.matches(wanted.account, hostKey)) local.create(wanted.account, hostKey)
         // Google can retire an address at any time and tells only the sender. Use the known one right away, then ask
         // for the current one each time the app starts and daily.
         val known = local.token
         if (known != null) register(local, wanted)
+        refusal = null
         val token = requestToken(context, local)
         missing = token == null && known == null
-        if (token == null) return false
+        if (token == null) return "google: " + (refusal ?: "no answer")
         if (token != known) {
             local.setToken(token)
             register(local, wanted)
         }
-        return true
+        return null
     }
 
     private suspend fun register(local: Registration, wanted: Wanted) {
@@ -257,34 +365,93 @@ internal object PushWake {
         local.known = true
     }
 
+    private fun request(context: Context, local: Registration) = Bundle().apply {
+        putParcelable("app", PendingIntent.getBroadcast(context, 0, Intent().setPackage(context.packageName), PendingIntent.FLAG_IMMUTABLE))
+        putString("scope", "GCM")
+        putString("sender", local.hostKey)
+        putString("subscription", local.hostKey)
+        putString("X-subscription", local.hostKey)
+        putString("subtype", "wp:" + local.channel)
+        putString("X-subtype", "wp:" + local.channel)
+        putString("kid", "0:" + local.channel)
+    }
+
+    /**
+     * Some phones put Play services to sleep, and then no broadcast reaches them. Like Google's own library, this binds
+     * to them, which starts them. Without an answer to the broadcast, it asks over that line as well.
+     */
     private suspend fun requestToken(context: Context, local: Registration): String? {
-        val reply = CompletableDeferred<String?>()
+        var reply = CompletableDeferred<String?>()
         answer = reply
-        val identity = PendingIntent.getBroadcast(context, 0, Intent().setPackage(context.packageName),
-            PendingIntent.FLAG_IMMUTABLE)
-        context.sendBroadcast(Intent("com.google.iid.TOKEN_REQUEST").setPackage(PLAY)
-            .putExtra("app", identity)
-            .putExtra("scope", "GCM")
-            .putExtra("sender", local.hostKey)
-            .putExtra("subscription", local.hostKey)
-            .putExtra("X-subscription", local.hostKey)
-            .putExtra("subtype", "wp:" + local.channel)
-            .putExtra("X-subtype", "wp:" + local.channel)
-            .putExtra("kid", "0:" + local.channel))
-        return try {
-            withTimeoutOrNull(30_000) { reply.await() }
+        val line = CompletableDeferred<Line?>()
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, service: IBinder) { line.complete(Line(service)) }
+            override fun onNullBinding(name: ComponentName) { line.complete(null) }
+            override fun onServiceDisconnected(name: ComponentName) = Unit
+        }
+        val bound = try {
+            context.bindService(Intent("com.google.android.c2dm.intent.REGISTER").setPackage(PLAY), connection, Context.BIND_AUTO_CREATE)
+        } catch (_: SecurityException) {
+            false
+        }
+        try {
+            if (!bound) line.complete(null)
+            val direct = withTimeoutOrNull(5_000) { line.await() }
+            val request = request(context, local)
+            context.sendBroadcast(Intent("com.google.iid.TOKEN_REQUEST").setPackage(PLAY)
+                .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES).putExtras(request))
+            withTimeoutOrNull(12_000) { reply.await() }?.let { return it }
+            if (direct == null) refusal = refusal ?: "not reached"
+            else {
+                reply = CompletableDeferred()
+                answer = reply
+                val channel = local.channel
+                val back = Line(Handler(Looper.getMainLooper()) { message ->
+                    registered(context, Intent().putExtras(message.data.getBundle("data") ?: Bundle()), channel)
+                    true
+                })
+                direct.send(Message.obtain().apply {
+                    what = 1
+                    arg1 = 1
+                    replyTo = back
+                    data = Bundle().apply {
+                        putBoolean("oneWay", false)
+                        putString("pkg", context.packageName)
+                        putBundle("data", request)
+                    }
+                })
+                return withTimeoutOrNull(40_000) { reply.await() }
+            }
+            return null
+        } catch (_: RemoteException) {
+            refusal = refusal ?: "line lost"
+            return null
         } finally {
             if (answer === reply) answer = null
+            // Android may keep one that it refused, too.
+            try { context.unbindService(connection) } catch (_: IllegalArgumentException) { }
         }
     }
 
-    internal fun registered(context: Context, intent: Intent) {
+    /** Google's word for why there is no address. */
+    private var refusal: String? = null
+
+    /** [direct]: the channel asked for over the line of that very request, where the answer may come without our kid. */
+    internal fun registered(context: Context, intent: Intent, direct: String? = null) {
         // Our own kid from the request, a colon, then the address. An answer to an older request is not ours.
-        val prefix = "0:" + registration(context).channel + ":"
-        val token = intent.getStringExtra("registration_id")?.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)
+        val local = registration(context)
+        if (direct != null && direct != local.channel) return
+        val prefix = "0:" + local.channel + ":"
+        val token = intent.getStringExtra("registration_id")?.takeIf { direct != null || it.startsWith(prefix) }?.removePrefix(prefix)
             ?.takeIf { Regex("[A-Za-z0-9_:-]{32,1024}").matches(it) }
-        if (token == null && BuildConfig.DEBUG) Log.w("SZChat.Push", "No address: " + intent.getStringExtra("error"))
-        answer?.complete(token)
+        if (token == null) refusal = intent.getStringExtra("error")?.takeLast(60) ?: "unknown answer"
+        val waiting = answer
+        if (waiting != null) waiting.complete(token)
+        else if (token != null && !local.known) {
+            // Slow, but here: the next attempt begins with it, also in an app that only this answer has started.
+            local.setToken(token)
+            BackgroundCalls.testing(context) { attempt(context) }
+        }
     }
 
     internal fun received(context: Context, intent: Intent) {

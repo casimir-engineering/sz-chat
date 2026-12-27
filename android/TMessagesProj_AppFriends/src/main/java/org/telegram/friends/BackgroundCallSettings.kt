@@ -16,11 +16,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.delay
 
 private fun open(activity: Activity, intent: Intent, fallback: String) = try {
     activity.startActivity(intent)
@@ -67,6 +69,41 @@ private fun HideConnection(close: () -> Unit) {
         dismissButton = { TextButton(onClick = close) { Text("Keep it") } })
 }
 
+/** Over the list of chats, until the person has answered. Never again after that. */
+@Composable
+internal fun LateMessages(help: () -> Unit) {
+    val context = LocalContext.current
+    var shown by remember { mutableStateOf(Quiet.tell(context)) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(10_000)
+            shown = Quiet.tell(context)
+        }
+    }
+    if (!shown) return
+    fun answered() { Quiet.told(context); shown = false }
+    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 4.dp)) {
+            Text("New messages may arrive late while SZ Chat is closed.", Modifier.padding(end = 8.dp), fontSize = 16.sp)
+            Row(Modifier.align(Alignment.End)) {
+                TextButton(::answered) { Text("Not now") }
+                TextButton({ answered(); help() }) { Text("See what helps") }
+            }
+        }
+    }
+}
+
+private fun words(standing: Quiet.Standing) = when (standing) {
+    Quiet.Standing.CONNECTED -> "New messages arrive right away, because SZ Chat stays connected."
+    Quiet.Standing.PROMPT -> "New messages arrive right away."
+    Quiet.Standing.TRYING -> "SZ Chat is still finding out whether new messages arrive right away on this phone."
+    Quiet.Standing.ABSENT -> "New messages may arrive late, because this phone has no Google Play services. Staying connected helps, see below."
+    Quiet.Standing.OFF -> "New messages may arrive late, because Google Play services are turned off on this phone. Turn them on in your phone’s settings, or let SZ Chat stay connected, see below."
+    Quiet.Standing.UNREACHED -> "New messages may arrive late, because Google’s notification service isn’t working on this phone right now. SZ Chat keeps trying. Until then, staying connected helps, see below."
+    Quiet.Standing.HELD -> "New messages may arrive late, because your phone holds them back. What helps is below."
+    Quiet.Standing.LOST -> "New messages may arrive late, because Google’s notification service isn’t working on this phone right now. SZ Chat keeps trying."
+}
+
 @Composable
 internal fun BackgroundSettings() {
     val activity = LocalActivity.current as? MainActivity ?: return
@@ -91,6 +128,17 @@ internal fun BackgroundSettings() {
     }
     // Only where messages did not come by themselves: nobody has to change anything on a phone where they do.
     val held = remember { Quiet.held(activity) }
+    var standing by remember { mutableStateOf(Quiet.standing(activity)) }
+    LaunchedEffect(always) {
+        while (true) {
+            standing = Quiet.standing(activity)
+            delay(3_000)
+        }
+    }
+    if (allowed) Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 13.dp)) {
+        Text("While SZ Chat is closed", fontSize = 17.sp)
+        Text(words(standing), Modifier.padding(top = 2.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+    }
     if (held && restricted) Needed("Let SZ Chat run in the background", if (possible)
         "Messages and calls then reach you more reliably while the phone sleeps."
         else "Otherwise messages may only arrive when you pick the phone up.") { askToRunAsleep(activity) }

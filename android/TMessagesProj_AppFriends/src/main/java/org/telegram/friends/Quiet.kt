@@ -104,6 +104,29 @@ internal object Quiet {
     /** Messages waited here until the person opened the app, or no push arrives: the settings show what may help. */
     fun held(context: Context) = prefs(context).getBoolean("held", false) || unreached(context)
 
+    /** What the person can count on while the app is closed. */
+    enum class Standing { CONNECTED, PROMPT, TRYING, ABSENT, OFF, UNREACHED, HELD, LOST }
+
+    fun standing(context: Context): Standing = when {
+        always(context) -> Standing.CONNECTED
+        PushWake.without(context) != null -> when (requireNotNull(PushWake.without(context))) {
+            PushWake.Without.ABSENT -> Standing.ABSENT
+            PushWake.Without.OFF -> Standing.OFF
+            PushWake.Without.UNREACHED -> Standing.UNREACHED
+        }
+        lost(context) -> Standing.LOST
+        prefs(context).getBoolean("held", false) -> Standing.HELD
+        !possible(context) -> Standing.TRYING
+        proven(context) -> Standing.PROMPT
+        unreached(context) -> Standing.HELD
+        else -> Standing.TRYING
+    }
+
+    /** Told once, when nothing suggests that it changes by itself. */
+    fun tell(context: Context) = !prefs(context).getBoolean("told", false) &&
+        standing(context) in setOf(Standing.ABSENT, Standing.OFF, Standing.UNREACHED, Standing.HELD)
+    fun told(context: Context) = prefs(context).edit { putBoolean("told", true) }
+
     private var testing = false
     private fun doubts(context: Context) = prefs(context).contains("doubt")
 
@@ -117,7 +140,10 @@ internal object Quiet {
         testing = true
         try {
             // Asked anew, as the network may be a better one.
-            if (lost(context)) return requested(context)
+            if (lost(context)) {
+                PushWake.retry(context, again = true)
+                return requested(context)
+            }
             repeat(2) {
                 val from = now()
                 if (!requested(context)) return false
@@ -135,6 +161,8 @@ internal object Quiet {
             } else {
                 prefs(context).edit { putLong("lost", now()); remove("doubt"); putInt("asks", 1) }
                 log("pushes don't get through")
+                // Google or the host may have dropped this phone's address.
+                PushWake.retry(context, again = true)
             }
             return true
         } finally {
@@ -158,7 +186,7 @@ internal object Quiet {
         since(maxOf(getLong("came", 0), getLong("asked", 0))) > 3 * 60 * MINUTE }
 
     // Its number is a new one with every connection, so another Wi-Fi counts too.
-    private fun network(context: Context) =
+    fun network(context: Context) =
         "${vpn(context)} ${context.getSystemService(ConnectivityManager::class.java)?.activeNetwork?.networkHandle}"
 
     /** Time to try whether pushes get through: another way to the Internet, or none came for hours. */
@@ -280,6 +308,8 @@ internal object Quiet {
     } catch (_: ReflectiveOperationException) {
         null
     }
+
+    fun online(context: Context) = vpn(context) != null
 
     /** With a VPN or without, or null without the Internet. */
     private fun vpn(context: Context): Boolean? {
