@@ -64,7 +64,10 @@ screen.typed("half a thought")
 time.sleep(2)
 shot("in-90")
 before = digest()
-print("RESULT installer over the running 90:", subprocess.run([str(over), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"], timeout=300).returncode, before, "->", digest(), flush=True)
+# As the app does it: it starts the installer and goes; the installer waits for that.
+setup = subprocess.Popen([str(over), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"])
+subprocess.run([str(exe), "--quit"], timeout=60)
+print("RESULT installer over 90:", setup.wait(timeout=300), before, "->", digest(), flush=True)
 must("another program now:", digest() != before)
 must("the window comes back by itself after:", until(lambda: bool(screen.windows()), 30))
 if not screen.windows():
