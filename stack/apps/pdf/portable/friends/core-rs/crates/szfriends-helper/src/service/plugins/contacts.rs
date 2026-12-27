@@ -1,5 +1,6 @@
 //! The people of a linked app (PROTOCOL.md § Contacts of a linked app): those on its own contact list, which it sends
-//! as the members of [`CONTACTS`], or for an app that sends none, those of its chats of two.
+//! as the members of [`CONTACTS`], or for an app that sends none, those of its chats of two. And how a chat with one of
+//! them, or with a member of a group, is started.
 use super::chats::{act, unknown, App};
 use super::*;
 use std::collections::{HashMap, HashSet};
@@ -17,9 +18,11 @@ const STARTED_WITHIN: i64 = 180_000;
 // Version 6: whether somebody can be written to for the first time.
 pub(super) const START: &str = "ALTER TABLE szp_members ADD COLUMN start INTEGER NOT NULL DEFAULT 0;";
 
-struct Contact {
+pub(super) struct Contact {
     id: String,
-    name: String,
+    /// Where the app names them: [`CONTACTS`], or a group.
+    listed: String,
+    pub(super) name: String,
     picture: String,
     /// The chat with them, if there is one, also one that was deleted here.
     chat: Option<String>,
@@ -62,8 +65,8 @@ impl Chats {
     }
 }
 
-/// Everybody on the list, or one of them.
-fn contacts(c: &Connection, app: &str, only: Option<&str>) -> Result<Vec<Contact>> {
+/// Everybody on the app's own list ([`CONTACTS`]) or in a group, or one of them.
+fn contacts(c: &Connection, app: &str, listed: &str, only: Option<&str>) -> Result<Vec<Contact>> {
     let chats = Chats::new(c, app)?;
     let mut q = c
         .prepare(
@@ -72,7 +75,7 @@ fn contacts(c: &Connection, app: &str, only: Option<&str>) -> Result<Vec<Contact
         )
         .map_err(internal)?;
     let found = q
-        .query_map(params![app, CONTACTS, only], |r| {
+        .query_map(params![app, listed, only], |r| {
             let id: String = r.get(0)?;
             let said = Some(r.get::<_, String>(3)?).filter(|chat| chats.all.contains_key(chat));
             let chat = said.or_else(|| chats.with.get(&id).cloned());
@@ -84,6 +87,7 @@ fn contacts(c: &Connection, app: &str, only: Option<&str>) -> Result<Vec<Contact
                 ts: r.get(5)?,
                 chat,
                 id,
+                listed: listed.to_owned(),
             })
         })
         .and_then(Iterator::collect)
@@ -91,9 +95,23 @@ fn contacts(c: &Connection, app: &str, only: Option<&str>) -> Result<Vec<Contact
     found
 }
 
+/// Who `member` is where `thread` is the app's own list or a group: as on that list if they are on it, and as in the
+/// group if only that says how to write to them.
+pub(super) fn find(c: &Connection, app: &str, thread: &str, member: &str) -> Result<Option<Contact>> {
+    let known = contacts(c, app, CONTACTS, Some(member))?.pop();
+    if thread == CONTACTS || known.as_ref().is_some_and(|one| one.here || one.can_start()) {
+        return Ok(known);
+    }
+    let here = contacts(c, app, thread, Some(member))?.pop();
+    Ok(match (known, here) {
+        (Some(known), Some(here)) if here.can_start() => Some(Contact { name: known.name, ..here }),
+        (known, here) => known.or(here),
+    })
+}
+
 /// Whether "Message" leads somewhere for this one on the list.
 pub(super) fn can_message(c: &Connection, app: &str, member: &str) -> bool {
-    contacts(c, app, Some(member)).is_ok_and(|mut found| found.pop().is_some_and(|one| one.here || one.can_start()))
+    contacts(c, app, CONTACTS, Some(member)).is_ok_and(|mut found| found.pop().is_some_and(|one| one.here || one.can_start()))
 }
 
 /// Without a list: whom the app has a chat of two with.
@@ -107,6 +125,7 @@ fn from_chats(c: &Connection, app: &str) -> Result<Vec<Contact>> {
         let Some(head) = read.head(app, &thread)?.filter(|head| !head.group) else { continue };
         out.push(Contact {
             id: format!("chat:{thread}"),
+            listed: CONTACTS.to_owned(),
             name: head.title,
             picture: String::new(),
             chat: Some(thread),
@@ -122,7 +141,7 @@ fn from_chats(c: &Connection, app: &str) -> Result<Vec<Contact>> {
 pub(super) fn list(state: &State, app: &str, req: &Value, strings: &Strings) -> Answer {
     let c = state.store.connection();
     let given = exists(c, "SELECT 1 FROM szp_members WHERE app=?1 AND thread=?2", [app, CONTACTS])?;
-    let mut people = if given { contacts(c, app, None)? } else { from_chats(c, app)? };
+    let mut people = if given { contacts(c, app, CONTACTS, None)? } else { from_chats(c, app)? };
     let total = people.len();
     let ids: Option<HashSet<&str>> = match &req["ids"] {
         Value::Null => None,
@@ -179,12 +198,13 @@ fn started(state: &State, app: &str, one: &Contact) -> Result<(bool, Option<&'st
         .query_row(
             "SELECT ts,result FROM szp_actions WHERE app=?1 AND thread=?2 AND event=?3 AND outgoing=1 AND action='start'
             ORDER BY ts DESC,seq DESC LIMIT 1",
-            [app, CONTACTS, &one.id],
+            [app, &one.listed, &one.id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .map_err(internal)?;
-    let Some((at, result)) = last.filter(|_| !one.here) else { return Ok((false, None)) };
+    // With a chat, also one that was deleted here since, there is nothing to ask for.
+    let Some((at, result)) = last.filter(|_| one.chat.is_none()) else { return Ok((false, None)) };
     let late = now() - at > STARTED_WITHIN;
     Ok(match result.as_str() {
         // Until the app says something new about them.
@@ -199,11 +219,49 @@ fn started(state: &State, app: &str, one: &Contact) -> Result<(bool, Option<&'st
     })
 }
 
+/// For the profile of somebody whom there is no chat with: whether one can be started, or is on its way, or failed.
+pub(super) fn offer(state: &State, client: u64, app: &App, one: &Contact, out: &mut Value) -> Result<()> {
+    let (starting, failed) = started(state, &app.facts.id, one)?;
+    if starting {
+        out["starting"] = json!(true);
+    } else if one.can_start() && failed != Some("gone") {
+        out["can_start"] = json!(true);
+    }
+    if let Some(failed) = failed {
+        let builder = super::chats::builder_for(state, client);
+        out["error"] = json!(builder.linked_start_error(failed, &app.facts.name, &one.name));
+    }
+    Ok(())
+}
+
+/// `start_chat`, from the app's own list or from a group.
+pub(super) fn start(state: &mut State, app: &App, thread: &str, req: &Value) -> Answer {
+    let id = app.facts.id.as_str();
+    let nobody = || IntentError::field("not_found", "member_id");
+    let member = ident(req, "member_id").map_err(|_| nobody())?;
+    let one = find(state.store.connection(), id, thread, member)?.ok_or_else(nobody)?;
+    if let Some(chat) = &one.chat {
+        state
+            .store
+            .connection()
+            .execute("UPDATE szp_chats SET hidden=0 WHERE app=?1 AND thread=?2 AND hidden=1", [id, chat])
+            .map_err(internal)?;
+        state.changed();
+        return Ok(json!({"conversation_id":format!("{REF}{id}:{chat}")}));
+    }
+    let (starting, failed) = started(state, id, &one)?;
+    if !one.can_start() || failed == Some("gone") {
+        return Err(IntentError::new("unavailable"));
+    }
+    if !starting {
+        act(state, id, &one.listed, &one.id, "start", json!({}), &media::new_id())?;
+        state.changed();
+    }
+    Ok(json!({}))
+}
+
 /// The calls that name the list itself where others name a chat.
 pub(super) fn intent(state: &mut State, client: u64, kind: &str, app: &App, req: &Value) -> Answer {
-    let id = app.facts.id.as_str();
-    let member = ident(req, "member_id").map_err(|_| IntentError::field("not_found", "member_id"));
-    let one = |state: &State, member: &str| Ok(contacts(state.store.connection(), id, Some(member))?.pop());
     match kind {
         "person" => {
             let nowhere = LinkedChat { group: true, ..LinkedChat::default() };
@@ -212,42 +270,9 @@ pub(super) fn intent(state: &mut State, client: u64, kind: &str, app: &App, req:
                 // Their name in this list is no name in a group.
                 out.remove("group_name");
             }
-            let Some(one) = one(state, member?)? else { return Ok(out) };
-            if out["conversation_id"].is_null() {
-                let (starting, failed) = started(state, id, &one)?;
-                if starting {
-                    out["starting"] = json!(true);
-                } else if one.can_start() && failed != Some("gone") {
-                    out["can_start"] = json!(true);
-                }
-                if let Some(failed) = failed {
-                    let builder = super::chats::builder_for(state, client);
-                    out["error"] = json!(builder.linked_start_error(failed, &app.facts.name, &one.name));
-                }
-            }
             Ok(out)
         }
-        "start_chat" => {
-            let one = one(state, member?)?.ok_or_else(|| IntentError::field("not_found", "member_id"))?;
-            if let Some(chat) = &one.chat {
-                state
-                    .store
-                    .connection()
-                    .execute("UPDATE szp_chats SET hidden=0 WHERE app=?1 AND thread=?2 AND hidden=1", [id, chat])
-                    .map_err(internal)?;
-                state.changed();
-                return Ok(json!({"conversation_id":format!("{REF}{id}:{chat}")}));
-            }
-            let (starting, failed) = started(state, id, &one)?;
-            if !one.can_start() || failed == Some("gone") {
-                return Err(IntentError::new("unavailable"));
-            }
-            if !starting {
-                act(state, id, CONTACTS, &one.id, "start", json!({}), &media::new_id())?;
-                state.changed();
-            }
-            Ok(json!({}))
-        }
+        "start_chat" => start(state, app, CONTACTS, req),
         _ => Err(unknown()),
     }
 }

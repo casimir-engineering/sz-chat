@@ -376,6 +376,8 @@ impl Rate {
             self.until = Some(now + if known.is_some() { TRIP_WINDOW } else { TRIP_FIRST });
             (self.sure, self.empty, self.learned) = (known.is_some(), None, None);
             self.samples.clear();
+            // What the other path still confirms says nothing about this one.
+            (self.from, self.held) = (None, false);
         }
         if self.until.is_none_or(|until| now <= until) {
             return false;
