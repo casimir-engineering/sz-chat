@@ -306,7 +306,7 @@ void ChatWindow::State::renderDevices() {
 	const auto friends = str(obj(devices, "add"), "friends_id");
 	if (!friends.isEmpty()) {
 		rows->addWidget(label(tr("Link another device"), u"section"_q));
-		rows->addWidget(label(tr("On your other device, open SZ Chat and choose Use my existing profile, or Link a device on iPhone. Enter this Friends ID there, then approve the device here."),
+		rows->addWidget(label(tr("On your other device, open SZ Chat and go to Devices. On phones and tablets it is in Settings. Choose Use my existing profile, or Link a device on iPhone or iPad. Enter this Friends ID there, then approve the device here."),
 			u"meta"_q, true));
 		const auto line = new QWidget();
 		const auto place = new QHBoxLayout(line);

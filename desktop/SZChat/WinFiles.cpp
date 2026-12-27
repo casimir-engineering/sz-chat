@@ -6,6 +6,7 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QSettings>
 #include <QtCore/QStandardPaths>
+#include <QtGui/QColorSpace>
 #include <QtGui/QImageReader>
 #include <QtWidgets/QWidget>
 
@@ -80,6 +81,28 @@ WICBitmapTransformOptions turned(int orientation) {
 	}
 }
 
+// What the colors of a picture mean, if it says so. Phones’ photos do.
+QColorSpace colors(IWICImagingFactory *factory, IWICBitmapFrameDecode *frame) {
+	auto count = UINT();
+	if (FAILED(frame->GetColorContexts(0, nullptr, &count)) || !count || count > 8) return {};
+	auto kept = std::vector<ComPtr<IWICColorContext>>(count);
+	auto given = std::vector<IWICColorContext*>();
+	for (auto &one : kept) {
+		if (FAILED(factory->CreateColorContext(&one))) return {};
+		given.push_back(one.Get());
+	}
+	if (FAILED(frame->GetColorContexts(count, given.data(), &count))) return {};
+	for (const auto one : given) {
+		auto type = WICColorContextUninitialized;
+		auto size = UINT();
+		if (FAILED(one->GetType(&type)) || type != WICColorContextProfile
+			|| FAILED(one->GetProfileBytes(0, nullptr, &size)) || !size || size > 4 * 1024 * 1024) continue;
+		auto profile = QByteArray(qsizetype(size), Qt::Uninitialized);
+		if (SUCCEEDED(one->GetProfileBytes(size, reinterpret_cast<BYTE*>(profile.data()), &size))) return QColorSpace::fromIccProfile(profile);
+	}
+	return {};
+}
+
 QImage read(const QByteArray &bytes, int side, bool checked) {
 	auto factory = ComPtr<IWICImagingFactory>();
 	auto stream = ComPtr<IWICStream>();
@@ -128,6 +151,7 @@ QImage read(const QByteArray &bytes, int side, bool checked) {
 	auto result = QImage(int(width), int(height), QImage::Format_ARGB32_Premultiplied);
 	if (result.isNull() || FAILED(rotator->CopyPixels(nullptr, UINT(result.bytesPerLine()),
 			UINT(result.sizeInBytes()), result.bits()))) return {};
+	if (const auto space = colors(factory.Get(), frame.Get()); space.isValid()) result.setColorSpace(space);
 	return result;
 }
 

@@ -557,6 +557,7 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	if (folderDialog) folderDialog->done(QDialog::Rejected);
 	linking.busy = false;
 	callbacks.clear();
+	if (stickers.stop) stickers.stop(!keepDrafts);
 	placing = false; // Nobody answers any more.
 	nextPlaces.clear();
 	translation.quiet.clear();
@@ -658,6 +659,8 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	timedMute = sharedMute && capabilities.contains(u"chats.mute_until"_q);
 	book.listed = plugin.enabled && capabilities.contains(u"contacts.linked"_q);
 	stickers.supported = capabilities.contains(u"stickers"_q);
+	stickers.makes = stickers.supported && capabilities.contains(u"stickers.file"_q);
+	if (!stickers.stop) forgetMade();
 	checks.supported = capabilities.contains(u"compare"_q);
 	reach.supported = plugin.enabled && capabilities.contains(u"contacts.add"_q);
 	stickers.known = false;

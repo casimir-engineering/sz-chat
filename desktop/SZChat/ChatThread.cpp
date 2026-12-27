@@ -354,6 +354,8 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			options.info = supportsMesh && !linkedChat() && !handle.isEmpty();
 			options.remove = linkedChat();
 			options.react = can("react");
+			options.collects = stickers.supported;
+			options.makes = stickers.makes;
 			options.person = !choosing && !channelChat() && !senderKey(item).isEmpty();
 			if (channelChat()) {
 				if (!unsent(item)) options.mark = channelMark(item);
@@ -524,6 +526,7 @@ void ChatWindow::State::onMessageAction(
 	if (command == u"person") return showPerson(senderKey(item));
 	if (command == u"reply") return startReply(item);
 	if (command == u"sticker_add") return addSticker(str(item, "sticker_id"));
+	if (command == u"sticker_make") return makeStickers({ filePath(item) });
 	if (command == u"sticker_remove") return removeSticker(str(item, "sticker_id"));
 	if (command == u"copy") return copyItems({ handle });
 	if (command == u"copy_translation") {

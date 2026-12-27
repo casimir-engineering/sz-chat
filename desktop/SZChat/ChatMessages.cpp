@@ -113,6 +113,22 @@ ChatWindow::State::Photos ChatWindow::State::photosHere(const QString &key, cons
 			forward({ itemKey(items->value(shown)) });
 		} },
 	};
+	if (stickers.supported) {
+		const auto of = [=, this](const QString &shown) {
+			const auto now = itemWith(itemKey(items->value(shown)));
+			return now.isEmpty() ? items->value(shown) : now;
+		};
+		result.choices.append({ u"stickerPhoto"_q, tr("Add to stickers"), [=, this](QDialog *over, const QString &shown) {
+			const auto item = of(shown);
+			if (const auto own = ownSticker(item); !own.isEmpty()) removeSticker(own, over);
+			else if (const auto known = str(item, "sticker_id"); !known.isEmpty()) addSticker(known, over);
+			else makeStickers({ shown }, over);
+		}, [=, this](const QString &shown) {
+			const auto item = of(shown);
+			if (!ownSticker(item).isEmpty()) return tr("Remove from stickers");
+			return stickers.makes || !str(item, "sticker_id").isEmpty() ? tr("Add to stickers") : QString();
+		} });
+	}
 	return result;
 }
 

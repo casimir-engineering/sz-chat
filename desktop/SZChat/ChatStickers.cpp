@@ -170,11 +170,50 @@ private:
 
 };
 
+// The first place in the panel: makes new ones.
+class NewSticker final : public QAbstractButton {
+public:
+	NewSticker() {
+		setObjectName(u"newSticker"_q);
+		setAccessibleName(QObject::tr("New sticker"));
+		setToolTip(accessibleName());
+		setFocusPolicy(Qt::TabFocus);
+		setCursor(Qt::PointingHandCursor);
+		setFixedSize(kCell, kCell);
+	}
+
+private:
+	void paintEvent(QPaintEvent *) override {
+		auto p = QPainter(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		const auto dark = QColor(window()->property("surface").toString()).lightness() < 128;
+		const auto shade = dark ? 255 : 0;
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(shade, shade, shade, underMouse() || hasFocus() ? 34 : 18));
+		p.drawRoundedRect(rect().adjusted(st::unit, st::unit, -st::unit, -st::unit), st::gap, st::gap);
+		p.setPen(QPen(QColor(shade, shade, shade, 140), 2.5, Qt::SolidLine, Qt::RoundCap));
+		const auto middle = QRectF(rect()).center();
+		const auto arm = double(st::inset);
+		p.drawLine(middle - QPointF(arm, 0), middle + QPointF(arm, 0));
+		p.drawLine(middle - QPointF(0, arm), middle + QPointF(0, arm));
+	}
+	void enterEvent(QEnterEvent *) override { update(); }
+	void leaveEvent(QEvent *) override { update(); }
+
+};
+
 // Rows of stickers. One that is dragged moves the others out of its way.
 class StickerGrid final : public QWidget {
 public:
 	StickerGrid() {
 		ChatHide::plain(this);
+	}
+
+	// What always stays in the first place.
+	void setFirst(QWidget *first) {
+		first->setParent(this);
+		_first = 1;
+		arrange();
 	}
 
 	void add(StickerCell *cell, std::function<void(int)> moved) {
@@ -183,7 +222,7 @@ public:
 		if (moved) {
 			cell->drag = [=, this](QPoint point) {
 				const auto column = std::clamp(point.x() / kCell, 0, kAcross - 1);
-				const auto to = std::clamp(std::max(point.y(), 0) / kCell * kAcross + column, 0, int(_cells.size()) - 1);
+				const auto to = std::clamp(std::max(point.y(), 0) / kCell * kAcross + column - _first, 0, int(_cells.size()) - 1);
 				const auto from = int(_cells.indexOf(cell));
 				if (from == to) return;
 				_cells.move(from, to);
@@ -200,10 +239,12 @@ public:
 private:
 	void arrange(QWidget *except = nullptr) {
 		for (auto i = 0; i < _cells.size(); ++i) {
-			if (_cells[i] != except) _cells[i]->move(i % kAcross * kCell, i / kAcross * kCell);
+			if (_cells[i] != except) _cells[i]->move((i + _first) % kAcross * kCell, (i + _first) / kAcross * kCell);
 		}
-		setFixedSize(kAcross * kCell, (int(_cells.size()) + kAcross - 1) / kAcross * kCell);
+		setFixedSize(kAcross * kCell, (int(_cells.size()) + _first + kAcross - 1) / kAcross * kCell);
 	}
+
+	int _first = 0;
 
 	QList<StickerCell*> _cells;
 
@@ -247,16 +288,19 @@ void ChatWindow::State::changeStickers(const QString &command, const QJsonObject
 	});
 }
 
-void ChatWindow::State::addSticker(const QString &sticker) {
-	changeStickers(u"sticker_add"_q, {{ u"sticker_id"_q, sticker }}, tr("Couldn’t add the sticker. Try again."),
-		[this] { notify(tr("Added to your stickers")); });
+void ChatWindow::State::addSticker(const QString &sticker, QDialog *over) {
+	changeStickers(u"sticker_add"_q, {{ u"sticker_id"_q, sticker }}, tr("Couldn’t add the sticker. Try again."), [=, this, guard = QPointer<QDialog>(over)] {
+		if (guard) ChatPreview::say(guard, tr("Added to your stickers"));
+		else notify(tr("Added to your stickers"));
+	});
 }
 
-void ChatWindow::State::removeSticker(const QString &sticker) {
+void ChatWindow::State::removeSticker(const QString &sticker, QDialog *over) {
 	auto index = 0;
 	for (auto i = 0; i < stickers.list.size(); ++i) if (stickers.list[i][u"id"].toString() == sticker) index = i;
 	const auto failed = tr("Couldn’t remove the sticker. Try again.");
-	changeStickers(u"sticker_remove"_q, {{ u"sticker_id"_q, sticker }}, failed, [=, this] {
+	changeStickers(u"sticker_remove"_q, {{ u"sticker_id"_q, sticker }}, failed, [=, this, guard = QPointer<QDialog>(over)] {
+		if (guard) ChatPreview::say(guard, tr("Removed from your stickers"));
 		offer(tr("Removed from your stickers"), tr("Undo"), [=, this] {
 			changeStickers(u"sticker_add"_q, {{ u"sticker_id"_q, sticker }, { u"index"_q, index }}, tr("Couldn’t undo. Try again."));
 		});
@@ -390,10 +434,24 @@ void ChatWindow::State::showStickers() {
 		const auto position = scroll->verticalScrollBar()->value();
 		cells->clear();
 		clear(parts);
+		auto recent = QJsonArray();
+		for (const auto id : stickers.recent) {
+			for (const auto sticker : stickers.list) if (sticker[u"id"] == id) recent.append(sticker);
+		}
+		const auto maker = [&] {
+			const auto result = new NewSticker();
+			connect(result, &QAbstractButton::clicked, popup, [=, this] {
+				popup->close();
+				// Once the panel is gone: the dialog waits here for an answer.
+				QTimer::singleShot(0, this, [this] { chooseStickers(); });
+			});
+			return result;
+		};
 		const auto part = [&](const QString &title, const QJsonArray &some, bool own) {
 			if (some.isEmpty()) return;
 			parts->addWidget(label(title, u"meta"_q));
 			const auto grid = new StickerGrid();
+			if (stickers.makes && own == recent.isEmpty()) grid->setFirst(maker());
 			for (auto i = 0; i < some.size(); ++i) {
 				const auto sticker = some[i].toObject();
 				const auto key = str(sticker, "id");
@@ -408,18 +466,21 @@ void ChatWindow::State::showStickers() {
 			}
 			parts->addWidget(grid);
 		};
-		auto recent = QJsonArray();
-		for (const auto id : stickers.recent) {
-			for (const auto sticker : stickers.list) if (sticker[u"id"] == id) recent.append(sticker);
-		}
 		part(tr("Recent"), recent, false);
 		part(tr("My stickers"), stickers.list, true);
 		if (stickers.list.isEmpty()) {
-			const auto none = label(tr("Right-click a sticker in a chat and choose “Add to my stickers”. You’ll have it here on all your devices."), u"meta"_q, true);
+			if (stickers.makes) {
+				parts->addStretch(1);
+				parts->addWidget(maker(), 0, Qt::AlignCenter);
+			}
+			const auto none = label(stickers.makes
+				? tr("Make stickers from your photos and GIFs, or right-click a picture in a chat and choose “Add to stickers”. You’ll have them here on all your devices.")
+				: tr("Right-click a sticker in a chat and choose “Add to stickers”. You’ll have it here on all your devices."), u"meta"_q, true);
 			none->setObjectName(u"noStickers"_q);
 			none->setAlignment(Qt::AlignCenter);
 			none->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
-			parts->addWidget(none, 1);
+			parts->addWidget(none, stickers.makes ? 0 : 1);
+			if (stickers.makes) parts->addStretch(1);
 		} else {
 			parts->addStretch(1);
 		}
