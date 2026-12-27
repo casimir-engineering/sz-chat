@@ -56,7 +56,7 @@ pub(super) fn again(c: &Connection) -> Result<()> {
     if exists(c, "SELECT 1 FROM sqlite_temp_master WHERE name='szp_needs_read'", [])? {
         return Ok(());
     }
-    let carried = linked::carries(CARRIED);
+    let carried = linked::carries(&[CARRIED, adding::CARRIED].concat());
     c.execute_batch(&format!(
         "CREATE TEMP TABLE szp_needs_read(at INTEGER); INSERT OR IGNORE INTO szp_pending
         SELECT seq FROM messages WHERE seq>(SELECT coalesce(max(seq),0)-5000 FROM messages) AND cancelled=0 AND {carried}"

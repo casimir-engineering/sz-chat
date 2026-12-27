@@ -287,6 +287,7 @@ internal class DirectCalls(
                 catch (_: Exception) { fail("The microphone or audio output is unavailable.") }
             }
         }
+        if (before?.interrupted != next.interrupted) audio?.waiting(next.interrupted)
     }
 
     private fun allowed(request: DialRequest): Boolean {

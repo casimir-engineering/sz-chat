@@ -53,7 +53,7 @@ val uiSources by tasks.registering(Sync::class) {
         include("res/drawable/outline_profile_*_24.xml", "res/drawable/filled_profile_*_24.xml", "res/drawable/*_profile_photo.xml")
         include("res/drawable/outline_search_1_24.xml", "res/drawable-*/miniplayer_close.webp")
         include("res/drawable/send_plane_24.xml", "res/drawable/filled_fab_compose_32.xml", "res/drawable/settings_*.xml", "res/drawable-*/lock_round_shadow.9.png")
-        include("assets/day.attheme", "assets/night.attheme", "res/raw/default_pattern.svg")
+        include("assets/day.attheme", "assets/night.attheme", "assets/countries.txt", "res/raw/default_pattern.svg")
         for (icon in listOf("msg_view_file", "msg_shareout", "media_mute", "media_unmute", "msg_arrow_back", "msg_contacts", "msg_settings", "msg_edit", "msg_search", "msg_go_up", "msg_go_down",
                 "input_attach", "msg_send", "msg_addcontact", "ic_ab_other", "msg_reply_small", "input_reply", "group_edit", "msg_forward",
                 "msg_cancel", "msg_delete", "msg_retry", "msg_download", "input_mic", "input_done",
@@ -95,7 +95,7 @@ android {
         minSdk = 29
         targetSdk = 36
         testInstrumentationRunner = "org.telegram.friends.RoutePreviewTest"
-        versionCode = 101
+        versionCode = 102
         buildConfigField("boolean", "UPDATE_TEST", "false")
         buildConfigField("boolean", "UPDATE_ENABLED", "false")
         buildConfigField("String", "UPDATE_BASE", "\"https://github.com/casimir-engineering/sz-chat/releases/latest/download/\"")

@@ -502,6 +502,7 @@ impl State {
                 heard: now,
                 pulse: now,
                 moved: now,
+                line: gap::Line::new(false),
                 unconfirmed: false,
                 answered: None,
                 theirs: false,

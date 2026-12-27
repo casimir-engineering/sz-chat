@@ -49,6 +49,8 @@ final class DirectCalls: ObservableObject {
     var idleForRelay: Bool { current.state == .idle && !busy && pushInvite == nil }
     private var pushPolling = false
     private var refreshingPush = false
+    /// The connection is interrupted and nothing has been heard since: the tone runs, also after the sound had to start anew.
+    private var toneDue = false
     private var interrupted = false
     private var interruptedSince: TimeInterval = 0
     private var audioRecovery: DispatchWorkItem?
@@ -251,6 +253,9 @@ final class DirectCalls: ObservableObject {
     }
 
     private static let silent = "The sound didn’t start. Try calling again."
+    /// Why the other side or the connection ended a running call.
+    private static let endings = ["connection_lost":"The connection was lost. Try calling again.",
+                                  "no_sound":"The sound didn’t start on the other side. Try calling again."]
 
     /// iOS hands the sound over right after Answer, but not always. An app that takes it itself can get in the way of
     /// iOS, so that is the last step. Nobody may sit in a silent call.
@@ -261,8 +266,7 @@ final class DirectCalls: ObservableObject {
         guard let since = soundless else { return false }
         guard now - since < 10 else {
             CallLog.add("No sound for 10 seconds, call ended")
-            end()
-            core.notice = Self.silent
+            endSilent()
             return false
         }
         guard now >= ownSound else { return false }
@@ -296,8 +300,7 @@ final class DirectCalls: ObservableObject {
         if let starting {
             guard now - starting.since > 10 else { return }
             CallLog.add("Starting the sound took over 10 seconds, call ended")
-            end()
-            core.notice = Self.silent
+            endSilent()
             return
         }
         let granted = AVAudioApplication.shared.recordPermission == .granted
@@ -324,13 +327,14 @@ final class DirectCalls: ObservableObject {
             stream.frames.mute(muted || current.reconnecting)
             stream.monitor.sample()
             audio = stream
+            if toneDue { stream.tone.start() }
             // It can have stopped again on the way here.
             audioCheck = stream.running ? ProcessInfo.processInfo.systemUptime + 2.5 : 0
             audioRetries = 0
             soundless = nil
             if own { runsOwnSound = true }
             // From a call before this one.
-            if core.notice == Self.silent { core.notice = nil }
+            if let notice = core.notice, notice == Self.silent || Self.endings.values.contains(notice) { core.notice = nil }
             CallLog.add((own ? "Sound started by SZ Chat itself" : "Sound started") + String(format:" in %.1f s",took))
             finishTask()
             soundChanged()
@@ -349,8 +353,7 @@ final class DirectCalls: ObservableObject {
             audioRetries += 1
             if audioRetries < 4 { restartAudio() }
             else {
-                end()
-                core.notice = Self.silent
+                endSilent()
             }
         }
     }
@@ -475,12 +478,14 @@ final class DirectCalls: ObservableObject {
             let unreachable = current.connecting
             let outdated = current.state == .outgoing && reason == "needs_update"
             let name = current.name.nonempty ?? "This person"
+            let ended = current.state == .active ? Self.endings[reason] : nil
             if current.state == .incoming, ["answered_elsewhere","declined_elsewhere"].contains(reason) {
                 settled = reason
                 CallHistory.shared.elsewhere(current.id,taken:reason == "answered_elsewhere")
             }
             if current.state != .idle || authorized != nil { clear() }
             if outdated { core.notice = "\(name) needs a newer version of SZ Chat to take this call." }
+            else if let ended { core.notice = ended }
             else if unreachable { core.notice = "Couldn’t connect. Ask your friend to open SZ Chat, then try again." }
             return
         }
@@ -525,6 +530,13 @@ final class DirectCalls: ObservableObject {
             clear()
             return
         }
+        if current.state == .active && current.interrupted != next.interrupted {
+            CallLog.add(next.interrupted ? "Connection interrupted" : "Connection back")
+            toneDue = next.interrupted
+            if toneDue { audio?.tone.start() }
+        }
+        // Heard again. That can be up to a second before the connection counts as back.
+        if !next.interrupted || !frames.isEmpty { toneDue = false; audio?.tone.stop() }
         let answered = next.state == .active && current.state != .active
         if answered { since = Date() }
         if current != next { current = next }
@@ -678,9 +690,13 @@ final class DirectCalls: ObservableObject {
     }
 
     /// - Parameter unanswered: it rang, and ends here without the person having done anything. An older library calls that declined.
-    private func release(_ id: String, unanswered: Bool = false) {
+    /// - Parameter silent: the sound didn’t start here. The other person is told, they would only see the call end.
+    private func release(_ id: String, unanswered: Bool = false, silent: Bool = false) {
         guard core.ready && !id.isEmpty else { return }
-        core.call("call_end", unanswered ? ["call_id":id,"unanswered":true] : ["call_id":id], failure:{ _ in }, done:nil)
+        var fields: JSON = ["call_id":id]
+        if unanswered { fields["unanswered"] = true }
+        if silent { fields["reason"] = "no_sound" }
+        core.call("call_end", fields, failure:{ _ in }, done:nil)
     }
 
     /// The person ends or declines it.
@@ -689,13 +705,18 @@ final class DirectCalls: ObservableObject {
         end(byPerson:true)
     }
 
-    func end(byPerson: Bool = false) {
+    private func endSilent() {
+        end(silent:true)
+        core.notice = Self.silent
+    }
+
+    func end(byPerson: Bool = false, silent: Bool = false) {
         invalidate()
         let id = current.id
         // Whoever tapped Answer has seen the call.
         let unanswered = !byPerson && current.state == .incoming && !busy && authorized?.id != id
         clear(local:true)
-        release(id,unanswered:unanswered)
+        release(id,unanswered:unanswered,silent:silent)
         schedule(0.8)
     }
 
@@ -707,6 +728,7 @@ final class DirectCalls: ObservableObject {
         if current.state != .idle { CallHistory.shared.ended(current,since:since,answering:busy || authorized?.id == current.id) }
         finishTask()
         video.clear()
+        toneDue = false
         stopAudio(ending:true)
         interrupted = false
         soundless = nil
@@ -774,7 +796,7 @@ private struct CallPanel: View {
         let call = phone.current
         let stage = video.local == .camera || video.viewing
         return ZStack {
-            CallBackground(active:call.state == .active,lost:call.reconnecting)
+            CallBackground(active:call.state == .active,lost:call.lost)
             VStack(spacing:stage ? 10 : 16) {
                 if !stage {
                     Spacer()
@@ -798,7 +820,7 @@ private struct CallPanel: View {
                             .accessibilityHint("Tap the video to bring them back")
                         }
                     }
-                    if call.reconnecting { Text("Reconnecting…").shown().font(.caption.bold()) }
+                    if call.lost { Text("Reconnecting…").shown().font(.caption.bold()) }
                     else if call.needsContinuityHint && handoffWarning {
                         Text("Some people may disconnect if you leave.").shown().font(.caption)
                     } else if call.continuing { Text("Host left · Call continues").shown().font(.caption) }
@@ -826,7 +848,7 @@ private struct CallPanel: View {
                     }
                 } else if !stage { Label(phone.withCamera ? "Video call" : "Voice call", systemImage:"lock.fill").shown().font(.subheadline) }
                 if !stage && !call.conference && call.state == .active {
-                    if call.reconnecting { Label("Reconnecting…",systemImage:"arrow.triangle.2.circlepath").shown().font(.subheadline.bold()) }
+                    if call.lost { Label("Reconnecting…",systemImage:"arrow.triangle.2.circlepath").shown().font(.subheadline.bold()) }
                     else if !call.way.isEmpty { Text(call.way).shown().font(.subheadline).foregroundStyle(.white.opacity(0.86)) }
                 }
                 if let problem = phone.problem { Text(problem) }

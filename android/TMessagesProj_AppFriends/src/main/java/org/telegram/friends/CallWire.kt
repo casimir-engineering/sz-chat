@@ -18,6 +18,8 @@ internal data class DirectCall(
     val participants: Int = 0, val hostName: String = "",
     val conferenceMedia: Boolean = false, val continuing: Boolean = false,
     val reconnecting: Boolean = false, val continuityReady: Boolean? = null,
+    /** A call between two people whose connection is gone for the moment. The core looks for a new one. */
+    val interrupted: Boolean = false,
 ) {
     val needsLeaveWarning get() = phase == Phase.Active && key.conference && conferenceMedia &&
         participants >= 3 && route == "mixed" && !reconnecting && continuityReady == false
@@ -64,7 +66,7 @@ internal fun readCall(data: JSONObject, allowGroup: Boolean = false): DirectCall
         phase == Phase.Outgoing && data.optBoolean("connecting"),
         if (conference) data.optInt("participants").coerceAtLeast(0) else 0,
         if (conference) data.string("host_name") else "", full, continuing, reconnecting,
-        if (full) data.opt("continuity_ready") as? Boolean else null)
+        if (full) data.opt("continuity_ready") as? Boolean else null, data.opt("interrupted") == true)
 }
 
 internal fun callablePeer(row: JSONObject?) = row != null && !isLinkedRef(row.string("conversation_id")) &&
@@ -137,6 +139,8 @@ internal fun keepDuringPermission(call: DirectCall?, target: DialRequest?): Bool
 
 internal fun endedBeforeAnswer(call: DirectCall?, reason: String = ""): String? = when {
     call?.reconnecting == true -> "Couldn’t reconnect to the group call."
+    reason == "connection_lost" -> "The connection was lost. Try calling again."
+    reason == "no_sound" -> "The sound didn’t start on the other side. Try calling again."
     call?.phase != Phase.Outgoing -> null
     reason == "needs_update" -> "${call.name.ifBlank { "This person" }} needs a newer version of SZ Chat to take this call."
     call.key.conference -> "No one joined the group call."

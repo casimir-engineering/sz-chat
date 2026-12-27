@@ -31,6 +31,9 @@ import org.json.JSONObject
 // Telegram NotificationsController.showExtraNotifications: one MessagingStyle
 // conversation, current sender, chronological messages and reply/read intents.
 // Only the local Friends account resolves the opaque PendingIntent route.
+/** What a card leads to that is about the contacts in a linked app and not about a chat. */
+internal fun contactsOf(app: String) = "contacts:$app"
+
 internal fun noticeTag(account: String, thread: String): String {
     val bytes = MessageDigest.getInstance("SHA-256").digest("$account\u0000$thread".toByteArray())
     return android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP or
@@ -143,6 +146,10 @@ internal object MessageNotifications : NotificationPresenter {
     private fun linkedGroup(thread: String) = isLinkedRef(thread) && FriendsHost.list.value?.entries("rows")
         ?.any { it.string("conversation_id") == thread && it.optBoolean("group") } == true
 
+    /** The linked app in which somebody accepted a request while there is no chat with them yet. */
+    private fun acceptedIn(item: Request) = item.thread.takeIf { item.key.startsWith("request_accepted:") && isAppRequest(it) }
+        ?.removePrefix("request:")?.substringBefore(':')
+
     private fun missedCall(item: Request) = item.key.startsWith("missed_call:")
 
     private fun isGroup(item: Request) = item.kind == "group" || linkedGroup(item.thread)
@@ -190,7 +197,7 @@ internal object MessageNotifications : NotificationPresenter {
                 Quiet.found(context, request.time, this)
             val account = knownAccount()
             if (account.isBlank()) return@launch
-            val tag = noticeTag(account, request.thread)
+            val tag = noticeTag(account, acceptedIn(request)?.let(::contactsOf) ?: request.thread)
             if (!recent.remember(tag, request.key)) return@launch
             if (focus.thread == request.thread || (launcherVisible && request.kind in setOf("link", "request"))) return@launch
             if (missedCall(request)) {

@@ -10,7 +10,7 @@ struct Actions: View {
     var without: Set<String> = []
 
     private static let allowed = ["retry_item", "cancel_message", "accept_offer", "decline_offer", "cancel_transfer", "fetch_from_device", "fetch_from_friend",
-                                  "accept_request", "decline_request", "cancel_request", "approve_join", "deny_join"]
+                                  "accept_request", "decline_request", "cancel_request", "dismiss_request", "approve_join", "deny_join"]
     private static func offered(_ item: JSON, _ without: Set<String>) -> [JSON] {
         item.rows("actions").filter { allowed.contains($0.text("action")) && !without.contains($0.text("action")) }
     }
@@ -270,6 +270,13 @@ struct Chat: View {
         .onChange(of: data.text("open_conversation_id"), initial: true) { _, chat in
             if !chat.isEmpty && chat != id { core.alertDestination.send(chat) }
         }
+        // A request to somebody in a linked app that was taken off the list, here or on another device.
+        .task(id: requestGone) {
+            guard requestGone else { return }
+            // One that was accepted opens the chat instead.
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            if requestGone && data.text("open_conversation_id").isEmpty { dismiss() }
+        }
         .onAppear {
             if removedContact { dismiss() }
             else if !core.cover(id,false,by:open.screen) { core.open(id, at: initialMessage, by: open.screen, since: open.path, open: onlyOpen) }
@@ -282,6 +289,11 @@ struct Chat: View {
             voice.keep()
             VoicePlayer.shared.stop()
         }
+    }
+
+    private var requestGone: Bool {
+        id.hasPrefix("request:") && core.visibleChat(id).object("request").text("direction") == "outgoing" && core.ready && core.chatsReady && core.appsReady &&
+            !core.list.rows("rows").contains { $0.text("conversation_id") == id }
     }
 
     /// Messages counted as new while this chat is on screen, such as those written before a request was accepted.
@@ -776,6 +788,7 @@ struct Chat: View {
             if request.flag("busy") { ProgressView() }
             if !request.text("error").isEmpty { Text(verbatim: request.text("error")).foregroundStyle(.red) }
             Actions(item: request.merging(["conversation_id":id]) { _, new in new }, key: "conversation_id")
+            card(request.rows("actions").first { $0.text("action") == "dismiss_request" }?.text("note") ?? "", font: .footnote)
             card(request.text("footnote"), font: .footnote)
         }
         .multilineTextAlignment(.center).padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))

@@ -82,6 +82,7 @@ impl Calls {
                     && d.searching()
                     && !d.expired()
             })
+            || self.seeking().is_some_and(|c| c.conversation == conversation)
     }
     /// Any call of ours toward this person that nobody has answered.
     pub(super) fn dialing_person(&self, conversation: &str) -> bool {
@@ -93,6 +94,7 @@ impl Calls {
     }
     pub(crate) fn dialing_device(&self, conversation: &str, device: &[u8; 32]) -> bool {
         self.dialing(conversation) && self.dial.as_ref().is_some_and(|d| d.waiting.contains(device))
+            || self.seeking().is_some_and(|c| c.conversation == conversation && c.device == *device)
     }
 }
 
@@ -177,7 +179,7 @@ impl State {
                     && leg.started.elapsed() > SILENT
                     && self.reached(leg.link) == Some(false)
             })
-        })
+        }) || self.calls.seeking().is_some_and(|c| c.device == *device)
     }
 
     pub(super) fn dial_frame(&mut self, link: u64, id: [u8; 16], step: u8, data: &[u8], unanswered: bool) {
@@ -197,6 +199,15 @@ impl State {
         if let Some((peer, mut leg)) = left.and_then(|old| self.calls.dial.as_mut().unwrap().ringing.remove(&old)) {
             self.move_call(&mut leg, link);
             self.calls.dial.as_mut().unwrap().ringing.insert(link, (peer, leg));
+        }
+        // Answered while no connection was there, after its leg was given up.
+        let d = self.calls.dial.as_ref().unwrap();
+        if step == ACCEPT && !d.ringing.contains_key(&link) {
+            let (owner, conversation) = (d.owner, d.conversation.clone());
+            let leg = self.new_call(link, id, owner, Phase::Outgoing);
+            if let Some(leg) = leg.filter(|leg| leg.conversation == conversation && leg.keeps()) {
+                self.calls.dial.as_mut().unwrap().ringing.insert(link, (leg.device, leg));
+            }
         }
         let d = self.calls.dial.as_ref().unwrap();
         let Some(&(peer, ref leg)) = d.ringing.get(&link) else { return };
@@ -410,6 +421,7 @@ impl State {
                 called.extend(self.friend_other_devices(&person).iter().map(|d| d.device_key));
             }
         }
+        called.extend(self.calls.seeking().map(|c| c.device));
         if self.mobile_data_off() {
             called.clear();
         }

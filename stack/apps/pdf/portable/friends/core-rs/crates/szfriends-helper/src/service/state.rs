@@ -89,6 +89,7 @@ impl State {
             crate::log!("groups with several devices are off: {error}");
         }
         session_capabilities |= szfriends_core::wire::consts::CAPABILITY_CALLS_ANYWHERE;
+        session_capabilities |= szfriends_core::wire::consts::CAPABILITY_CALLS_RESUME;
         if szfriends_core::store::changes::prepare(store.connection()).is_ok() && !switched_off(ENV_TEST_CHANGES) {
             session_capabilities |= szfriends_core::wire::consts::CAPABILITY_CHANGES;
             if !switched_off(ENV_TEST_GROUP_CHANGES) {

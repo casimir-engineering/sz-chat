@@ -43,7 +43,7 @@ internal class FeedbackPicture private constructor(val hidden: Bitmap, val open:
         // The windows draw themselves here, nothing reads the screen. [windows] begins with the one of the screen.
         fun take(windows: List<View>): FeedbackPicture? {
             val screen = windows.firstOrNull() ?: return null
-            if (screen.width <= 0 || screen.height <= 0 || taking) return null
+            if (screen.width <= 0 || screen.height <= 0 || taking || Feedback.withoutPicture > 0) return null
             taking = true
             return try {
                 // First the open one: it brings the layers up to date, so that none is recorded with covers in it.
@@ -149,11 +149,13 @@ internal object Feedback {
     var text by mutableStateOf("")
     // Where controls reach the edge of a window. The feedback button keeps out of there.
     val taken = mutableStateMapOf<Any, Pair<View, Rect>>()
+    /** How many pages are open that no picture is made of, not even one the person would agree to. */
+    var withoutPicture = 0
 
     fun open(activity: Activity, screen: String) {
         if (draft != null) return
         val windows = shownWindows(activity)
-        draft = FeedbackDraft(FeedbackPicture.take(windows), screen + layer(windows), activity.javaClass, typingIn(windows))
+        draft = FeedbackDraft(FeedbackPicture.take(windows), screen + layer(windows), activity.javaClass, if (withoutPicture > 0) null else typingIn(windows))
     }
 
     /** What is open above the screen, in the app's own words. */

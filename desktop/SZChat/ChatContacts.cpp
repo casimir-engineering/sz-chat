@@ -197,6 +197,9 @@ void ChatWindow::State::buildContacts() {
 	actions->addWidget(control(u"contactsGroup"_q, tr("New group"), [this] { newGroup(); }));
 	actions->addStretch();
 	box->addWidget(book.actions);
+	book.add = control(u"contactsNew"_q, tr("Add contact"), [this] { newContact(book.tab); });
+	book.add->hide();
+	box->addWidget(book.add, 0, Qt::AlignLeft);
 	book.requests = new QVBoxLayout();
 	book.requests->setSpacing(0);
 	box->addLayout(book.requests);
@@ -353,13 +356,14 @@ void ChatWindow::State::renderContacts() {
 	}
 	book.tabs->setVisible(query.isEmpty() && !apps.isEmpty());
 	book.actions->setVisible(query.isEmpty() && own);
+	book.add->setVisible(query.isEmpty() && !own && canReach(book.tab));
 	const auto known = book.people.contains(book.tab);
 	const auto note = !query.isEmpty() ? (shown.isEmpty() ? tr("No matching people") : QString())
 		: !known ? (book.failed.contains(book.tab) ? tr("Couldn’t load these contacts.") : tr("Loading…"))
 		: shown.isEmpty() ? tr("No contacts yet") : own || book.whole.contains(book.tab) ? QString() : tr("People you have a chat with");
 	book.note->setText(note);
 	book.note->setVisible(!note.isEmpty());
-	const auto asking = renderRequests(query, own);
+	const auto asking = renderRequests(query);
 	if (asking && shown.isEmpty()) book.note->hide();
 	auto now = QStringList{ query.isEmpty() ? book.tab : u"?"_q };
 	for (const auto &one : shown) now << one.ref << one.name;
@@ -399,14 +403,17 @@ void ChatWindow::State::renderContacts() {
 	book.faces.start();
 }
 
-// Who wants to be a friend comes first. A click does what it does in the chat list.
-bool ChatWindow::State::renderRequests(const QString &query, bool own) {
+// Who wants to be a friend comes first, in the tab of their app. A click does what it does in the chat list.
+bool ChatWindow::State::renderRequests(const QString &query) {
 	clear(book.requests);
-	if (query.isEmpty() && !own) return false;
 	auto asking = QList<QJsonObject>();
 	for (const auto value : inbox[u"rows"].toArray()) {
 		const auto person = value.toObject();
-		if (incoming(person) && !linkedRef(str(person, "conversation_id")) && ListSearch::matches(str(person, "title"), query)) asking.append(person);
+		const auto app = str(obj(person, "app"), "id");
+		// Whom one asked oneself stands here only for a linked app: friends have their own page for it.
+		if (app.isEmpty() ? !incoming(person) : !pending(person)) continue;
+		if (linkedRef(str(person, "conversation_id")) || (query.isEmpty() && app != book.tab)) continue;
+		if (ListSearch::matches(str(person, "title"), query)) asking.append(person);
 	}
 	if (asking.isEmpty()) return false;
 	const auto title = label(tr("Friend requests"), u"section"_q);

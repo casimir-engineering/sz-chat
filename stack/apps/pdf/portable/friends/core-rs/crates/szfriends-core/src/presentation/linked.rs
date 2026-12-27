@@ -133,11 +133,11 @@ fn matches(text: &str, words: &[String]) -> Vec<(usize, usize)> {
     found
 }
 
-fn picture(path: &Option<String>) -> Picture {
+pub(super) fn picture(path: &Option<String>) -> Picture {
     path.clone().map_or(Picture::Placeholder, |path| Picture::Image { path })
 }
 
-fn person(id: &str, name: &str, path: &Option<String>, can_send: bool) -> PersonFacts {
+pub(super) fn person(id: &str, name: &str, path: &Option<String>, can_send: bool) -> PersonFacts {
     PersonFacts {
         conversation_id: id.to_owned(),
         name: Some(name.to_owned()),
@@ -151,7 +151,7 @@ fn person(id: &str, name: &str, path: &Option<String>, can_send: bool) -> Person
 }
 
 /// `None`: the chat belongs to no app.
-fn app(app: &LinkedApp) -> Option<Value> {
+pub(super) fn app(app: &LinkedApp) -> Option<Value> {
     (!app.id.is_empty()).then(|| json!({"id": app.id, "name": app.name, "source": app.source, "icon": app.icon}))
 }
 fn with_app(mut shown: Value, of: &LinkedApp) -> Value {

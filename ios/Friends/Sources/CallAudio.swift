@@ -7,6 +7,7 @@ final class CallAudio {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let playback = AVAudioFormat(standardFormatWithSampleRate:48_000, channels:1)!
+    private(set) lazy var tone = CallTone(format:playback)
     private var queued = 0
     private var tapping = false
     private var sessionConfigured = false
@@ -40,6 +41,8 @@ final class CallAudio {
               let pcm = AVAudioFormat(commonFormat:.pcmFormatInt16, sampleRate:48_000, channels:1, interleaved:false),
               let converter = AVAudioConverter(from:source, to:pcm) else { throw Failure.audioUnavailable }
         engine.connect(player, to:engine.mainMixerNode, format:playback)
+        engine.attach(tone.node)
+        engine.connect(tone.node, to:engine.mainMixerNode, format:playback)
         input.installTap(onBus:0, bufferSize:AVAudioFrameCount(source.sampleRate * 0.02), format:source) {
             [frames, monitor] buffer, _ in
             let count = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 48_000 / source.sampleRate)) + 32
@@ -64,6 +67,7 @@ final class CallAudio {
     }
 
     func receive(_ audio: [String]) {
+        if !audio.isEmpty { tone.stop() }
         for encoded in audio.suffix(5) {
             guard queued < 5, let bytes = VoiceFrames.decode(encoded),
                   let buffer = AVAudioPCMBuffer(pcmFormat:playback, frameCapacity:AVAudioFrameCount(VoiceFrames.samples)),
@@ -83,6 +87,8 @@ final class CallAudio {
 
     func stop(session deactivates: Bool = true) {
         frames.mute(true)
+        // Until its end has been played.
+        if tone.stop() && engine.isRunning { Thread.sleep(forTimeInterval:0.03) }
         if tapping { engine.inputNode.removeTap(onBus:0); tapping = false }
         if player.isPlaying { player.stop() }
         engine.stop()

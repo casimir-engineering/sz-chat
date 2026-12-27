@@ -24,7 +24,7 @@ use szfriends_core::store::quotes::{own_words, words_with_file};
 use szfriends_core::store::sync_log::YOU;
 use szfriends_core::store::{unix_now, Relation, Store, TransferState};
 
-use super::plugins::{chats, needs};
+use super::plugins::{adding, chats, needs};
 use super::views::ViewKind;
 use super::State;
 use crate::notify::prefs::{Prefs, Target};
@@ -357,6 +357,7 @@ impl State {
         }
         if dirty || items {
             self.notify_linked_requests();
+            self.notify_accepted();
             self.notify_needs_you(now);
             self.notify_scan_people(now, &links);
             self.notify_scan_joins(now);
@@ -1019,6 +1020,32 @@ impl State {
                 sender_id: None,
             };
             self.notify.post(post);
+        }
+    }
+
+    /// People in a linked app who accepted the person's request.
+    fn notify_accepted(&mut self) {
+        let accepted = adding::accepted(self);
+        if accepted.is_empty() || !self.notify.may_post() {
+            return;
+        }
+        let builder = self.notification_builder();
+        for request in accepted {
+            let thread = request.opened.clone().unwrap_or_else(|| request.id.clone());
+            self.notify.post(Request {
+                key: format!("{}{}", adding::ACCEPTED, request.id),
+                kind: "request",
+                channel: "requests",
+                conversation_id: request.opened.clone(),
+                thread,
+                title: request.name.clone(),
+                body: builder.accepted_line(&request.app.name),
+                time: szfriends_core::presentation::time::rfc3339(request.at as f64 / 1000.0),
+                reply: None,
+                open: self.notify_open(request.opened.as_deref()),
+                needs_you: None,
+                sender_id: None,
+            });
         }
     }
 

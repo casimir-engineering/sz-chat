@@ -3,6 +3,7 @@
 //! while) for the peer to acknowledge it and to end its side, then closes the connection, as a TCP link sends FIN
 //! and reads on for two seconds.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -11,7 +12,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt, WriteError};
+use iroh::endpoint::{Connection, PathId, RecvStream, SendStream, VarInt, WriteError};
 use iroh::TransportAddr;
 use tokio::runtime::Handle;
 
@@ -192,6 +193,7 @@ impl QuicStream {
                 send: self.send,
                 peer_ended: ended,
                 opening: self.opening,
+                rate: Rate::default(),
             };
         (reader, writer)
     }
@@ -267,6 +269,7 @@ pub struct QuicWriter {
     send: SendStream,
     peer_ended: Arc<AtomicBool>,
     opening: Option<u8>,
+    rate: Rate,
 }
 
 impl std::fmt::Debug for QuicWriter {
@@ -275,12 +278,180 @@ impl std::fmt::Debug for QuicWriter {
     }
 }
 
+/// Written in one go at most, and what may always be written ahead.
+const PIECE: usize = 16 * 1024;
+/// The same while the rate is not known yet, and the most then.
+const FIRST: u64 = 256 * 1024;
+const MOST_FIRST: u64 = 1024 * 1024;
+/// What is written ahead of what the paths carry in a round trip: this much of their time.
+const AHEAD: Duration = Duration::from_millis(50);
+/// The rate is the highest of this long; a shortest round trip counts this long.
+const RATE_WINDOW: Duration = Duration::from_secs(3);
+const TRIP_WINDOW: Duration = Duration::from_secs(10);
+/// On a new path what the first pieces took counts this long, so that a photo is through before anything is looked for;
+/// before the first of them came, this is taken for it.
+const TRIP_FIRST: Duration = Duration::from_secs(2);
+const UNKNOWN: Duration = Duration::from_millis(400);
+/// So many pieces tell the round trip of a line on which nothing waits: one may have been lost and sent again.
+const TELLING: u8 = 3;
+
+/// How fast the peer has confirmed what was written, lately, and how soon where nothing waited before it.
+#[derive(Debug, Default)]
+struct Rate {
+    from: Option<(Instant, u64)>,
+    /// When, how fast, and whether there was more to write all the while: only such a one tells what the line carries.
+    samples: VecDeque<(Instant, u64, bool)>,
+    /// The rate of this path when it was last known.
+    learned: Option<u64>,
+    /// Something had to wait since the last sample.
+    held: bool,
+    /// What was written up to a point, and when.
+    marks: VecDeque<(u64, Instant)>,
+    shortest: Duration,
+    /// The last piece took hardly longer than that: nothing waits.
+    clear: bool,
+    /// Until when `shortest` counts.
+    until: Option<Instant>,
+    /// It was seen with nothing waiting: on a new path it is only the shortest so far.
+    sure: bool,
+    /// While the shortest one is looked for: since when next to nothing is under way, and what the pieces since took.
+    empty: Option<(Instant, u8, Duration)>,
+    /// The path in use, and what is known of the others.
+    on: Option<PathId>,
+    paths: Vec<(PathId, Duration)>,
+    /// All that was written, by the last look.
+    written: u64,
+}
+
+impl Rate {
+    /// Bytes a second, `confirmed` being what the peer has of all that was written.
+    fn heard(&mut self, now: Instant, confirmed: u64) -> u64 {
+        while let Some((_, at)) = self.marks.front().filter(|(upto, _)| *upto <= confirmed).copied() {
+            self.marks.pop_front();
+            self.took(now, at);
+        }
+        let (since, had) = *self.from.get_or_insert((now, confirmed));
+        let took = now.duration_since(since);
+        if took >= self.shortest.max(Duration::from_millis(50)) {
+            self.from = Some((now, confirmed));
+            let rate = (u128::from(confirmed.saturating_sub(had)) * 1000 / took.as_millis().max(1)) as u64;
+            self.samples.push_back((now, rate, std::mem::take(&mut self.held)));
+        }
+        while self.samples.front().is_some_and(|(at, _, _)| now.duration_since(*at) > RATE_WINDOW) {
+            self.samples.pop_front();
+        }
+        self.samples.iter().map(|(_, rate, _)| *rate).max().unwrap_or(0)
+    }
+
+    /// The peer confirmed a piece written `at`.
+    fn took(&mut self, now: Instant, at: Instant) {
+        let trip = now.duration_since(at);
+        self.clear = trip <= self.shortest * 5 / 4 + Duration::from_millis(10);
+        if let Some((since, pieces, least)) = self.empty.filter(|(since, _, _)| at >= *since) {
+            let least = if pieces == 0 { trip } else { least.min(trip) };
+            self.empty = Some((since, pieces + 1, least));
+            if pieces + 1 >= TELLING {
+                (self.empty, self.shortest, self.until, self.sure) = (None, least, Some(now + TRIP_WINDOW), true);
+            }
+        } else {
+            if self.sure && self.clear {
+                self.until = Some(now + TRIP_WINDOW);
+            }
+            self.shortest = self.shortest.min(trip);
+        }
+    }
+
+    /// Whether to write next to nothing for a moment: what is written ahead makes every round trip longer, so one as
+    /// short as the shortest has to be seen now and then.
+    fn looks(&mut self, now: Instant, on: Option<PathId>, under_way: u64) -> bool {
+        if on.is_some() && on != self.on {
+            let before = std::mem::replace(&mut self.on, on);
+            if let Some(before) = before.filter(|_| self.sure) {
+                self.paths.retain(|(path, _)| *path != before);
+                self.paths.truncate(15);
+                self.paths.insert(0, (before, self.shortest));
+            }
+            let known = self.paths.iter().find(|(path, _)| Some(*path) == on).map(|(_, shortest)| *shortest);
+            self.shortest = known.unwrap_or(UNKNOWN);
+            self.until = Some(now + if known.is_some() { TRIP_WINDOW } else { TRIP_FIRST });
+            (self.sure, self.empty, self.learned) = (known.is_some(), None, None);
+            self.samples.clear();
+        }
+        if self.until.is_none_or(|until| now <= until) {
+            return false;
+        }
+        if self.empty.is_none() && under_way <= PIECE as u64 {
+            self.empty = Some((now, 0, Duration::ZERO));
+        }
+        true
+    }
+}
+
 impl QuicWriter {
+    /// Waits until the connection holds little more than its paths carry, and says how much was written so far. QUIC
+    /// would take megabytes at once, and what it took goes out in order: a message, a call's sign of life or its
+    /// picture written after a photo waited for all of that, many seconds on a slow line. What waits in the session's
+    /// own queues instead is overtaken there.
+    async fn room(&mut self) -> u64 {
+        loop {
+            let (mut written, mut under_way, mut on) = (None, 0, None);
+            let mut window = 0;
+            for path in self.connection.paths().iter() {
+                let stats = path.stats();
+                (written, under_way) = (Some(stats.szf_written), stats.szf_unacked);
+                if path.is_selected() {
+                    (on, window) = (Some(path.id()), stats.cwnd);
+                }
+            }
+            // No path for a moment: nothing says what was confirmed.
+            let Some(written) = written else { return self.rate.written };
+            let now = Instant::now();
+            let rate = self.rate.heard(now, written.saturating_sub(under_way));
+            let looks = self.rate.looks(now, on, under_way);
+            let shortest = self.rate.shortest;
+            // More than what was carried lately, so that a path that carries more is found out: twice that while nothing
+            // waits, else a quarter more.
+            let more = if self.rate.clear { 8 } else { 5 };
+            let carried = u128::from(rate) * (shortest + AHEAD).as_millis() / 1000;
+            // Until the rate is known (again), what it was on this path, or enough for a small photo not to be held up by
+            // finding it out; if nothing waits, twice what QUIC itself would have under way, so that its window grows as
+            // without this.
+            let known = self.rate.samples.iter().filter(|(_, _, held)| *held).count() >= 3;
+            if known {
+                self.rate.learned = Some(rate);
+            }
+            let least = match self.rate.learned {
+                _ if known || looks => PIECE as u64,
+                Some(learned) => (u128::from(learned) * (shortest + AHEAD).as_millis() / 500) as u64,
+                None => FIRST.max(2 * window),
+            };
+            let least = if self.rate.clear && !known && !looks { least.max(2 * window) } else { least };
+            let least = least.clamp(PIECE as u64, MOST_FIRST);
+            let most = if looks { least } else { least.max(carried as u64 * more / 4 + PIECE as u64) };
+            if under_way <= most || self.connection.close_reason().is_some() {
+                return written;
+            }
+            self.rate.held = true;
+            let wait = if shortest.is_zero() { UNKNOWN } else { shortest } / 8;
+            tokio::time::sleep(wait.clamp(Duration::from_millis(1), Duration::from_millis(10))).await;
+        }
+    }
+
     /// Writes all of `bytes`, waiting while flow or congestion control hold them.
     pub fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
         let opened = self.opening.take().map(|opening| [&[opening], bytes].concat());
         let bytes = opened.as_deref().unwrap_or(bytes);
-        self.handle.block_on(self.send.write_all(bytes)).map_err(|error| match error {
+        let handle = self.handle.clone();
+        let written = handle.block_on(async {
+            for piece in bytes.chunks(PIECE) {
+                let (written, now) = (self.room().await, Instant::now());
+                self.send.write_all(piece).await?;
+                self.rate.written = written + piece.len() as u64;
+                self.rate.marks.push_back((self.rate.written, now));
+            }
+            Ok(())
+        });
+        written.map_err(|error| match error {
             WriteError::ConnectionLost(why) => io::Error::other(format!("connection lost: {why}")),
             other => io::Error::other(other.to_string()),
         })

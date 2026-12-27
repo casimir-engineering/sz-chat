@@ -279,11 +279,16 @@ void ChatWindow::State::refreshThread(bool jumping) {
 				const auto offer = value.toObject();
 				const auto command = str(offer, "action");
 				if (command != u"accept_request" && command != u"decline_request"
-					&& command != u"cancel_request") continue;
+					&& command != u"cancel_request" && command != u"dismiss_request") continue;
 				controls->addWidget(control(command, str(offer, "label"), [=, this] {
 					if (chatToken != active || obj(conversation, "request") != request) return;
-					send(command, {{ u"conversation_id"_q, id }});
+					send(command, {{ u"conversation_id"_q, id }}, [=, this, was = id](bool ok, QJsonObject) {
+						if (ok && command == u"dismiss_request" && !grouped && id == was) closeConversation();
+					});
 				}, command == u"accept_request"));
+				if (const auto note = str(offer, "note"); command == u"dismiss_request" && !note.isEmpty()) {
+					box->addWidget(ChatHide::personal(label(note, u"meta"_q, true)));
+				}
 			}
 			messages->addWidget(card, 0, Qt::AlignCenter);
 			requestCard = card;

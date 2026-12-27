@@ -2804,6 +2804,7 @@ impl Connection {
         stats.bandwidth_estimate = path.data.congestion.metrics().bandwidth_estimate;
         stats.current_mtu = path.data.mtud.current_mtu();
         stats.szf_quiet = path.data.local_status() == PathStatus::Available && self.quiet(path_id);
+        (stats.szf_written, stats.szf_unacked) = self.streams.szf_under_way();
         stats.szf_full = path.data.local_status() == PathStatus::Available && !path.data.app_limited;
         Some(stats)
     }

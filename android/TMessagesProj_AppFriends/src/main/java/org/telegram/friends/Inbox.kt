@@ -515,7 +515,9 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 return@items
                             }
                             val id = row.string("conversation_id")
-                            val swipes = search == null && localIds.isEmpty() && library.loaded && place == 0 && !incomingRequest(row)
+                            // One in a linked app has nothing to pin, archive or select either, in both directions.
+                            val request = incomingRequest(row) || isAppRequest(id)
+                            val swipes = search == null && localIds.isEmpty() && library.loaded && place == 0 && !request
                             val archived = id in index.archived
                             SwipeRow(if (!swipes) null else if (id in index.pins) SwipeChoice(R.drawable.msg_unpin, "Unpin", SwipePin) {
                                 library.update(library.state.pin(id))
@@ -529,13 +531,13 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 draft = index.drafts[id],
                                 checked = id in localIds, badge = app == null,
                                 // A request has nothing to show but itself. While chats are being selected, the picture selects too.
-                                face = if (localIds.isNotEmpty() || incomingRequest(row)) null else ({
+                                face = if (localIds.isNotEmpty() || request) null else ({
                                     info(chatRef(row))
                                 }),
                                 peek = if (canPeek(row)) ({ peek.value = id }) else null,
-                                options = if (incomingRequest(row)) null else ({ picked = localIds.toggleChat(id) })) {
+                                options = if (request) null else ({ picked = localIds.toggleChat(id) })) {
                                     when {
-                                        localIds.isNotEmpty() -> if (!incomingRequest(row)) picked = localIds.toggleChat(id)
+                                        localIds.isNotEmpty() -> if (!request) picked = localIds.toggleChat(id)
                                         incomingRequest(row) -> {
                                             store.archive = false
                                             history.edit(null)

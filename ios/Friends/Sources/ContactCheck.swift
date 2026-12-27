@@ -107,6 +107,8 @@ private struct FollowsView: ViewModifier {
     let view: String
     let params: JSON
     let wanted: Bool
+    /// The page is open for as long as it wasn’t left: also behind another main page, the app lock or another app.
+    let steady: Bool
     @EnvironmentObject private var core: Friends
     @ObservedObject private var lock = AppLock.shared
     @Environment(\.scenePhase) private var phase
@@ -114,7 +116,7 @@ private struct FollowsView: ViewModifier {
     @State private var here = false
 
     /// A question of iOS or the notifications over the app don’t end it.
-    private var on: Bool { wanted && core.ready && shown && phase != .background && !lock.locked }
+    private var on: Bool { wanted && core.ready && (steady || shown && phase != .background && !lock.locked) }
 
     func body(content: Content) -> some View {
         content
@@ -135,8 +137,8 @@ extension EnvironmentValues {
 }
 
 extension View {
-    func follows(_ live: LiveView, _ view: String, _ params: JSON = [:], when wanted: Bool = true) -> some View {
-        modifier(FollowsView(live:live,view:view,params:params,wanted:wanted))
+    func follows(_ live: LiveView, _ view: String, _ params: JSON = [:], when wanted: Bool = true, steady: Bool = false) -> some View {
+        modifier(FollowsView(live:live,view:view,params:params,wanted:wanted,steady:steady))
     }
 
     /// Whether a friend scanned this person’s code just now. [here] is false while something of the page itself lies over it.

@@ -459,7 +459,11 @@ impl State {
         self.end_round(conversation, |round| round.session == session && round.theirs != theirs);
         let Some((mine, round)) = self.round_with(session, conversation, theirs, now) else { return };
         if round.first {
-            return; // theirs is the first step
+            // Theirs is the first step, and it takes our HERE: now, not with the next repeat.
+            if let Some(page) = self.compare.pages.get_mut(conversation) {
+                page.here_at = now;
+            }
+            return;
         }
         let commitment = round.with(&mine, |words| words.commitment(&round.nonce));
         let name = round.name(&mine);

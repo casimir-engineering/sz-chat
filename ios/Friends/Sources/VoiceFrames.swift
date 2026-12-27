@@ -17,12 +17,16 @@ struct CallState: Equatable {
     let conferenceMedia: Bool
     let continuing: Bool
     let reconnecting: Bool
+    /// Nothing comes through between two people just now. The call goes on by itself, or ends after a while.
+    let interrupted: Bool
     let continuityReady: Bool?
     var needsContinuityHint: Bool {
         state == .active && conferenceMedia && participants >= 3 && transport == "Mixed"
             && !reconnecting && continuityReady == false
     }
     var conference: Bool { !group.isEmpty }
+    /// What the person sees as "Reconnecting…".
+    var lost: Bool { reconnecting || interrupted }
     var canPublish: Bool { !conference || host || conferenceMedia }
     var canReceive: Bool { !host || conferenceMedia }
     /// The library decides which connections can carry a call. A name for one that is new here never ends it.
@@ -60,6 +64,7 @@ struct CallState: Equatable {
         conferenceMedia = value.flag("conference") && value.flag("conference_media")
         continuing = value.flag("conference") && value.flag("continuing")
         reconnecting = value.flag("conference") && value.flag("reconnecting")
+        interrupted = !value.flag("conference") && value.flag("interrupted")
         continuityReady = value["continuity_ready"] as? Bool
         hostName = value.text("host_name")
         participants = max(1,value["participants"] as? Int ?? 1)

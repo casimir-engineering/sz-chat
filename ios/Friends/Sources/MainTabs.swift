@@ -27,10 +27,18 @@ final class MainTabs: ObservableObject {
     @Published private(set) var tab = MainTab.chats
     @Published private(set) var built: Set<MainTab> = [.chats]
     @Published var contacts: [ChatDestination] = []
+    /// The linked app whose people are to be shown there.
+    @Published var contactsOf: String?
 
     func show(_ next: MainTab) {
         built.insert(next)
         if tab != next { tab = next }
+    }
+
+    func showContacts(of app: String) {
+        contacts = []
+        contactsOf = app
+        show(.contacts)
     }
 
     /// To the chats, for one that opens there. Another one that is open elsewhere closes.

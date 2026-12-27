@@ -180,13 +180,14 @@ private:
 	void loadContacts();
 	void loadPeople(const QString &app, int offset, QList<ChatUi::Contact> found);
 	void renderContacts();
-	bool renderRequests(const QString &query, bool own);
+	bool renderRequests(const QString &query);
 	QPixmap contactFace(const QString &ref);
 	void askFaces();
 	void openContact(const QString &ref);
 	void forgetContacts();
 	struct {
 		QWidget *page = nullptr, *actions = nullptr;
+		QPushButton *add = nullptr; // Somebody new in the linked app of this tab.
 		QLineEdit *search = nullptr;
 		QTabBar *tabs = nullptr;
 		QLabel *note = nullptr;
@@ -344,7 +345,8 @@ private:
 	QString senderKey(const QJsonObject &item) const;
 	// Without a member: the other person in a chat of two.
 	// `place` is what the group’s list says about them.
-	void showPerson(const QString &member = {}, const QString &chat = {}, const QJsonObject &place = {});
+	// `begin`: go on to the chat with them, without another click.
+	void showPerson(const QString &member = {}, const QString &chat = {}, const QJsonObject &place = {}, bool begin = false);
 	void removeMember(const QString &group, const QJsonObject &member);
 	void loadMembers(const QString &chat, int offset, QJsonArray before,
 		std::function<void(QJsonArray, bool)> done);
@@ -482,6 +484,15 @@ private:
 		QLabel *words = nullptr;
 		QPushButton *start = nullptr;
 	} checks;
+	// Adding somebody in a linked app. Only the page itself may search or ask.
+	[[nodiscard]] bool canReach(const QString &app) const;
+	void newContact(const QString &app);
+	struct {
+		bool supported = false;
+		QString token, app;
+		std::function<void(const QJsonObject &)> page; // While it is open.
+		std::function<void()> again;
+	} reach;
 	void showLink(const QString &address);
 	void connectApp(const QJsonObject &code);
 	void refreshConnections();

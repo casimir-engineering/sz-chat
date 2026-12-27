@@ -65,6 +65,13 @@ internal fun Modifier.cover(color: Color = Color.Gray, shape: Shape = RectangleS
         else drawContent()
     }
 
+/** For a page whose content never goes into a feedback: feedback from here comes without a picture. */
+@Composable
+internal fun FeedbackWithoutPicture() = androidx.compose.runtime.DisposableEffect(Unit) {
+    Feedback.withoutPicture++
+    onDispose { Feedback.withoutPicture-- }
+}
+
 private val bar = RoundedCornerShape(4.dp)
 
 @Composable

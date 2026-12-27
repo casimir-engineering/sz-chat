@@ -656,6 +656,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	book.listed = plugin.enabled && capabilities.contains(u"contacts.linked"_q);
 	stickers.supported = capabilities.contains(u"stickers"_q);
 	checks.supported = capabilities.contains(u"compare"_q);
+	reach.supported = plugin.enabled && capabilities.contains(u"contacts.add"_q);
 	stickers.known = false;
 	stickers.revision = -1;
 	++stickers.connection;
@@ -677,6 +678,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	intro->setText(tr("Select a chat to start messaging"));
 	listToken = host->subscribe(u"list"_q);
 	if (groups) groupToken = host->subscribe(u"groups"_q);
+	if (reach.again) reach.again();
 	settingsToken = host->subscribe(u"settings"_q);
 	linking.token = host->subscribe(u"join"_q);
 	refreshList();
@@ -707,6 +709,8 @@ void ChatWindow::State::onDisconnect(const QString &reason) {
 	profileToken.clear();
 	checks.token.clear();
 	checks.codeToken.clear();
+	reach.token.clear();
+	if (reach.again) reach.again();
 	info.token.clear();
 	info.preview.clear();
 	settingsToken.clear();
@@ -839,6 +843,8 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		if (checks.page) checks.page(data);
 	} else if (key == checks.codeToken && view == u"my_code") {
 		if (checks.code) checks.code(data);
+	} else if (key == reach.token && view == u"add_contact") {
+		if (reach.page) reach.page(data);
 	} else if (key == adding.token && view == u"profile") {
 		showOwnId(obj(data, "id"));
 	} else if (key == profileToken && view == u"profile") {

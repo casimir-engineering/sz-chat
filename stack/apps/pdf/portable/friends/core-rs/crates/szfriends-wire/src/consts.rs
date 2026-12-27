@@ -221,3 +221,5 @@ pub const CAPABILITY_RESTS: u32 = 1 << 24;
 /// Takes a call's invitation, control and media on an iroh connection, whichever path it runs on, and media in its
 /// datagrams. Older peers ignore an invitation there and need a data channel or a LAN link.
 pub const CAPABILITY_CALLS_ANYWHERE: u32 = 1 << 25;
+/// Keeps a running call while there is no way to the other device, and knows RESUME. Older peers end it after 7 s.
+pub const CAPABILITY_CALLS_RESUME: u32 = 1 << 27;

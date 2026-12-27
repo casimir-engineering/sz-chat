@@ -122,6 +122,8 @@ void ChatWindow::State::refreshApps() {
 			}
 			refreshList();
 			if (tabCode) tabCode();
+			if (!reach.app.isEmpty() && linkedApp(reach.app).isEmpty() && dialog) dialog->reject();
+			if (pages->currentWidget()==book.page) renderContacts();
 		} else if (first) {
 			refreshList();
 		}

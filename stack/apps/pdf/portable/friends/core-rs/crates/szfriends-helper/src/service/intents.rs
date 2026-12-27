@@ -205,6 +205,13 @@ impl State {
                 Err(e) => reply.error(e.code, None, json!({})),
             };
         }
+        let adds = kind == "subscribe" && frame["view"] == "add_contact";
+        if adds || matches!(kind.as_str(), "find_contact" | "add_contact") {
+            return match super::plugins::adding::intent(self, client, &kind, frame) {
+                Ok(data) => reply.ok(data),
+                Err(e) => reply.error(e.code, None, Value::Object(e.details)),
+            };
+        }
         if matches!(kind.as_str(), "scan_contact" | "scan_answer" | "compare_answer" | "compare_again") {
             if self.removed_computer() || !connection.client().is_some_and(|c| super::mesh::chat_app(&c.app_id)) {
                 return reply.error("not_allowed", None, json!({}));

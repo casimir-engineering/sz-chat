@@ -21,7 +21,7 @@ QString ChatWindow::State::senderKey(const QJsonObject &item) const {
 	return key == u"you" ? QString() : key;
 }
 
-void ChatWindow::State::showPerson(const QString &member, const QString &from, const QJsonObject &place) {
+void ChatWindow::State::showPerson(const QString &member, const QString &from, const QJsonObject &place, bool begin) {
 	const auto chat = from.isEmpty() ? openRef() : from;
 	if (!online || chat.isEmpty() || (dialog && dialog->findChild<QDialog*>(u"personDialog"_q))) return;
 	const auto page = pages->currentWidget();
@@ -33,6 +33,7 @@ void ChatWindow::State::showPerson(const QString &member, const QString &from, c
 	send(u"person"_q, fields, [=, this](bool ok, QJsonObject person) {
 		// The person may have gone on to something else meanwhile.
 		if (!ok || openRef() != before || pages->currentWidget() != page || dialog != below || stacked != !below.isNull()) return;
+		if (const auto there = str(person, "conversation_id"); begin && !there.isEmpty()) return open(there, false, contact(there));
 		const auto name = str(person, "name");
 		const auto popup = new QDialog(stacked ? static_cast<QWidget*>(below.data()) : w);
 		if (!stacked) dialog = popup;
@@ -181,5 +182,6 @@ void ChatWindow::State::showPerson(const QString &member, const QString &from, c
 		choices->addWidget(control(u"closePerson"_q, tr("Close"), [=] { popup->close(); }));
 		box->addLayout(choices);
 		popup->show();
+		if (begin && !start->isHidden()) start->click();
 	});
 }

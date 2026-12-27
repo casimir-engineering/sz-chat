@@ -169,7 +169,9 @@ private sealed interface Page {
     data class Chat(val id: String, val highlight: String? = null) : Page
     data class Details(val chat: Chat, val account: String, val request: JSONObject?, val from: Page = chat) : Page
     data class GroupInfo(val account: String, val id: String, val from: Page) : Page
-    data class Person(val account: String, val from: Page, val person: PersonRef) : Page
+    data class Person(val account: String, val from: Page, val person: PersonRef, val begin: Boolean = false) : Page
+    data class AddContact(val account: String, val app: String) : Page
+    data class Request(val account: String, val id: String, val from: Page) : Page
     data class Shared(val account: String, val chat: String, val title: String, val kind: SharedKind, val from: Page) : Page
     data class Compare(val account: String, val chat: String, val title: String, val from: Page) : Page
     data class ShareTo(val given: SharedIn) : Page
@@ -203,6 +205,8 @@ private sealed interface Page {
         is Chat -> if (isChannelRef(id)) "Feedback channel" else "Chat"
         is Details -> if (isChannelRef(chat.id)) "Channel info" else "Contact info"
         is Person -> "Contact info"
+        is AddContact -> "Add a contact"
+        is Request -> "Friend request"
         is Shared -> "Shared media"
         is Compare -> "Compare"
         is ShareTo -> "Send to"
@@ -400,6 +404,8 @@ private fun MessengerScreens() {
     LaunchedEffect(page, account) {
         val current = page
         if ((current is Page.Group && current.account != account) ||
+            (current is Page.AddContact && current.account != account) ||
+            (current is Page.Request && current.account != account) ||
             (current is Page.GroupInfo && current.account != account) ||
             (current is Page.NewGroup && current.account != account) ||
             (current is Page.Folders && current.account != account) ||
@@ -424,6 +430,9 @@ private fun MessengerScreens() {
         library.update(library.state.edit(gone, Draft()))
         if (open == gone) page = Page.Chats
     }
+    // The tab that Contacts opens with, when something led to it.
+    var contactsTab by remember(account) { mutableStateOf<String?>(null) }
+    LaunchedEffect(page) { if (page != Page.Contacts) contactsTab = null }
     val target by MessageNotifications.target.collectAsState()
     LaunchedEffect(target, ready, list, groupList?.data, plugins.loaded, plugins.connectionsLoaded) {
         val route = target ?: return@LaunchedEffect
@@ -433,6 +442,7 @@ private fun MessengerScreens() {
             route == noticeTag(account, it.string("conversation_id"))
         }
         val plugin = plugins.apps.firstOrNull { it.linked && noticeTag(account, it.peerId) == route }
+        val contactsIn = plugins.apps.firstOrNull { it.linked && noticeTag(account, contactsOf(it.id)) == route }
         val group = groupList?.data?.entries("groups")?.firstOrNull {
             route == noticeTag(account, "group:" + it.string("group_id"))
         }
@@ -441,7 +451,9 @@ private fun MessengerScreens() {
             route == NEEDS_YOU -> { folders.tab = null; folders.archive = false; Page.Chats }
             route == noticeTag(account, "join") -> Page.Devices(Page.Chats)
             plugin != null -> { folders.openApp(plugin.id); Page.Chats }
+            contactsIn != null -> { contactsTab = contactsIn.id; Page.Contacts }
             direct != null && incomingRequest(direct) -> Page.AddFriends
+            direct != null && sentRequest(direct) -> Page.Request(account, direct.string("conversation_id"), Page.Chats)
             direct != null -> Page.Chat(direct.string("conversation_id"))
             group != null -> Page.Group(account, group.string("group_id"))
             groupList != null && groupList.data == null && !groupList.failure -> return@LaunchedEffect
@@ -487,6 +499,8 @@ private fun MessengerScreens() {
                         ?.let { app -> folders.openApp(app.id) }
                     Page.Chats
                 }
+                visibleList?.entries("rows")?.any { row -> row.string("conversation_id") == it.conversationId && sentRequest(row) } == true ->
+                    Page.Request(account, requireNotNull(it.conversationId), Page.Chats)
                 it.conversationId != null && (isAppRequest(it.conversationId!!) || visibleList?.entries("rows")
                     ?.any { row -> row.string("conversation_id") == it.conversationId && incomingRequest(row) } == true) -> Page.AddFriends
                 it.conversationId != null -> Page.Chat(requireNotNull(it.conversationId))
@@ -532,6 +546,8 @@ private fun MessengerScreens() {
             is Page.Details -> page = current.from
             is Page.GroupInfo -> page = current.from
             is Page.Person -> page = current.from
+            is Page.Request -> page = current.from
+            is Page.AddContact -> { dismissInput(); page = Page.Contacts }
             is Page.Shared -> page = current.from
             is Page.Compare -> page = current.from
             is Page.Devices -> page = current.from
@@ -598,6 +614,7 @@ private fun MessengerScreens() {
                     (to == (from as? Page.Details)?.from) ||
                     (to == (from as? Page.GroupInfo)?.from) ||
                     (to == (from as? Page.Person)?.from) ||
+                    (to == (from as? Page.Request)?.from) ||
                     (to == (from as? Page.Shared)?.from) ||
                     (to == (from as? Page.Compare)?.from) ||
                     (to == (from as? Page.Devices)?.from) ||
@@ -636,7 +653,7 @@ private fun MessengerScreens() {
                                     else -> Page.Details(Page.Chat(ref), account, null, current)
                                 }
                             }, place.over, place == shown) {
-                            id, highlight -> page = Page.Chat(id, highlight)
+                            id, highlight -> page = if (isAppRequest(id)) Page.Request(account, id, current) else Page.Chat(id, highlight)
                         }
                     }
                     is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back, plugins, library, shared = folderChanges != null, only = current.only) }
@@ -649,7 +666,8 @@ private fun MessengerScreens() {
                         var searching by remember { mutableStateOf(false) }
                         LocalBar.current?.Hide(searching)
                         Contacts(visibleList, ready, plugins, null, { fromContacts = true; page = Page.AddFriends },
-                            { fromContacts = true; page = Page.NewGroup(account) }.takeIf { groupList != null }, barSpace, { searching = it }) {
+                            { fromContacts = true; page = Page.NewGroup(account) }.takeIf { groupList != null },
+                            { page = Page.AddContact(account, it.id) }, { page = Page.Request(account, it, current) }, barSpace, contactsTab, { searching = it }) {
                             page = if (it.chat.isBlank()) Page.Person(account, current, it.person())
                                 else Page.Details(Page.Chat(it.chat), account, null, current)
                         }
@@ -691,7 +709,17 @@ private fun MessengerScreens() {
                         }
                     }
                     is Page.Person -> if (current.account == account) key(account, current.person) {
-                        PersonScreen(current.person, ready, back) { page = Page.Chat(it) }
+                        PersonScreen(current.person, ready, back, current.begin) { page = Page.Chat(it) }
+                    }
+                    is Page.AddContact -> if (current.account == account) key(account, current.app) {
+                        val app = plugins.apps.firstOrNull { it.id == current.app && it.linked && it.findBy.isNotEmpty() }
+                        // Unlinked meanwhile, or that app can’t do it any more.
+                        if (app == null) LaunchedEffect(Unit) { if (page == current) back() }
+                        else AddContact(app, ready, back, { dismissInput(); folders.openApp(app.id); page = Page.Chats },
+                            { page = Page.Person(account, current, it, begin = true) }) { dismissInput(); page = Page.Chat(it) }
+                    }
+                    is Page.Request -> if (current.account == account) key(account, current.id) {
+                        SentRequest(current.id, list, ready, { if (page == current) back() }) { if (page == current) page = Page.Chat(it) }
                     }
                     is Page.Shared -> if (current.account == account) key(account, current.chat) {
                         SharedMedia(current.chat, current.title, current.kind, ready, back) { item ->

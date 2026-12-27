@@ -76,6 +76,7 @@ pub(super) const CORE: &[(&str, &str)] = &[
     // Time and dates
     ("time.today", "Today"),
     ("time.today_lower", "today"),
+    ("time.tomorrow_lower", "tomorrow"),
     ("time.yesterday", "Yesterday"),
     ("time.yesterday_lower", "yesterday"),
     ("time.moment", "{day} at {time}"),

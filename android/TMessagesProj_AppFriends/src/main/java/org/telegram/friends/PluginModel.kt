@@ -33,6 +33,8 @@ internal data class PluginApp(
     val ownIcon: Boolean = false,
     // What the person's own QR code in that app says: others scan it there to add them.
     val contactCode: String = "",
+    // How somebody can be searched for and added in that app. Empty: not from here.
+    val findBy: List<FindBy> = emptyList(),
 ) {
     companion object {
         fun decode(row: JSONObject) = PluginApp(
@@ -40,6 +42,7 @@ internal data class PluginApp(
             row.getString("name"), row.optBoolean("linked"), row.optInt("unread").coerceAtLeast(0),
             row.optInt("thread_count").coerceAtLeast(0), row.string("icon"), row.optBoolean("own_icon"),
             row.string("contact_code"),
+            row.optJSONObject("add_contact")?.array("by").orEmpty().map { FindBy(it.string("by"), it.string("label")) }.filter { it.by.isNotBlank() },
         )
     }
 }

@@ -13,6 +13,8 @@ import android.util.Log
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -80,6 +82,16 @@ internal class CallAudio(private val context: Context, private val videoShown: (
     private val silent get() = muted || held
     @Volatile private var muteVersion = 0
     @Volatile private var opened = false
+    // The connection is gone, and nothing has come from the other side since.
+    @Volatile private var waiting = false
+    private val tone = MutableStateFlow(false)
+
+    fun waiting(value: Boolean) {
+        waiting = value
+        updateTone()
+    }
+
+    private fun updateTone() { tone.value = waiting && !held && !stopped.get() }
 
     fun mute(value: Boolean) {
         muted = value
@@ -93,10 +105,12 @@ internal class CallAudio(private val context: Context, private val videoShown: (
         muteVersion++
         while (captured.tryReceive().isSuccess) counts?.captureDiscarded()
         if (value) dropPending()
+        updateTone()
     }
 
     fun stop() {
         stopped.set(true)
+        updateTone()
         mute(true)
         captured.cancel()
         incoming.cancel()
@@ -121,6 +135,7 @@ internal class CallAudio(private val context: Context, private val videoShown: (
     }
 
     fun enqueue(bytes: ByteArray) {
+        if (waiting) waiting(false)
         if (!stopped.get() && !held && bytes.size == FRAME_BYTES &&
             incoming.trySend(Playback(bytes, SystemClock.elapsedRealtime())).isSuccess) counts?.receivedFrame()
     }
@@ -179,8 +194,10 @@ internal class CallAudio(private val context: Context, private val videoShown: (
             coroutineScope {
                 val power = launch { managePower() }
                 launch { play() }
+                val tones = launch { tone.collectLatest { if (it) CallTone.play(attrs) } }
                 capture(micLost)
                 power.cancel()
+                tones.cancel()
             }
         } finally {
             opened = false

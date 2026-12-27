@@ -171,6 +171,7 @@ struct Contacts: View {
     let go: (ChatDestination) -> Void
     @EnvironmentObject private var core: Friends
     @StateObject private var book = ContactBook()
+    @ObservedObject private var main = MainTabs.shared
     @State private var app: String?
     @State private var query = ""
     @State private var creating = false
@@ -181,6 +182,18 @@ struct Contacts: View {
     /// People who want to be friends, without those who ask in a linked app.
     private var requests: [JSON] {
         core.personRows.filter { $0.text("request_direction") == "incoming" && $0.object("app").isEmpty && !LinkedChat.isRef($0.text("conversation_id")) }
+    }
+
+    /// Open requests in a linked app, from both sides.
+    private func requests(in app: LinkedApp) -> [JSON] {
+        core.personRows.filter { $0.text("conversation_id").hasPrefix("request:\(app.id):") && !$0.text("request_direction").isEmpty }
+    }
+
+    @ViewBuilder private func asked(_ rows: [JSON]) -> some View {
+        if !rows.isEmpty {
+            Words("Friend requests").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).listRowSeparator(.hidden)
+            ForEach(rows.indices,id:\.self) { request(rows[$0]) }
+        }
     }
 
     private func request(_ row: JSON) -> some View {
@@ -226,6 +239,12 @@ struct Contacts: View {
             } while !book.failed.isDisjoint(with:apps.map(\.id))
         }
         .onChange(of:core.folderAccount) { _,_ in query = ""; app = nil; book.clear() }
+        .onChange(of:main.contactsOf,initial:true) { _,next in
+            guard let next else { return }
+            query = ""
+            app = next
+            main.contactsOf = nil
+        }
     }
 
     private func tabs(_ apps: [LinkedApp], _ friends: Int) -> some View {
@@ -268,13 +287,15 @@ struct Contacts: View {
                         if core.supportsGroups {
                             Button { creating = true } label: { Label("New group",systemImage:"person.3").shown() }.foregroundStyle(.tint)
                         }
-                        let requests = requests
-                        if !requests.isEmpty {
-                            Words("Friend requests").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).listRowSeparator(.hidden)
-                            ForEach(requests.indices,id:\.self) { request(requests[$0]) }
+                        asked(requests)
+                    } else if let chosen {
+                        if chosen.adding != nil {
+                            NavigationLink { AddContact(app:chosen) } label: { Label("Add contact",systemImage:"person.badge.plus").shown().foregroundStyle(.tint) }
+                            asked(requests(in:chosen))
                         }
-                    } else if let chosen, !all.isEmpty, !book.whole.contains(chosen.id) {
-                        Words("People you have a chat with").font(.footnote).foregroundStyle(.secondary).listRowSeparator(.hidden)
+                        if !all.isEmpty, !book.whole.contains(chosen.id) {
+                            Words("People you have a chat with").font(.footnote).foregroundStyle(.secondary).listRowSeparator(.hidden)
+                        }
                     }
                     if all.isEmpty { Words("No contacts yet").foregroundStyle(.secondary).frame(maxWidth:.infinity).padding(.vertical,24).listRowSeparator(.hidden) }
                     ForEach(letters) { letter in

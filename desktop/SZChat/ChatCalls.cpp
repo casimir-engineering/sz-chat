@@ -113,7 +113,7 @@ void ChatWindow::State::updateDial() {
 void ChatWindow::State::updateStrip() {
 	const auto muted = flag(engine->state(), "muted");
 	const auto offer = str(engine->state(), "video_kind");
-	const auto detail = flag(engine->state(), "reconnecting") ? tr("Reconnecting…")
+	const auto detail = flag(engine->state(), "reconnecting") || flag(engine->state(), "interrupted") ? tr("Reconnecting…")
 		: offer == u"screen" ? tr("Shared screen available")
 		: offer == u"camera" ? tr("Video available")
 		: muted ? tr("Microphone muted") : tr("Voice call");

@@ -234,6 +234,12 @@ impl Media {
         self.missing = 0;
         Some(percent as u8)
     }
+    /// The line was gone for a while: what it lost then says nothing about it now.
+    pub fn after_gap(&mut self) {
+        (self.received, self.missing) = (0, 0);
+        self.delay = Delay::default();
+        self.queued_at = None;
+    }
     pub fn encode(&mut self, pcm: &str) -> Option<Vec<u8>> {
         if pcm.len() != 2560 || self.last_sent.is_some_and(|at| at.elapsed() < Duration::from_millis(7)) {
             return None;

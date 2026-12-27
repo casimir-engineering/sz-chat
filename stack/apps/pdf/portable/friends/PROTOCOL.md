@@ -1512,6 +1512,19 @@ who uses one and is muted from the start causes the field too, although the call
 says that nothing has come from the other side yet, not that the call has failed, and never ends the call because of it.
 The field is optional: without it a call works as before.
 
+From library 85, a call between two people that runs survives a short loss of network when both devices have that version. While
+nothing comes from the other side, or they say that nothing reaches them, `call_poll` answers `"interrupted": true` beside the
+fields of the running call: an app shows that it reconnects, leaves the microphone and the pictures as they are, and keeps
+polling. The field goes away by itself when the call goes on. Without a way for 30 seconds the call ends, and `call_poll` with
+its `call_id` answers `{"state":"idle","reason":"connection_lost"}`. `call_end` works all the time; the other side hears of it as
+soon as there is a way. An app that doesn't know the field shows a running call that is silent for a while. It is not
+`reconnecting`, which belongs to group calls: some released apps end a call between two people when they read that.
+
+An app whose sound didn't start ends the call with `call_end` and `"reason": "no_sound"`; the other side's `call_poll` then
+answers `{"state":"idle","reason":"no_sound"}`. Only for a running call between two people with library 85 on both sides; any other
+value is left out, and older versions see an ordinary end. On the wire it is REASON 4 in the END. Somebody who hangs up gives no
+reason.
+
 `call_end` with `"unanswered": true` ends the ringing of a call the person did not decline: the app gave up, or the system
 silenced it. The line is `missed`, and nothing is announced. Their other devices ring on and hear of no decline. On the wire it
 is REASON 3 in the END the device sends the caller. Before library 66 the field is ignored and the line says `declined`.

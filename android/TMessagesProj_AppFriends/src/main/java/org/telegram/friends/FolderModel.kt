@@ -26,7 +26,7 @@ internal fun localChatId(ref: String): String =
     if (ref.startsWith("group:")) groupKey(ref.removePrefix("group:")) else ref
 
 internal fun chatDirectory(inbox: JSONObject?, groups: JSONObject?): Map<String, JSONObject> =
-    dialogs(inboxWithGroups(inbox, groups), null).filterNot(::incomingRequest)
+    dialogs(inboxWithGroups(inbox, groups), null).filterNot { incomingRequest(it) || isAppRequest(it.string("conversation_id")) }
         .mapNotNull { row -> runCatching { chatRef(row) to row }.getOrNull() }.toMap()
 
 // Pinned chats first, then by time.

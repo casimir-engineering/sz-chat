@@ -139,7 +139,10 @@ struct AddFriend: View {
                 requestStatus = ""
             }
             let apps = core.carrierIDs
-            directory.update(snapshot.rows("rows").filter { !apps.contains($0.text("conversation_id")) })
+            // Whom the person asked in a linked app is on that app’s page of the contacts.
+            directory.update(snapshot.rows("rows").filter {
+                !apps.contains($0.text("conversation_id")) && ($0.text("request_direction") != "outgoing" || $0.object("app").isEmpty)
+            })
             let sent = Set(directory.pending.filter { $0.kind == .outgoing }.map(\.conversation))
             let known = Set(snapshot.rows("rows").filter(LinkedChat.quiets).map { $0.text("conversation_id") })
             if !waiting.isSubset(of:sent) || !known.isSubset(of:friends) { requestStatus = "" }

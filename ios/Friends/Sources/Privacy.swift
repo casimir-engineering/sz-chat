@@ -75,6 +75,8 @@ final class PrivateNotifications {
         let body: String?
         let needs_you: Row?
         struct Row: Decodable { let app_id: String; let app_name: String?; let id: String; let open: String?; let chat: String?; let can_tap: Bool? }
+        /// Missing in a linked app when somebody accepted and there is no chat with them yet.
+        let conversation_id: String?
     }
 
     func install() {
@@ -133,7 +135,7 @@ final class PrivateNotifications {
     /// What can be done from the notification, and up to which message.
     private static func address(_ content: UNMutableNotificationContent, _ post: Post) {
         if post.kind == "join" { content.categoryIdentifier = "request" }
-        else if post.channel == "requests" { content.categoryIdentifier = "contact" }
+        else if post.channel == "requests" { content.categoryIdentifier = "contact"; mark(content, post) }
         else if post.kind == "group" {
             content.categoryIdentifier = "group"
             if let history = post.history_id {
@@ -180,7 +182,7 @@ final class PrivateNotifications {
         case "message": return "New message"
         case "group": return "New group message"
         case "file": return "New file"
-        case "request": return post.thread.hasPrefix("request:") ? "New friend request" : "Friend request update"
+        case "request": return !withoutChat(post) && post.thread.hasPrefix("request:") ? "New friend request" : "Friend request update"
         case "join": return "A device is asking to use your profile"
         default: return "Open SZ Chat to see what’s new"
         }
@@ -227,7 +229,7 @@ final class PrivateNotifications {
 
     func respond(_ response: UNNotificationResponse, completion: @escaping () -> Void = {}) {
         let action = response.actionIdentifier
-        if action == UNNotificationDefaultActionIdentifier, opensNeed(response, completion: completion) { return }
+        if action == UNNotificationDefaultActionIdentifier, opensNeed(response, completion: completion) || opensAccepted(response, completion: completion) { return }
         guard [UNNotificationDefaultActionIdentifier, "read", "reply"].contains(action) else { completion(); return }
         let text = (response as? UNTextInputNotificationResponse)?.userText ?? ""
         if action == "reply" && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { completion(); return }

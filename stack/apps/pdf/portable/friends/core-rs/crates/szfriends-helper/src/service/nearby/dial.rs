@@ -172,7 +172,8 @@ impl State {
     pub(super) fn live_for_dial(&self, conversation: &str, device: Option<&[u8; 32]>) -> Option<u64> {
         if device.is_some_and(|key| self.calls.dialing_device(conversation, key)) {
             return self.sessions.open_for(conversation).into_iter()
-                .find(|&id| self.sessions.map[&id].channel.remote_identity() == device);
+                // One that a call lost carries nothing, whatever it says.
+                .find(|&id| self.sessions.map[&id].channel.remote_identity() == device && !self.call_lost_on(id));
         }
         self.sessions.live_for(conversation)
     }

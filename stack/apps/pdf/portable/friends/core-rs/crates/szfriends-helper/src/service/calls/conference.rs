@@ -284,6 +284,7 @@ impl Room {
                 continue;
             }
             call.conference = true;
+            call.line = gap::Line::new(false);
             call.group_media = self.group_media && state.media_capable(self.owner, link);
             if state.call_send(link, &control(id, INVITE_GROUP).with(tag::DATA, self.group.as_bytes())) {
                 self.waiting.remove(&call.conversation);

@@ -1,6 +1,7 @@
 //! A linked app is identified by both the authenticated Friends peer and
 //! source. Local labels are never used as routing keys. The projection is
 //! derived from the direct history and follows deletion of those messages.
+pub(super) mod adding;
 mod address;
 mod ahead;
 mod card;
@@ -271,6 +272,12 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
     if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_ends'", [])? {
         tx.execute_batch(ends::SCHEMA).map_err(internal)?;
         let again = linked::carries(ends::CARRIED);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
+    }
+    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_adds'", [])? {
+        tx.execute_batch(&(adding::SCHEMA.to_owned() + &counted(&["szp_adds"]))).map_err(internal)?;
+        let again = linked::carries(adding::CARRIED);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
@@ -721,7 +728,7 @@ fn app_id(peer: &str, source: &str) -> String {
     hex(&Sha256::digest(format!("szp2\0{peer}\0{source}").as_bytes()))
 }
 
-fn apps(state: &State) -> Answer {
+fn apps(state: &State, strings: &Strings) -> Answer {
     let mut q = state.store.connection()
         .prepare(&format!(
             "SELECT a.app,a.peer,a.source,a.name,a.linked,
@@ -750,6 +757,7 @@ fn apps(state: &State) -> Answer {
         if !code.is_empty() {
             row["contact_code"] = json!(code);
         }
+        adding::describe(state.store.connection(), strings, &mut row);
         apps.push(row);
     }
     Ok(json!({"apps":apps}))
@@ -989,6 +997,10 @@ fn requests(state: &State, req: &Value) -> Answer {
                     one[key] = extra[key].clone();
                 }
             }
+            // Only for a bridge that asks: an earlier one refuses a reply with a word it doesn't know.
+            if req["repeats"] == true && extra["again"].is_string() {
+                one["repeats"] = extra["again"].clone();
+            }
             if extra["media"].is_object() {
                 // Only once the file is whole.
                 let file = state.store.transfer(extra["media"]["id"].as_str().unwrap_or("")).ok().flatten();
@@ -1035,7 +1047,7 @@ fn requests(state: &State, req: &Value) -> Answer {
         .map_err(internal)?
         .unwrap_or((1, String::new()));
     let can: Value = serde_json::from_str(&can).unwrap_or_else(|_| json!([]));
-    Ok(json!({"level":level,"can":can,"typing":notes::writing(state, peer, source),"replies":items.into_iter().map(|(_, one)| one).collect::<Vec<_>>()}))
+    Ok(json!({"level":level,"can":can,"typing":notes::writing(state, peer, source),"find":adding::searches(state, peer, source),"replies":items.into_iter().map(|(_, one)| one).collect::<Vec<_>>()}))
 }
 
 /// Up to 64 messages of a source in one step.
@@ -1102,7 +1114,7 @@ pub(super) fn handle(state: &mut State, kind: &str, req: &Value, strings: &Strin
         return connect::list(state);
     }
     if kind == "plugin_apps" {
-        return apps(state);
+        return apps(state, strings);
     }
     if kind == "plugin_rows" {
         return rows(c, req);
@@ -1139,7 +1151,7 @@ pub(super) fn handle(state: &mut State, kind: &str, req: &Value, strings: &Strin
             connect::read_before(c, &peer)?;
         }
         state.assistant_tickets = Default::default();
-        return apps(state);
+        return apps(state, strings);
     }
     if !linked {
         return Err(IntentError::new("not_allowed"));

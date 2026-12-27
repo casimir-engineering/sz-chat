@@ -17,7 +17,7 @@ use szfriends_core::store::sync_history;
 use szfriends_core::sync::Kind;
 
 pub(in crate::service) const CAPABILITY: &str = "chats.linked";
-const REQUEST: &str = "request:";
+pub(super) const REQUEST: &str = "request:";
 /// Chats a list shows at first, and with every "earlier".
 const LISTED: usize = 300;
 /// An answer waits this long for its app.
@@ -597,6 +597,9 @@ pub(super) fn shelf(state: &State, builder: &SnapshotBuilder, id: &str, shelf: &
 pub(in crate::service) fn view(state: &State, builder: &SnapshotBuilder, shown: &Subscription, elsewhere: i64, now: f64) -> Option<Value> {
     let id = shown.conversation_id.as_deref()?;
     if id.starts_with(REQUEST) {
+        if let Some(request) = adding::sent(state, id) {
+            return Some(builder.sent_request_view(&request, elsewhere, now));
+        }
         let request = requests(state, Some(id)).ok()?.pop()?;
         return Some(builder.linked_request_view(&request, elsewhere, now));
     }
@@ -622,6 +625,11 @@ pub(in crate::service) fn list(state: &State, builder: &SnapshotBuilder, shown: 
     for request in requests(state, None).unwrap_or_default() {
         if query.is_empty() || request.name.to_lowercase().contains(&query) {
             linked.push((request.at, builder.linked_request_row(&request, now)));
+        }
+    }
+    for request in adding::listed(state, builder) {
+        if query.is_empty() || request.name.to_lowercase().contains(&query) {
+            linked.push((request.at, builder.sent_request_row(&request, now)));
         }
     }
     list["more_linked"] = json!(more);
@@ -1419,8 +1427,17 @@ fn on_item(state: &mut State, kind: &str, app: &App, thread: &str, row: &Row, it
 }
 
 fn on_request(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) -> Answer {
-    let request = requests(state, Some(id))?.pop().ok_or_else(unknown)?;
+    let sent = adding::sent(state, id);
+    let request = match &sent {
+        Some(_) => LinkedRequest::default(),
+        None => requests(state, Some(id))?.pop().ok_or_else(unknown)?,
+    };
     match kind {
+        "dismiss_request" => {
+            let done = adding::dismiss(state, sent.as_ref().ok_or_else(unavailable)?)?;
+            state.notify_read(id);
+            Ok(done)
+        }
         "open_conversation" => {
             state.notify_read(id);
             state.notify_remember(client);
@@ -1433,7 +1450,7 @@ fn on_request(state: &mut State, client: u64, kind: &str, id: &str, req: &Value)
             state.notify_read(id);
             Ok(json!({}))
         }
-        "accept_request" | "decline_request" => {
+        "accept_request" | "decline_request" if sent.is_none() => {
             let accept = kind == "accept_request";
             if request.busy || request.opened.is_some() {
                 return Err(IntentError::new("stale"));
@@ -2053,6 +2070,8 @@ pub(in crate::service) fn waits(state: &State, id: &str) -> bool {
     };
     known(REF, "SELECT 1 FROM szp_items WHERE app=?1 AND thread=?2 AND seen=0")
         || known(REQUEST, "SELECT 1 FROM szp_requests WHERE app=?1 AND event=?2 AND state='waiting'")
+        || known(REQUEST, "SELECT 1 FROM szp_adds WHERE app=?1 AND id=?2 AND state='accepted' AND said=1")
+        || id.strip_prefix(REF).and_then(|rest| rest.split_once(':')).is_some_and(|(app, thread)| adding::tells(c, app, thread))
 }
 
 /// Requests that nobody was told of yet, each once.

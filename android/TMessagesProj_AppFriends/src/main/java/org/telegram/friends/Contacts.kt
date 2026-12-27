@@ -159,10 +159,11 @@ internal class AppContacts {
 /** The library knows an app's own contact list. */
 internal const val LISTED = "contacts.linked"
 
-/** [back] is null where the page is not opened from another one. [bottom]: what stands over its end. */
+/** [back] is null where the page is not opened from another one. [bottom]: what stands over its end. [start]: the linked app whose tab opens. */
 @Composable
 internal fun Contacts(list: JSONObject?, ready: Boolean, plugins: PluginStore, back: (() -> Unit)?, addFriends: () -> Unit,
-    newGroup: (() -> Unit)?, bottom: Dp = 0.dp, onSearching: (Boolean) -> Unit = {}, open: (Contact) -> Unit) {
+    newGroup: (() -> Unit)?, addContact: (PluginApp) -> Unit, openRequest: (String) -> Unit,
+    bottom: Dp = 0.dp, start: String? = null, onSearching: (Boolean) -> Unit = {}, open: (Contact) -> Unit) {
     val apps = plugins.apps.filter { it.linked }
     val book = remember(plugins) { AppContacts() }
     val change = list?.opt("plugins_revision")
@@ -176,6 +177,8 @@ internal fun Contacts(list: JSONObject?, ready: Boolean, plugins: PluginStore, b
         }
     }
     var tabId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Before anything is drawn, so that no other tab shows first.
+    remember(start) { start?.also { tabId = it } }
     var query by rememberSaveable { mutableStateOf<String?>(null) }
     BackHandler(query != null) { query = null }
     val searching by rememberUpdatedState(onSearching)
@@ -236,18 +239,30 @@ internal fun Contacts(list: JSONObject?, ready: Boolean, plugins: PluginStore, b
                     if (app == null) {
                         ContactsAction(R.drawable.msg_addcontact, "Add friends", addFriends)
                         if (newGroup != null) ContactsAction(R.drawable.msg_groups_create, "New group", newGroup)
-                        if (asking.isNotEmpty()) Text("Friend requests", Modifier.padding(start = 21.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)
-                            .semantics { heading() }, color = MaterialTheme.colorScheme.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        if (asking.isNotEmpty()) RequestsHeading()
                         for (one in asking) PersonRow(one, rows[one.chat], book, change, badge = false, Modifier.padding(start = 44.dp)) { show(one) }
                         if (asking.isNotEmpty() && !friends.isNullOrEmpty()) HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                    } else if (app.id !in book.whole && !peopleOf(app).isNullOrEmpty()) Text("People you have a chat with",
-                        Modifier.padding(start = 16.dp, end = 32.dp, top = 12.dp, bottom = 6.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                    } else {
+                        if (app.findBy.isNotEmpty()) ContactsAction(R.drawable.msg_addcontact, "Add contact") { addContact(app) }
+                        val requests = remember(list, app.id) { appRequests(list, app.id) }
+                        if (requests.isNotEmpty()) RequestsHeading()
+                        for (row in requests) key(row.string("conversation_id")) {
+                            AppRequestRow(row) { if (sentRequest(row)) openRequest(row.string("conversation_id")) else addFriends() }
+                        }
+                        if (app.id !in book.whole && !peopleOf(app).isNullOrEmpty()) Text("People you have a chat with",
+                            Modifier.padding(start = 16.dp, end = 32.dp, top = 12.dp, bottom = 6.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                        else if (requests.isNotEmpty() && !peopleOf(app).isNullOrEmpty()) HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun RequestsHeading() = Text("Friend requests", Modifier.padding(start = 21.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)
+    .semantics { heading() }, color = MaterialTheme.colorScheme.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
 
 /** The people of one tab under their letters. [top] stands above them. */
 @Composable

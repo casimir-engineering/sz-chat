@@ -1,5 +1,6 @@
 import AVFoundation
 import OSLog
+import os
 
 protocol DesktopAudioDevice: AnyObject {
     var frames: VoiceFrames { get }
@@ -7,7 +8,75 @@ protocol DesktopAudioDevice: AnyObject {
     func cancel()
     func stop()
     func receive(_ audio: [String]) -> Int
+    func waitingTone(_ on: Bool)
     var lastNonSilent: Int { get }
+}
+
+extension DesktopAudioDevice {
+    func waitingTone(_ on: Bool) {}
+}
+
+// Two quiet notes every three seconds while a call waits for the network. The same samples in every app.
+final class WaitingTone {
+    static let round = 144_000
+    static let fade = 480
+    static let notes: [Float] = {
+        var result = [Float](repeating:0, count:15_360)
+        let edge = 720
+        for (from, count, pitch) in [(0, 5_760, 620.0), (7_680, 7_680, 480.0)] {
+            for i in 0..<count {
+                let closest = min(i, count - 1 - i)
+                let rise = closest >= edge ? 1 : 0.5 - 0.5 * cos(Double.pi * Double(closest) / Double(edge))
+                let value = 2_000 * rise * sin(2 * Double.pi * pitch * Double(i) / 48_000)
+                result[from + i] = Float(floor(value + 0.5)) / 32_768
+            }
+        }
+        return result
+    }()
+
+    private struct Place {
+        var on = false
+        var at = 0
+        var left = 0
+        var sounds: Bool { on || (left > 0 && at < 15_360) }
+    }
+    private let place = OSAllocatedUnfairLock(initialState:Place())
+
+    var sounds: Bool { place.withLock { $0.sounds } }
+
+    func start() { place.withLock { $0 = Place(on:true, at:0, left:Self.fade) } }
+
+    // The rest fades, so that it doesn't click.
+    func stop() { place.withLock { $0.on = false } }
+
+    // Runs on the device's own thread.
+    func fill(_ samples: UnsafeMutableBufferPointer<Float>) -> Bool {
+        samples.update(repeating:0)
+        return place.withLockUnchecked { now in
+            guard now.sounds else { return false }
+            Self.notes.withUnsafeBufferPointer { notes in
+                var i = 0
+                while i < samples.count, now.sounds {
+                    if now.at < notes.count { samples[i] = notes[now.at] * Float(now.left) / Float(Self.fade) }
+                    now.at = (now.at + 1) % Self.round
+                    if !now.on { now.left -= 1 }
+                    i += 1
+                }
+            }
+            return true
+        }
+    }
+
+    func node(_ format: AVAudioFormat) -> AVAudioSourceNode {
+        _ = Self.notes
+        return AVAudioSourceNode(format:format) { [self] silent, _, count, list in
+            let buffers = UnsafeMutableAudioBufferListPointer(list)
+            guard let data = buffers.first?.mData else { return noErr }
+            let samples = UnsafeMutableBufferPointer(start:data.assumingMemoryBound(to:Float.self), count:Int(count))
+            if !fill(samples) { silent.pointee = true }
+            return noErr
+        }
+    }
 }
 
 // All session state belongs to the main thread. Engine startup and teardown
@@ -20,6 +89,8 @@ final class DesktopAudioSession {
     private var stopped = false
     private var readySince: TimeInterval?
     private var muted = false
+    private var interrupted = false
+    private var tone = false
     private var failures = 0
     private var restarts = 0
     private var captured = 0
@@ -60,6 +131,7 @@ final class DesktopAudioSession {
                 guard let self, self.device === sound else { return }
                 self.readySince = ProcessInfo.processInfo.systemUptime
                 self.mode = processed ? "voice" : "standard"
+                if self.tone { sound.waitingTone(true) }
                 self.log.notice("Audio started mode=\(self.mode, privacy:.public)")
                 self.event?("audioReady","")
             }
@@ -102,7 +174,14 @@ final class DesktopAudioSession {
         return packet
     }
 
-    func receive(_ audio: [String]) {
+    func receive(_ audio: [String], interrupted now: Bool = false) {
+        // Their sound is back before the library says so. Then the tone stays off until the network goes again.
+        let waits = now && audio.isEmpty && (tone || !interrupted)
+        interrupted = now
+        if waits != tone {
+            tone = waits
+            if readySince != nil { device?.waitingTone(waits) }
+        }
         guard readySince != nil, let device else { return }
         let submitted = device.receive(audio)
         scheduled += submitted
@@ -122,6 +201,7 @@ final class DesktopAudio: DesktopAudioDevice {
     let frames = VoiceFrames()
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
+    private let tone = WaitingTone()
     private let playback = AVAudioFormat(standardFormatWithSampleRate:48_000, channels:1)!
     private var queued = 0
     private(set) var lastNonSilent = 0
@@ -134,6 +214,7 @@ final class DesktopAudio: DesktopAudioDevice {
     func cancel() {
         cancellation.withLock { canceled = true }
         frames.mute(true)
+        tone.stop()
     }
 
     func start(processed: Bool, interrupted: @escaping () -> Void) throws {
@@ -148,6 +229,9 @@ final class DesktopAudio: DesktopAudioDevice {
               let pcm = AVAudioFormat(commonFormat:.pcmFormatInt16, sampleRate:48_000, channels:1, interleaved:false),
               let converter = AVAudioConverter(from:source, to:pcm) else { throw Failure.unavailable }
         engine.connect(player, to:engine.mainMixerNode, format:playback)
+        let waiting = tone.node(playback)
+        engine.attach(waiting)
+        engine.connect(waiting, to:engine.mainMixerNode, format:playback)
         if processed {
             // VoiceProcessingIO requires identical client formats for both buses.
             // Let the output node handle conversion to the speakers' actual rate.
@@ -216,7 +300,13 @@ final class DesktopAudio: DesktopAudioDevice {
         return queued - before
     }
 
+    func waitingTone(_ on: Bool) {
+        if on { tone.start() } else { tone.stop() }
+    }
+
     func stop() {
+        // The call can end in the middle of a note, which still has its last 10 ms to go.
+        if engine.isRunning, tone.sounds { Thread.sleep(forTimeInterval:0.03) }
         if let observer { NotificationCenter.default.removeObserver(observer); self.observer = nil }
         frames.mute(true)
         if tapping { engine.inputNode.removeTap(onBus:0); tapping = false }

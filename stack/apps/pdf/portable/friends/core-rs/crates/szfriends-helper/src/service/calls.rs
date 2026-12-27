@@ -3,6 +3,7 @@
 mod conference;
 mod connect;
 pub(super) mod early;
+mod gap;
 pub(super) mod history;
 mod links;
 mod media;
@@ -60,6 +61,8 @@ pub(super) struct Calls {
     early: Option<early::Early>,
     /// When a call was answered here.
     answered: Option<Instant>,
+    /// Why the last running call ended, where its app has something to say about it (`gap.rs`).
+    over: Option<([u8; 16], &'static str)>,
     /// The last call declined here, or left unanswered (`true`): a late invitation to it doesn't ring.
     declined: Option<([u8; 16], Instant, bool)>,
     /// The devices the online driver was told we are calling.
@@ -91,6 +94,7 @@ struct Call {
     pulse: Instant,
     /// When it last went over to another connection.
     moved: Instant,
+    line: gap::Line,
     /// Answered here, and nothing came yet that only a caller who knows of it sends: it is said again until then.
     unconfirmed: bool,
     /// When it was answered, and whether the other side's app, and the one here, gave it sound or took part in pictures.
@@ -156,6 +160,7 @@ impl Call {
         self.open_path();
         self.phase = Phase::Active;
         self.heard = Instant::now();
+        self.line.alive(self.heard);
         self.answered = Some(self.heard);
         Ok(())
     }
@@ -163,6 +168,7 @@ impl Call {
     fn no_media(&self) -> bool {
         self.guest.is_none()
             && !(self.theirs && self.ours)
+            && !self.line.gone()
             && self.answered.is_some_and(|at| at.elapsed() > NO_MEDIA)
     }
     /// What is said once and lost when its connection gives way: the answer, then the offer for media beside the stream.
@@ -217,8 +223,12 @@ impl State {
     }
     fn trusted_caller(&self, link: u64) -> Option<(String, String)> {
         let conversation = self.carrier_conversation(link)?.to_owned();
-        let p = self.store.person_with_conversation(&conversation).ok()??;
         let remote = self.sessions.map.get(&link)?.channel.remote_identity()?;
+        self.trusted_device(conversation, remote)
+    }
+    /// The device of a friend, by what is stored now: for a call whose session is gone too.
+    fn trusted_device(&self, conversation: String, remote: &[u8; 32]) -> Option<(String, String)> {
+        let p = self.store.person_with_conversation(&conversation).ok()??;
         if p.relation != Relation::Friend
             || p.key_change_pending
             || p.left_list_at.is_some()
@@ -253,6 +263,7 @@ impl State {
             heard: now,
             pulse: now,
             moved: now,
+            line: gap::Line::new(session.channel.calls_resume()),
             unconfirmed: false,
             answered: None,
             theirs: false,
@@ -330,18 +341,20 @@ impl State {
             }
         }
         self.leg_tick();
+        self.seek_line();
     }
     fn leg_tick(&mut self) {
         self.follow_call();
         let Some(c) = self.calls.current.as_ref() else { return };
+        let waits = c.waits();
+        let gone = !waits && (c.heard.elapsed() > Duration::from_secs(7) || !self.on_its_link(c));
         if self.removed_computer()
-            || !self.trusted_leg(c)
+            || !(self.trusted_leg(c) || waits && self.trusted_device(c.conversation.clone(), &c.device).is_some())
             || c.missed_poll()
             || (c.phase != Phase::Active && c.started.elapsed() > Duration::from_secs(30))
-            || c.heard.elapsed() > Duration::from_secs(7)
-            || self.direct_peer(c.link) != Some((c.peer, c.route))
+            || gone
         {
-            self.end_call();
+            self.give_up();
             return;
         }
         if c.pulse.elapsed() >= Duration::from_millis(800) {
@@ -351,9 +364,10 @@ impl State {
             if let Some(loss) = c.media.as_mut().and_then(Media::report) {
                 packet = packet.with(tag::DATA, [loss]);
             }
+            packet = c.line.pulse(packet);
             let link = c.link;
             let again = c.to_say_again();
-            if !self.call_send(link, &packet) && !self.lose_mixer() {
+            if !self.call_send(link, &packet) && !waits && !self.lose_mixer() {
                 self.calls.current = None;
             } else {
                 for frame in again {
@@ -370,6 +384,10 @@ impl State {
             self.calls.early = None;
         }
         if self.early_control(link, id, step, f) {
+            return;
+        }
+        if step == gap::RESUME {
+            self.resume_frame(link, id);
             return;
         }
         if (20..=27).contains(&step) {
@@ -402,6 +420,7 @@ impl State {
                     return;
                 };
                 c.conference = true;
+                c.line = gap::Line::new(false);
                 c.group_media = self.media_capable(owner, link);
                 c.guest = Some(guest);
             }
@@ -409,6 +428,9 @@ impl State {
             if let Some((.., unanswered)) = declined.filter(|_| step == INVITE) {
                 self.decline_on(link, id, unanswered);
                 return;
+            }
+            if step == INVITE {
+                self.calls_anew(id, &c.device);
             }
             if self.calls.dial.is_some() {
                 // Both called each other. The same rule on both sides keeps one of the two calls: the lower device's.
@@ -460,7 +482,14 @@ impl State {
         }
         let rings = |c: &Call| c.id == id && c.phase == Phase::Incoming && c.guest.is_none();
         let rang = step == END && self.calls.current.as_ref().is_some_and(rings);
+        let ran = step == END && self.calls.current.as_ref().is_some_and(|c| c.id == id && c.phase == Phase::Active);
         self.leg_frame(link, id, step, data);
+        if step == PULSE {
+            self.pulse_said(link, id, f);
+        }
+        if ran && self.calls.current.is_none() && f.get(tag::REASON) == Some(&[gap::NO_SOUND]) {
+            self.calls.over = Some((id, "no_sound"));
+        }
         if rang && self.calls.current.is_none() {
             self.calls.elsewhere = match f.get(tag::REASON) {
                 Some(&[TAKEN]) => Some((id, "answered_elsewhere")),
@@ -470,7 +499,7 @@ impl State {
         }
     }
     fn leg_frame(&mut self, link: u64, id: [u8; 16], step: u8, data: &[u8]) {
-        if matches!(step, ACCEPT | END | PULSE | PATH) && self.calls.current.as_ref().is_some_and(|c| c.id == id) {
+        if matches!(step, ACCEPT | END | PULSE | PATH | gap::RESUME) && self.calls.current.as_ref().is_some_and(|c| c.id == id) {
             let mut c = self.calls.current.take().unwrap();
             self.follow_peer(&mut c, link, step);
             self.calls.current = Some(c);
@@ -480,12 +509,14 @@ impl State {
             return;
         }
         if self.direct_peer(link) != Some((c.peer, c.route)) {
-            if !self.lose_mixer() {
+            // One that waits finds its way again at the next look (`links.rs`).
+            if !c.waits() && !self.lose_mixer() {
                 self.calls.current = None;
             }
             return;
         }
         let c = self.calls.current.as_mut().unwrap();
+        c.line.alive(Instant::now());
         if connected(step) {
             c.unconfirmed = false;
             c.theirs |= step != PATH;
@@ -556,6 +587,11 @@ impl State {
         let mut result = self.do_call_command(client, kind, v);
         self.call_history();
         self.trim_pipes();
+        if let Some((_, reason)) = self.calls.over.filter(|(id, _)| kind == "call_poll" && v["call_id"] == hex(id)) {
+            if let Some(answer) = result.as_mut().ok().filter(|a| a["state"] == "idle") {
+                answer["reason"] = json!(reason);
+            }
+        }
         // Asked about a call that rang here: why it is over, where the caller's app says it.
         if let Some((_, reason)) = self.calls.elsewhere.filter(|(id, _)| kind == "call_poll" && v["call_id"] == hex(id)) {
             if let Some(answer) = result.as_mut().ok().filter(|a| a["state"] == "idle") {
@@ -616,9 +652,13 @@ impl State {
                 }
                 return self.reconnecting_response();
             }
-            if self.direct_peer(c.link) != Some((c.peer, c.route)) || !self.trusted_leg(c) {
-                self.end_call();
-                return idle();
+            if !c.waits() && (!self.on_its_link(c) || !self.trusted_leg(c)) {
+                let id = c.id;
+                self.give_up();
+                return match self.calls.over.filter(|over| over.0 == id) {
+                    Some((_, reason)) => Ok(json!({"state":"idle","reason":reason})),
+                    None => idle(),
+                };
             }
         }
         match kind {
@@ -641,7 +681,8 @@ impl State {
                     guest.count = 2;
                 }
                 let (link, id, offer) = (c.link, c.id, c.offer());
-                if !self.call_send(link, &control(id, ACCEPT)) {
+                let waits = c.waits();
+                if !self.call_send(link, &control(id, ACCEPT)) && !waits {
                     self.calls.current = None;
                     return Err(denied());
                 }
@@ -661,6 +702,9 @@ impl State {
                     self.decline_on(link, id, unanswered);
                     self.calls.current = None;
                     return idle();
+                }
+                if v["reason"] == "no_sound" {
+                    self.end_without_sound();
                 }
                 self.end_call();
                 return idle();
@@ -697,16 +741,23 @@ impl State {
                 if p.pump(media, &mut c.video) {
                     (c.unconfirmed, c.theirs) = (false, true);
                 }
+                // Without a session no END can come, so nothing else holds the call either.
+                if let Some(at) = p.alive.filter(|_| self.sessions.map.contains_key(&link)) {
+                    c.line.alive(at);
+                }
             }
+            let gone = c.line.gone();
             media.link_feedback(backlog);
+            if c.line.interrupted() {
+                response["interrupted"] = json!(true);
+            }
             response["audio_frame_ms"] = json!(media.frame_ms());
             response["transport"] = json!(if c.route == "bluetooth" {
                 "bluetooth"
             } else if c.udp.as_ref().is_some_and(udp::Path::pictures) {
                 "udp"
             } else if self.calls.pipes.contains_key(&link)
-                || self.sessions.map[&link].meta.native_tcp
-                || self.sessions.map[&link].meta.transport == Some("TCP")
+                || self.sessions.map.get(&link).is_some_and(|s| s.meta.native_tcp || s.meta.transport == Some("TCP"))
             {
                 "tcp"
             } else {
@@ -716,13 +767,14 @@ impl State {
             if kind == "call_poll" && supplied.is_some() {
                 if let Some(packet) = v["audio"].as_str().and_then(|p| media.encode(p)) {
                     if !c.udp.as_mut().is_some_and(|p| p.audio(&packet)) {
-                        if queued < 4 {
+                        // A line that is gone would keep it, and bring it all before the first word afterwards.
+                        if queued < 4 && !gone {
                             stream = Some(control(c.id, AUDIO).with(tag::DATA, packet));
-                        } else {
+                        } else if !gone {
                             media.feedback(18);
                             c.video.audio_pressure(18);
                         }
-                    } else if queued >= 4 && c.udp.as_ref().is_some_and(udp::Path::sound_alone) {
+                    } else if queued >= 4 && !gone && c.udp.as_ref().is_some_and(udp::Path::sound_alone) {
                         // Pictures wait in the stream, where sound would have waited with them.
                         c.video.audio_pressure(18);
                     }
@@ -731,7 +783,7 @@ impl State {
             }
         }
         if let Some(f) = stream {
-            if !self.call_send(link, &f) {
+            if !self.call_send(link, &f) && !self.calls.current.as_ref().is_some_and(Call::waits) {
                 if self.lose_mixer() {
                     return self.reconnecting_response();
                 }

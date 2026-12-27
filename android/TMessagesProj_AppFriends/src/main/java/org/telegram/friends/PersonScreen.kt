@@ -105,7 +105,7 @@ internal fun PersonFacts(facts: JSONObject?) {
 }
 
 @Composable
-internal fun PersonScreen(person: PersonRef, ready: Boolean, back: () -> Unit, message: (String) -> Unit) {
+internal fun PersonScreen(person: PersonRef, ready: Boolean, back: () -> Unit, begin: Boolean = false, message: (String) -> Unit) {
     val profile = rememberProfile(person.chat, person.member, ready)
     val facts = profile.facts
     val scope = rememberCoroutineScope()
@@ -116,12 +116,13 @@ internal fun PersonScreen(person: PersonRef, ready: Boolean, back: () -> Unit, m
     // Somebody in a linked app without a chat yet: the app is asked for one, and then it opens.
     val list by FriendsHost.list.collectAsState()
     val change = list?.opt("plugins_revision")
-    var starting by remember { mutableStateOf(false) }
+    // [begin]: that was done just before, on the page that led here.
+    var starting by remember { mutableStateOf(begin) }
     LaunchedEffect(change) { if (facts != null && person.chat.endsWith(":contacts")) profile.load() }
     LaunchedEffect(facts) {
         val chat = facts?.string("conversation_id").orEmpty()
         if (starting && chat.isNotBlank()) message(chat)
-        else if (facts?.optBoolean("starting") != true) starting = false
+        else if (facts != null && !facts.optBoolean("starting")) starting = false
     }
     val name = facts?.string("name").orEmpty().ifBlank { person.name }
     val scroll = rememberScrollState()

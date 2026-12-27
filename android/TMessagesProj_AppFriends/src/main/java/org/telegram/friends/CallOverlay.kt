@@ -273,6 +273,7 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
     val who = if (locked) "" else if (group) video?.sources?.selected?.name.orEmpty() else peer?.string("title").orEmpty().ifBlank { call?.name.orEmpty() }
     val from = if (who.isBlank()) "" else " from $who"
     val theirs = when {
+        call?.interrupted == true -> "Reconnecting…"
         noPicture && long && silent -> "No picture or sound$from " + if (seen) "right now" else "yet"
         silent -> "No sound$from yet"
         noPicture && long -> "No picture$from " + if (seen) "right now" else "yet"

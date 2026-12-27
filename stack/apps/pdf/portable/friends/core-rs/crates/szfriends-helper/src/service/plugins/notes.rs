@@ -80,6 +80,9 @@ pub(super) fn say(state: &mut State, req: &Value) -> Answer {
     if req["typing"].is_object() {
         return say_writing(state, &peer, &source, &req["typing"]);
     }
+    if req["found"].is_object() {
+        return adding::say(state, &peer, &source, &req["found"]);
+    }
     let v = &req["link"];
     let time = |key: &str| v[key].as_i64().filter(|at| *at > 0);
     let link = Link { state: state_of(v).ok_or_else(invalid)?, since: time("since_ms"), checked: time("checked_ms") };
@@ -138,6 +141,14 @@ fn hear(state: &mut State) {
             let app = app_id(&peer, source);
             if note["typing"].is_object() {
                 news |= hear_writing(state, &app, &note["typing"]);
+                continue;
+            }
+            if note["find"].is_object() {
+                adding::asked(state, &peer, source, &note["find"]);
+                continue;
+            }
+            if note["found"].is_object() {
+                news |= adding::found(state, &app, &note["found"]);
                 continue;
             }
             let Some(said) = state_of(&note["link"]) else { continue };
@@ -207,6 +218,7 @@ impl State {
         hear(self);
         send(self);
         tell_writing(self);
+        adding::tick(self);
     }
 }
 

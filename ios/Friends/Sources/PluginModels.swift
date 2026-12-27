@@ -14,6 +14,8 @@ struct LinkedApp: Identifiable, Equatable {
     let ownIcon: Bool
     /// What the person’s own QR code in that app says: others scan it there to add them. Never shown as text, opened or passed on.
     let code: String
+    /// How somebody new can be looked for there. Nil: not from here.
+    let adding: ContactWays?
 
     init?(_ row: JSON) {
         id = row.text("app_id")
@@ -27,6 +29,7 @@ struct LinkedApp: Identifiable, Equatable {
         icon = row.text("icon")
         ownIcon = row.flag("own_icon")
         code = row.text("contact_code")
+        adding = ContactWays(row.object("add_contact"))
     }
 
     static func directory(_ reply: JSON) -> [LinkedApp]? {

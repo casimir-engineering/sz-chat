@@ -78,8 +78,16 @@ impl State {
         (self.sessions.map.iter())
             .filter(|(&link, s)| link != c.link && s.channel.remote_identity() == Some(&c.device))
             .filter(|(&link, _)| self.takes_call(link, c))
-            .min_by_key(|(&link, s)| (super::conference::rank(s.channel.initiator_route()), link))
+            // One that was heard just now first: of several silent ones, the call would go back and forth past it.
+            .min_by_key(|(&link, s)| (self.quiet(link, SILENT), super::conference::rank(s.channel.initiator_route()), link))
             .map(|(&link, _)| link)
+    }
+
+    /// Whether nothing at all came on this session for so long.
+    pub(super) fn quiet(&self, link: u64, long: Duration) -> bool {
+        self.sessions.map.get(&link).is_none_or(|s| {
+            szfriends_core::session::monotonic_now().saturating_sub(s.channel.last_heard()) > long
+        })
     }
 
     /// Whether `link` is a session with the device of `c` on which the call can go on.
@@ -108,6 +116,9 @@ impl State {
         (c.link, c.peer, c.route, c.moved) = (link, peer, route, std::time::Instant::now());
         c.datagrams = self.sessions.map.get(&link).and_then(|s| s.meta.datagrams.clone());
         if c.phase == super::Phase::Active {
+            if c.keeps() {
+                self.call_send(link, &super::control(c.id, super::gap::RESUME));
+            }
             c.open_path();
             for frame in c.to_say_again() {
                 self.call_send(link, &frame);
@@ -119,7 +130,9 @@ impl State {
     pub(super) fn follow_call(&mut self) {
         let Some(mut c) = self.calls.current.take() else { return };
         if !self.on_its_link(&c) || Self::silent(&c) {
-            if let Some(link) = self.other_link(&c) {
+            // Its own session on another path counts too, for a call that waits.
+            let same = || (c.waits() && !self.on_its_link(&c) && self.takes_call(c.link, &c)).then_some(c.link);
+            if let Some(link) = self.other_link(&c).or_else(same) {
                 self.move_call(&mut c, link);
                 // The invitation may have gone with the other session: whoever has it already lets a second one pass.
                 if c.phase == super::Phase::Outgoing && !c.conference && c.heard == c.started && c.link == link {
@@ -127,6 +140,7 @@ impl State {
                 }
             }
         }
+        self.line_seen(&mut c);
         self.calls.current = Some(c);
     }
 
@@ -136,8 +150,14 @@ impl State {
         if c.link == link || !self.takes_call(link, c) {
             return;
         }
-        let stays = self.on_its_link(c) && !Self::silent(c);
+        // A call that waits may just have moved to a session as dead as the one before.
+        let dead = c.keeps() && self.quiet(c.link, SILENT);
+        let stays = self.on_its_link(c) && !Self::silent(c) && !dead;
         if stays && step == super::PULSE {
+            return;
+        }
+        if stays && step == super::gap::RESUME && self.identity.public_key() < c.device {
+            self.call_send(c.link, &super::control(c.id, super::gap::RESUME));
             return;
         }
         // The caller gave up another of the connections it rang on, not the call: that END comes on this one too.
