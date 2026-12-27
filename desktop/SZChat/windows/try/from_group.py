@@ -81,6 +81,9 @@ def member(name):
     time.sleep(1.5)
     click("members")
     time.sleep(3)
+    click(text="Find members")
+    screen.typed(name.split()[0])
+    time.sleep(1)
     edge = screen.window().element_info.rectangle.left
     found = [w for w in parts() if w.is_visible() and w.element_info.name == name and w.element_info.rectangle.left > edge + 330]
     found[-1].click_input()
