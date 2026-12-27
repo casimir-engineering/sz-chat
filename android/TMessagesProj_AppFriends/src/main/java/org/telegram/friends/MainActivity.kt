@@ -51,6 +51,7 @@ class Messenger : Application() {
         Translation.install(this)
         ChatOrder.install(this)
         NeedsYouNotices.install(this)
+        OlderMessagesHere.install(this)
         AppLock.started()
         FriendsHost.install(this, FriendsConfig("SZ Chat", "szmessenger", listOf("*"),
             qrImage = ::friendsIdQr, supportsIdScanner = true, releaseHints = BuildConfig.UPDATE_ENABLED))
@@ -146,6 +147,7 @@ private sealed interface Page {
     data object Settings : Page
     data class Folders(val account: String, val from: Page, val initial: Set<String>? = null, val only: String? = null) : Page
     data class LinkedApps(val from: Page) : Page
+    data class BringOlder(val account: String, val app: String, val chat: String?, val from: Page) : Page
     data class Assistant(val from: Page) : Page
     data class Translation(val from: Page) : Page
     data object Profile : Page
@@ -184,6 +186,7 @@ private sealed interface Page {
         Settings -> "Settings"
         is Folders -> "Chat folders"
         is LinkedApps -> "Linked apps"
+        is BringOlder -> "Bring older messages"
         is Assistant -> "Assistant"
         is Translation -> "Translation"
         Profile -> "Profile"
@@ -419,6 +422,7 @@ private fun MessengerScreens() {
             (current is Page.Person && current.account != account) ||
             (current is Page.Shared && current.account != account) ||
             (current is Page.Compare && current.account != account) ||
+            (current is Page.BringOlder && current.account != account) ||
             (current is Page.Details && current.account != account)) page = Page.Chats
     }
     // Its app was unlinked, here or on another device.
@@ -449,6 +453,7 @@ private fun MessengerScreens() {
             route == noticeTag(account, it.string("conversation_id"))
         }
         val plugin = plugins.apps.firstOrNull { it.linked && noticeTag(account, it.peerId) == route }
+        val olderOf = plugins.apps.firstOrNull { it.linked && noticeTag(account, OlderMessagesHere.thread(it.id)) == route }
         val contactsIn = plugins.apps.firstOrNull { it.linked && noticeTag(account, contactsOf(it.id)) == route }
         val group = groupList?.data?.entries("groups")?.firstOrNull {
             route == noticeTag(account, "group:" + it.string("group_id"))
@@ -458,6 +463,7 @@ private fun MessengerScreens() {
             route == NEEDS_YOU -> { folders.tab = null; folders.archive = false; Page.Chats }
             route == noticeTag(account, "join") -> Page.Devices(Page.Chats)
             plugin != null -> { folders.openApp(plugin.id); Page.Chats }
+            olderOf != null -> page.takeIf { it is Page.BringOlder && it.app == olderOf.id } ?: Page.BringOlder(account, olderOf.id, null, Page.Chats)
             contactsIn != null -> { contactsTab = contactsIn.id; Page.Contacts }
             direct != null && incomingRequest(direct) -> Page.AddFriends
             direct != null && sentRequest(direct) -> Page.Request(account, direct.string("conversation_id"), Page.Chats)
@@ -563,6 +569,7 @@ private fun MessengerScreens() {
             is Page.Translation -> { dismissInput(); page = current.from }
             is Page.Folders -> { dismissInput(); page = current.from }
             is Page.LinkedApps -> { dismissInput(); page = current.from }
+            is Page.BringOlder -> page = current.from
             Page.Appearance, Page.Updates, Page.Notifications, Page.Storage, Page.Privacy, Page.Lock, Page.Calls, Page.Mesh, Page.PhoneAssistant, Page.Licenses -> page = Page.Settings
             is Page.LicenseOf -> page = Page.Licenses
             Page.Cities, Page.ChatBackground -> page = Page.Appearance
@@ -598,6 +605,7 @@ private fun MessengerScreens() {
         LocalFolderAround provides { chat -> folders.state?.around(if (chat.startsWith("group/")) "group:" + chat.removePrefix("group/") else chat)?.name },
         LocalCarriers provides carriers, LocalGroups provides groupList?.data,
         LocalShowShared provides { chat, title, kind -> dismissInput(); page = Page.Shared(account, chat, title, kind, page) },
+        LocalBringOlder provides { app, chat -> dismissInput(); page = Page.BringOlder(account, app, chat, page) },
         LocalCompare provides { chat, title -> dismissInput(); page = Page.Compare(account, chat, title, page) },
         LocalShowPerson provides { person -> dismissInput(); page = Page.Person(account, page, person) }) { Surface(Modifier.fillMaxSize()) {
         TranslationNotices()
@@ -629,6 +637,7 @@ private fun MessengerScreens() {
                     (to == (from as? Page.FriendsSee)?.from) ||
                     (to == (from as? Page.Folders)?.from) ||
                     (to == (from as? Page.LinkedApps)?.from) ||
+                    (to == (from as? Page.BringOlder)?.from) ||
                     (to == (from as? Page.Assistant)?.from) ||
                     (to == (from as? Page.Translation)?.from) ||
                     (from != Page.Chats && to == Page.Settings)
@@ -666,6 +675,7 @@ private fun MessengerScreens() {
                     }
                     is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back, plugins, library, shared = folderChanges != null, only = current.only) }
                     is Page.LinkedApps -> key(account) { LinkedApps(plugins, folderChanges != null, back) }
+                    is Page.BringOlder -> if (current.account == account) key(current) { BringOlder(current.app, current.chat, back) }
                     is Page.Assistant -> key(assistantOwner) {
                         AssistantChat(assistant, folders, library, assistantDirectory, back)
                     }

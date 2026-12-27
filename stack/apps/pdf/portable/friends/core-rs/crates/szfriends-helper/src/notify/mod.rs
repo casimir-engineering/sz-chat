@@ -48,7 +48,7 @@ pub struct Reply {
 pub struct Request {
     /// `message:<item id>`, `missed_call:<item id>`, `file:<transfer id>`, `request:<conversation id>:<n>`, `join:<join id>`, `link:<id>`.
     pub key: String,
-    /// `message`, `file`, `request`, `link`, `join`, `needs_you`.
+    /// `message`, `file`, `request`, `link`, `join`, `needs_you`, `history_import`.
     pub kind: &'static str,
     /// `messages`, `files`, `requests`.
     pub channel: &'static str,
@@ -62,6 +62,8 @@ pub struct Request {
     pub open: Open,
     /// With `needs_you`: the request as the chat list has it.
     pub needs_you: Option<serde_json::Value>,
+    /// With `history_import`: the app's row as the chat list has it.
+    pub import: Option<serde_json::Value>,
     /// In a linked app's group: who wrote the newest message, as `sender_id` of its item.
     pub sender_id: Option<String>,
 }
@@ -91,6 +93,9 @@ impl Request {
         }
         if let Some(row) = &self.needs_you {
             request["needs_you"] = row.clone();
+        }
+        if let Some(row) = &self.import {
+            request["history_import"] = row.clone();
         }
         request
     }

@@ -29,6 +29,7 @@ private fun PluginAppsPanel(store: PluginStore, pictures: Boolean) {
         val name = list?.entries("rows")?.firstOrNull { it.string("conversation_id") == app.peerId }?.string("title")
         return name?.takeIf { it.isNotBlank() && it != app.name && it != app.peerId }
     }
+    val bring = LocalBringOlder.current
     val scope = rememberCoroutineScope()
     var pending by remember { mutableStateOf<Pair<PluginApp, Boolean>?>(null) }
     var query by remember { mutableStateOf("") }
@@ -89,6 +90,9 @@ private fun PluginAppsPanel(store: PluginStore, pictures: Boolean) {
                 TextButton(enabled = !busy, onClick = { pending = app to !app.linked }) {
                     Text(if (app.linked) "Unlink" else if (sender(app) != null) "Review and link" else "Link")
                 }
+            }
+            rememberOlder(app.id.takeIf { app.linked })?.takeIf { it.canStart && it.ways.isNotEmpty() || it.going }?.let {
+                TextButton({ bring(app.id, null) }) { Text("Bring older messages") }
             }
             if (app.linked && app.ai) TranslateApp(app)
             // What was being asked about it goes too.

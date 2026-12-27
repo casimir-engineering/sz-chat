@@ -36,6 +36,9 @@ internal class LinkState(private val state: String, val since: Long, val checked
         else -> Shown.STARTING
     }
 
+    /** What is written here only waits. With "needs_you" waiting doesn't help. */
+    val waits = state == "starting" || state == "down"
+
     companion object {
         fun of(list: JSONObject?): Map<String, LinkState> = list?.entries("link_state").orEmpty().associate { row ->
             row.string("app_id") to LinkState(row.string("state"), row.optLong("since_ms"), row.optLong("checked_ms"), row.string("cause"))

@@ -330,6 +330,7 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
             .map_err(internal)?;
         }
         "app" if !outgoing && v["needs_you"].is_object() => needs::take(c, &app, &v["needs_you"])?,
+        "app" if !outgoing && v["history_import"].is_object() => importing::take(c, &app, &v["history_import"])?,
         "app" if !outgoing && v["contact_request"].is_object() => adding::take(c, &app, &v["contact_request"])?,
         "app" if !outgoing => {
             let icon = v["icon"].as_str().filter(|d| !d.is_empty() && d.len() <= ICON);
@@ -367,7 +368,7 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
         }
         "action" => {
             let action = v["action"].as_str().unwrap_or("");
-            let known = ["react", "recall", "edit", "read", "accept", "decline", "fetch", "resolve", "start", "load", "contact", "add"].contains(&action);
+            let known = ["react", "recall", "edit", "read", "accept", "decline", "fetch", "resolve", "start", "load", "contact", "add", "import_answer", "unsend"].contains(&action);
             let (true, Ok(reply), Some(ts)) = (known, token(v, "reply_id"), ts) else { return Ok(true) };
             let mut data = json!({});
             for key in ["emoji", "on", "text", "target_reply_id", "media_id", "part", "remark"] {

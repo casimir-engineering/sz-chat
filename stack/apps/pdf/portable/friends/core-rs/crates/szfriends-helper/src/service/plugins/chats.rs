@@ -224,6 +224,25 @@ fn says_own(app: &str) -> String {
     format!("EXISTS(SELECT 1 FROM szp_items o WHERE o.app={app} AND ((o.kind=0 AND o.mine=1) OR (o.kind=1 AND o.twin<>'')))")
 }
 
+/// Whether a message of the person's own waits in this app, or in one of this computer: it shows a clock.
+pub(super) fn own_waits(state: &State, app: Option<&str>, peer: Option<&str>) -> bool {
+    let sql = "SELECT 1 FROM szp_items i JOIN szp_apps a ON a.app=i.app JOIN messages m ON m.seq=i.seq
+        WHERE i.seq>(SELECT max(seq)-2000 FROM szp_items) AND i.kind=1 AND i.outgoing=1 AND i.twin='' AND m.cancelled=0 AND m.sent_at*1000>?3
+        AND (a.app=?1 OR a.peer=?2) AND NOT EXISTS(SELECT 1 FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread
+        AND r.event=i.event AND r.kind=2 AND r.outgoing=0 AND r.status<>'submitted')";
+    exists(state.store.connection(), sql, params![app, peer, now() - PATIENCE]).unwrap_or(false)
+}
+
+/// Whether the app has said nothing yet of this message of the person's own, and it may still get it: it left this
+/// device, or may have.
+fn undecided(c: &Connection, app: &str, peer: &str, thread: &str, item: &str, reply: &str) -> Result<bool> {
+    let open = "SELECT 1 FROM szp_items i WHERE i.app=?1 AND i.thread=?2 AND i.event=?3 AND i.kind=1 AND i.outgoing=1 AND i.twin=''
+        AND NOT EXISTS(SELECT 1 FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event AND r.kind=2 AND r.outgoing=0)
+        AND NOT EXISTS(SELECT 1 FROM outbox o WHERE o.conversation_id=?4 AND o.item_id=?5 AND o.state IN(0,1) AND o.attempts=0)
+        AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.conversation_id=?4 AND m.item_id=?5 AND (m.cancelled=1 OR m.sent_at*1000<?6))";
+    exists(c, open, params![app, thread, reply, peer, item, now() - PATIENCE])
+}
+
 /// The person's own message `i` went out, in SQL: the same as `item` shows. `?1` is the time now.
 pub(super) fn went() -> String {
     format!(
@@ -311,6 +330,7 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
     let (file, sent_here) = media::way(state, row.reply, &row.twin, row.rev, extra);
     if file.is_object() {
         let event = if sent_here { &row.event } else { row.name() };
+        let said = facts.failure_reason.clone();
         media::show(state, app, thread, event, &mut facts, file, sent_here, look);
         if sent_here {
             use szfriends_core::presentation::TransferState as Shown;
@@ -324,6 +344,10 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
             // Got here again, an own file is what it was before: sent, with its original to open.
             if facts.transfer_state == Some(Shown::Received) && facts.outbox_state == Some(OutboxState::Delivered) {
                 facts.transfer_state = Some(Shown::Delivered);
+            }
+            // And what came of it is the linked app's word, not that its copy got here.
+            if facts.transfer_state == Some(Shown::Received) && facts.outbox_state == Some(OutboxState::Failed) {
+                (facts.transfer_state, facts.failure_reason) = (Some(Shown::Failed), said);
             }
         }
         more.insert("media".into(), file["kind"].clone());
@@ -643,6 +667,7 @@ pub(in crate::service) fn list(state: &State, builder: &SnapshotBuilder, shown: 
     }
     list["more_linked"] = json!(more);
     needs::describe(state, builder, list);
+    importing::describe(state, builder, list);
     link::describe(state, builder, list);
     if linked.is_empty() {
         return;
@@ -1442,6 +1467,10 @@ fn on_item(state: &mut State, kind: &str, app: &App, thread: &str, row: &Row, it
             media::stop(state, &app.facts.id, &media)?;
         }
         "cancel_transfer" | "cancel_message" => {
+            if undecided(state.store.connection(), &app.facts.id, &app.peer, thread, item, &row.event)? {
+                // It left this device and still waits over there.
+                return delete(state, app, thread, Some(names(row)), None, false);
+            }
             if let Some(file) = media["id"].as_str() {
                 state.act(0, Intent::CancelTransfer { transfer_id: file.to_owned() })?;
             }
@@ -1754,6 +1783,7 @@ fn forget_items(state: &mut State, peer: &str, items: Vec<String>) -> Result<()>
 /// that a new message can bring it back.
 /// `through`: what the person deleted on another device, up to that time.
 /// `ended`: its time is over, so what was done to it goes too.
+/// What still waits over there is not to go out any more: the app's computer hears that.
 pub(super) fn delete(
     state: &mut State, app: &App, thread: &str, names: Option<HashSet<String>>, through: Option<i64>, ended: bool,
 ) -> Answer {
@@ -1761,6 +1791,7 @@ pub(super) fn delete(
     let id = &app.facts.id;
     let mut items = vec![];
     let mut files = HashSet::new();
+    let mut unsent = vec![];
     {
         let quoted = format!("\"thread_id\":{}", json!(thread));
         let mut q = c
@@ -1785,6 +1816,11 @@ pub(super) fn delete(
                 || (matches!(data["kind"].as_str(), Some("reply" | "result")) && about("reply_id"))
                 || (ended && matches!(data["kind"].as_str(), Some("reactions" | "action")) && (about("event_id") || about("target_reply_id")));
             if is_it {
+                if let Some(reply) = data["reply_id"].as_str().filter(|_| data["kind"] == "reply" && !ended) {
+                    if undecided(c, id, &app.peer, thread, &item, reply)? {
+                        unsent.push(reply.to_owned());
+                    }
+                }
                 files.extend(more::picture_id(&data["media"]["id"]).map(str::to_owned));
                 files.extend(more::picture_id(&data["card"]["id"]).map(str::to_owned));
                 items.push(item);
@@ -1835,6 +1871,11 @@ pub(super) fn delete(
     }
     let peer = app.peer.clone();
     forget_items(state, &peer, items)?;
+    for reply in unsent {
+        if act(state, &app.facts.id, thread, &reply, "unsend", json!({"target_reply_id":reply}), &media::new_id()).is_err() {
+            crate::log!("plugins: a deleted message could not be taken back over there");
+        }
+    }
     state.changed();
     Ok(json!({}))
 }

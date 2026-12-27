@@ -3,7 +3,7 @@
 //! changed the network, asks again first. A message that just came in from the app says by itself that all of it works.
 //! Looking for it is no news for the first minute: a phone lets go of its connections at rest, so every return to the app
 //! begins with that, and mostly it takes a few seconds.
-use super::chats::App;
+use super::chats::{self, App};
 use super::*;
 use std::time::{Duration, Instant};
 use szfriends_core::presentation::SnapshotBuilder;
@@ -14,6 +14,8 @@ pub(in crate::service) const CAPABILITY: &str = "link_state";
 pub(super) const SILENT: i64 = 120_000;
 /// Until then nobody is told that something is looked for, or that the app over there starts.
 pub(super) const PATIENT: i64 = 60_000;
+/// The same while a message of the person's own waits: longer than most returns to the app take.
+const WAITED: i64 = 5_000;
 /// How often a quiet link is asked, and how long the answer may take.
 const ASK_EVERY: Duration = Duration::from_secs(20);
 const ANSWER: Duration = Duration::from_secs(8);
@@ -53,7 +55,8 @@ pub(in crate::service) struct Links {
 
 impl Link {
     /// `ok`, `starting`, `down`, or nothing to say. With it since when: the last sign of life, or since it is looked for.
-    fn state(&self, now: i64, offline: bool) -> (&'static str, i64) {
+    /// `waits`: whether a message of the person's own waits for it.
+    fn state(&self, now: i64, offline: bool, waits: impl Fn() -> bool) -> (&'static str, i64) {
         let since = self.heard.max(self.looking);
         if self.session.is_some() && self.sure && now - self.heard <= SILENT {
             ("ok", self.heard)
@@ -61,7 +64,7 @@ impl Link {
             ("", self.heard) // no Internet here, or never talked to it itself: another device of the person's does
         } else if self.told.0 == "down" || now - since > SILENT {
             ("down", self.heard) // until it is heard again
-        } else if now - since > PATIENT {
+        } else if now - since > PATIENT || now - since > WAITED && waits() {
             ("starting", since)
         } else {
             ("ok", since)
@@ -184,7 +187,7 @@ impl State {
                     self.send_message_on(id, &Frame::new(FrameType::Ping));
                 }
             }
-            let state = link.state(now, offline);
+            let state = link.state(now, offline, || chats::own_waits(self, None, Some(&peer)));
             if state.0 != link.told.0 || link.heard - link.told.1 >= TOLD_EVERY {
                 let keep = "INSERT INTO szp_links(peer,heard) VALUES(?1,?2) ON CONFLICT DO UPDATE SET heard=excluded.heard";
                 let _ = self.store.connection().execute(keep, params![peer, link.heard]);
@@ -240,7 +243,9 @@ pub(super) fn describe(state: &State, builder: &SnapshotBuilder, list: &mut Valu
         } else if link.told.0.is_empty() {
             continue;
         } else {
-            if let Some(came) = came {
+            // One from before it fell silent proves nothing. Later than an answer can take, it came another way.
+            let after = link.told.1 + (ASK_EVERY + ANSWER).as_millis() as i64;
+            if let Some(came) = came.filter(|came| link.told.0 == "ok" || *came > after) {
                 row = json!({"app_id":facts.id,"state":"ok","heard_ms":came.max(link.told.1)});
             }
             notes::join(state, &facts.id, &mut row, came);

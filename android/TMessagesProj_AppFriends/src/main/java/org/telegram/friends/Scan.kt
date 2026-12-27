@@ -163,7 +163,7 @@ private fun ConnectApp(code: ConnectionCode, ready: Boolean, plugins: PluginStor
     var failed by remember(code) { mutableStateOf(false) }
     AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text("Connect ${code.name}?") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Its chats will appear in SZ Chat, in their own tab.")
+            Text("Its chats will have their own tab. You can read and answer them here.")
             if (failed) Text("Couldn’t connect. Show a new code and scan it again.",
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
         } },

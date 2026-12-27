@@ -110,6 +110,7 @@ internal object AppLock {
     private fun hideCards() {
         MessageNotifications.hideAll(app)
         NeedsYouNotices.hide(app)
+        OlderMessagesService.hide()
     }
 
     /** Android may have ended the app before the time was up. Then the cards still say everything. */

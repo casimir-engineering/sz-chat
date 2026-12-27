@@ -12,6 +12,7 @@ pub(super) mod contacts;
 pub(super) mod media;
 pub(super) mod link;
 mod more;
+pub(super) mod importing;
 pub(super) mod needs;
 mod ends;
 mod notes;
@@ -199,10 +200,13 @@ fn revision(c: &Connection) -> Result<i64> {
     c.query_row("SELECT n FROM szp_rev", [], |r| r.get(0)).map_err(internal)
 }
 
-/// A linked app `a` of friend `f` that has sent a conversation or a message.
+/// A linked app `a` of friend `f` that has sent something for its tab: a conversation, a message, its contacts, or its offer
+/// to bring older messages, which the person may use before there is any chat.
 const USABLE: &str = "f.relation=2 AND f.key_change_pending=0
  AND (EXISTS(SELECT 1 FROM szp_items WHERE app=a.app AND kind=0 AND outgoing=0)
-  OR EXISTS(SELECT 1 FROM szp_threads WHERE app=a.app AND outgoing=0))";
+  OR EXISTS(SELECT 1 FROM szp_threads WHERE app=a.app AND outgoing=0)
+  OR EXISTS(SELECT 1 FROM szp_members WHERE app=a.app AND thread='contacts')
+  OR EXISTS(SELECT 1 FROM szp_imports WHERE app=a.app))";
 const CONVERSATIONS: &str = "SELECT thread FROM (SELECT thread FROM szp_items WHERE app=?1 AND kind=0 AND outgoing=0
  UNION SELECT thread FROM szp_threads WHERE app=?1 AND outgoing=0) t
  WHERE NOT EXISTS(SELECT 1 FROM szp_chats h WHERE h.app=?1 AND h.thread=t.thread AND h.hidden=1)";
@@ -305,6 +309,12 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
     if !exists(&tx, "SELECT 1 FROM meta WHERE key='szp.translated'", [])? {
         tx.execute("INSERT INTO meta(key,value) VALUES('szp.translated','1')", []).map_err(internal)?;
         let again = linked::carries(more::TRANSLATED);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
+    }
+    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_imports'", [])? {
+        tx.execute_batch(&(importing::SCHEMA.to_owned() + &counted(&["szp_imports"]))).map_err(internal)?;
+        let again = linked::carries(importing::CARRIED);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
@@ -1087,7 +1097,7 @@ fn requests(state: &State, req: &Value) -> Answer {
     if level > 1 && some(apart::Rule { ends: false, no_ai: true }) {
         can.push("ai".into());
     }
-    Ok(json!({"level":level,"can":can,"all":all,"waits_for":waits_for,"typing":notes::writing(state, peer, source),"find":adding::searches(state, peer, source),"replies":items.into_iter().map(|(_, one)| one).collect::<Vec<_>>()}))
+    Ok(json!({"level":level,"can":can,"all":all,"waits_for":waits_for,"typing":notes::writing(state, peer, source),"find":adding::searches(state, peer, source),"import":importing::asked(state, peer, source),"replies":items.into_iter().map(|(_, one)| one).collect::<Vec<_>>()}))
 }
 
 /// Up to 64 messages of a source in one step.

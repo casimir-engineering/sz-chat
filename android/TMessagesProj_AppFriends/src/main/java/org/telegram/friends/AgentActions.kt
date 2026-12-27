@@ -1120,7 +1120,7 @@ internal class AgentHands(
         val (chat, item) = item(given.text("message")!!)
         if (group(chat)) throw ToolFailure("In a group a message can only be taken back, where read_chat lists it.")
         if (!canDeleteHere(item)) throw ToolFailure("This message can’t be deleted now.")
-        return Prepared("Delete this message for you?", "${title(chat)}: ${short(covered(item).ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, 300)}\n\nOthers in the chat keep it.", "Delete", always = lasting(chat)) {
+        return Prepared("Delete this message for you?", "${title(chat)}: ${short(covered(item).ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, 300)}${afterDeleting(listOf(item))?.let { "\n\n$it" }.orEmpty()}", "Delete", always = lasting(chat)) {
             assistantCall("delete_message_here", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")))
             done("Deleted a message from ${quoted(chat)} for you")
         }

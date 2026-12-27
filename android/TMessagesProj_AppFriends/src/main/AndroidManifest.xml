@@ -98,6 +98,10 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Stay reachable for encrypted messages and incoming peer-to-peer calls, which arrive over direct connections this app has to keep open." />
         </service>
+        <service android:name=".OlderMessagesService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="While another app on this phone copies the person's older messages to their own computer over the home network, notice at once when the phone leaves that network and say so." />
+        </service>
         <activity android:name=".IncomingCallActivity" android:exported="false"
             android:taskAffinity="${applicationId}.ringing" android:excludeFromRecents="true"
             android:launchMode="singleTask"

@@ -47,7 +47,8 @@ private const val DISMISS = "org.telegram.friends.DISMISS"
 private const val CHILD = 5801
 private const val SUMMARY = 5802
 private const val GROUP = "szchat.dialogs"
-private const val CHANNEL = "szchat.messages"
+internal const val MESSAGES = "szchat.messages"
+private const val CHANNEL = MESSAGES
 private const val REVISION = "szchat.revision"
 internal const val NOTICE_HISTORY = "szchat.history"
 private const val INPUT = "text"
@@ -191,6 +192,7 @@ internal object MessageNotifications : NotificationPresenter {
     override fun post(context: Context, request: Request): Boolean {
         // NeedsYouNotices shows these.
         if (request.kind == "needs_you") return true
+        if (request.kind == OlderMessagesHere.KIND && OlderMessagesHere.told(request)) return true
         tasks.launch {
             // These come with a push. A channel doesn't.
             if (request.kind in setOf("message", "group", "request") && !request.thread.startsWith("channel:"))
@@ -381,7 +383,7 @@ internal object MessageNotifications : NotificationPresenter {
         if (again || old == null || before != null) shown[tag] = Shown(
             (before?.requests.takeIf { old != null }.orEmpty() + batch).takeLast(10), faces)
         val builder = base(context).setContentTitle(latest.title.legible()).setContentText(previewWords(latest.body))
-            .setLargeIcon(picture).setWhen(card?.`when`?.takeIf { again } ?: System.currentTimeMillis()).setShowWhen(true)
+            .setLargeIcon(picture.takeIf { latest.kind != OlderMessagesHere.KIND }).setWhen(card?.`when`?.takeIf { again } ?: System.currentTimeMillis()).setShowWhen(true)
             .setContentIntent(openChat(context, tag)).setDeleteIntent(action(context, DISMISS, tag, revision))
             // Only the pictures are new after a redraw. A silent card would take away the banner that may still be on the screen.
             .setNumber(number).setSilent(again && follow || latest.silent).setOnlyAlertOnce(!follow)

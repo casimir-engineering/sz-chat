@@ -41,6 +41,20 @@ private fun outcome(item: JSONObject): String = item.optJSONObject("status")?.st
 /** Whether an own message didn't arrive and nothing more is tried. */
 internal fun notSent(item: JSONObject) = item.string("direction") == "out" && outcome(item) == "failed"
 
+/** What deleting own and others' messages here means for the others. Those that weren't sent they never had: null when there are no others to speak of. */
+internal fun afterDeleting(items: List<JSONObject>): String? {
+    val failed = items.count { notSent(it) && !left(it) }
+    val waiting = items.count { signOf(it) == Sign.WAITING }
+    val one = items.size == 1
+    return when {
+        items.isNotEmpty() && failed == items.size -> null
+        failed + waiting == 0 -> if (one) "It will be deleted from this phone only." else "They will be deleted from this phone only."
+        failed + waiting < items.size -> "They will be deleted from this phone only. The others in this chat still have what was sent."
+        one -> "If it’s already on its way, the others in this chat still get it."
+        else -> "What is already on its way still reaches the others in this chat."
+    }
+}
+
 // The same signs mean the same in the list of chats: a clock while a message is only on this device, one tick as soon as it
 // has left it, also when it waits somewhere for a friend who is offline, and two once it was read.
 private fun signOf(item: JSONObject): Sign? = if (item.string("direction") != "out") null else when (outcome(item)) {

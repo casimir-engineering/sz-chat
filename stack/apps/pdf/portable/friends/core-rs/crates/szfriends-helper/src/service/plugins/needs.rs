@@ -19,7 +19,7 @@ CREATE TABLE szp_needs(app TEXT PRIMARY KEY NOT NULL REFERENCES szp_apps(app) ON
 pub(super) const CARRIED: &[&str] = &["\"needs_you\":{"];
 
 /// An app's bare scheme (`example://`), if one may open it.
-fn opens(v: &Value) -> Option<&str> {
+pub(super) fn opens(v: &Value) -> Option<&str> {
     let all = v.as_str()?;
     card::scheme(&json!(all.strip_suffix("://")?)).filter(|s| s.len() <= 31).map(|_| all)
 }
@@ -56,7 +56,7 @@ pub(super) fn again(c: &Connection) -> Result<()> {
     if exists(c, "SELECT 1 FROM sqlite_temp_master WHERE name='szp_needs_read'", [])? {
         return Ok(());
     }
-    let carried = linked::carries(&[CARRIED, adding::CARRIED, more::AI].concat());
+    let carried = linked::carries(&[CARRIED, adding::CARRIED, importing::CARRIED, more::AI].concat());
     c.execute_batch(&format!(
         "CREATE TEMP TABLE szp_needs_read(at INTEGER); INSERT OR IGNORE INTO szp_pending
         SELECT seq FROM messages WHERE seq>(SELECT coalesce(max(seq),0)-5000 FROM messages) AND cancelled=0 AND {carried}"

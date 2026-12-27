@@ -463,16 +463,18 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                     // A search shows the folders above the chats, in the person's own order.
                     val listed = remember(rows, folderRows, first, search != null) { if (folderRows.isEmpty()) rows else if (search != null) folderRows + rows else if (folder != null) sorted(folderRows) + rows else sorted(rows + folderRows) }
                     // Older chats of the apps, which the library has not listed yet.
-                    val older = data?.optBoolean("more_linked") == true && !archive && (app != null || search != null || folder?.id in partly)
+                    val moreOlder = data?.optBoolean("more_linked") == true && !archive && (app != null || search != null || folder?.id in partly)
                     if (search == null && !archive && folder == null) needs.forEach { item ->
                         if (app == null || app.id == item.app) NeedsYouCard(item, linkedApps.firstOrNull { it.id == item.app })
                     }
                     if (app != null && search == null && !archive && needs.none { it.app == app.id }) links[app.id]?.takeIf { it.shown != LinkState.Shown.STARTING || app.id in slowLinks }
                         ?.let { LinkLine(it) { aboutLink = app.id } }
+                    val older = if (app != null && search == null && !archive && folder == null) rememberOlder(app.id) else null
+                    older?.let { OlderCard(it) }
                     if (search == null && !archive && hidden.isNotEmpty() && folder == null && app == null && localIds.isEmpty()) {
                         ArchiveRow(hidden.joinToString(limit = 4) { it.string("title") }) { store.archive = true }
                     }
-                    if (rows.isEmpty() && folderRows.isEmpty() && matches.isEmpty() && data != null && !waiting && !history.failed && !history.loading && !older) {
+                    if (rows.isEmpty() && folderRows.isEmpty() && matches.isEmpty() && data != null && !waiting && !history.failed && !history.loading && !moreOlder) if (older?.loading == true) GettingContacts(older, Modifier.fillMaxSize()) else {
                         val empty = data.optJSONObject("empty")
                         Column(Modifier.fillMaxSize().padding(34.dp), verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally) {
@@ -550,7 +552,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 }
                             }
                         }
-                        if (older) item {
+                        if (moreOlder) item {
                             TextButton({
                                 loadingOlder = true
                                 scope.launch {

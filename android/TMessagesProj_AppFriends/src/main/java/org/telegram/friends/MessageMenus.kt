@@ -241,9 +241,9 @@ internal fun ForwardDialog(messages: List<Forwarded>, close: () -> Unit, success
 }
 
 @Composable
-internal fun DeleteHere(count: Int, close: () -> Unit, delete: () -> Unit) = AlertDialog(
+internal fun DeleteHere(count: Int, after: String?, close: () -> Unit, delete: () -> Unit) = AlertDialog(
     onDismissRequest = close,
     title = { Text(if (count == 1) "Delete this message?" else "Delete $count messages?") },
-    text = { Text(if (count == 1) "It will be deleted from this phone only." else "They will be deleted from this phone only.") },
+    text = after?.let { { Text(it) } },
     dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
     confirmButton = { TextButton(onClick = { close(); delete() }) { Text("Delete", color = MaterialTheme.colorScheme.error) } })

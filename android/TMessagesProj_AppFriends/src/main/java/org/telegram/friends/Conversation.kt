@@ -159,7 +159,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
         }
     }
     deleting?.let { items ->
-        DeleteHere(items.size, { deleting = null }) {
+        DeleteHere(items.size, afterDeleting(data?.entries("items").orEmpty().filter { it.string("item_id") in items }), { deleting = null }) {
             picked = emptySet()
             for (item in items) run("delete_message_here", JSONObject().put("item_id", item),
                 if (items.size == 1) "Couldn’t delete this message. Try again." else "Couldn’t delete every message. Try again.")
@@ -222,13 +222,14 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
             TranslateChosen(id, chosen, translate) { picked = emptySet() }
             if (chosen.all(::canDeleteHere)) TelegramButton(R.drawable.msg_delete, "Delete") { deleting = picked }
         } else SearchHeader(search) {
+            val waits = isAppRef(id) && LinkState.of(inbox)[id.removePrefix("app:").substringBefore(':')]?.waits == true
             ChatHeader(header?.string("title") ?: "Chat",
-                display?.optInt("member_count")?.takeIf { linked && it > 0 && display.optBoolean("group") }?.let(::peopleLabel)
+                if (waits) "Waiting for connection…" else display?.optInt("member_count")?.takeIf { linked && it > 0 && display.optBoolean("group") }?.let(::peopleLabel)
                     ?: data?.optJSONObject("header")?.string("subtitle").orEmpty().ifBlank { route?.string("label").orEmpty() }
                         // How a friend is connected takes a moment to find out. Its place is kept, so that the name doesn't move.
                         .ifBlank { if (linked || request != null) "" else "\u200B" },
-                home, connection(route, firstRow?.optJSONObject("found")),
-                status = if (here == null) null else ({ PresenceLine(here) }),
+                home, if (waits) null else connection(route, firstRow?.optJSONObject("found")),
+                status = if (waits || here == null) null else ({ PresenceLine(here) }),
                 onTitleClick = if (ready && header != null) ({ more(request) }) else null,
                 face = { HeaderFace(face) }) {
                 if (channel != null && ready) FilterChip(openOnly, {
@@ -349,7 +350,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     }
                     DayAtTop(list, history)
                     channel?.run { EmptyState(display) }
-                    if (linked && channel == null && data != null && !later && history.isEmpty()) NothingHereYet(data?.optJSONObject("app")?.string("name").orEmpty())
+                    if (linked && channel == null && data != null && !later && history.isEmpty()) NothingHereYet(id, data?.optJSONObject("app")?.string("name").orEmpty())
                     if (away || later) NewestMessages(place.count) {
                         if (later) anchor = null
                         scope.launch { list.animateScrollToItem(0) }
@@ -383,14 +384,20 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     }
 }
 
-/** In a chat of the linked app [name] that has brought no message so far. */
+/** In a [chat] of the linked app [name] that has brought no message so far. */
 @Composable
-private fun BoxScope.NothingHereYet(name: String) {
+private fun BoxScope.NothingHereYet(chat: String, name: String) {
+    val older = rememberOlder(chat.split(':').getOrNull(1))?.takeIf { it.canStart && it.ways.isNotEmpty() }
+    val bring = LocalBringOlder.current
     Surface(Modifier.align(Alignment.Center).padding(24.dp).widthIn(max = 320.dp), shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface.copy(alpha = .94f)) {
         Column(Modifier.padding(18.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
             Text("No messages here yet", fontSize = 16.sp, fontWeight = FontWeight.Medium)
-            Text(if (name.isBlank()) "New messages appear here. Older ones may not be here yet."
+            if (older != null) {
+                Text("New messages appear here. If your phone has older ones, you can bring them.", fontSize = 14.sp, lineHeight = 19.sp,
+                    textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton({ bring(older.app, chat) }) { Text("Bring older messages") }
+            } else Text(if (name.isBlank()) "New messages appear here. Older ones may not be here yet."
                 else "New messages appear here. Older ones may not be here yet: look for them in $name.",
                 fontSize = 14.sp, lineHeight = 19.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
