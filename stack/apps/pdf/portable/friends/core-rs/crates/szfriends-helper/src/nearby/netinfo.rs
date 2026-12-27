@@ -40,7 +40,7 @@ pub fn read() -> Option<PlatformStatus> {
             }
         }
         #[cfg(windows)]
-        return szfriends_helper_sys::windows::power::power().map(|power| PlatformStatus {
+        return szfriends_helper_sys::power::power().map(|power| PlatformStatus {
             charging: power.mains,
             battery: power.battery,
             low_power: Some(power.saver),
