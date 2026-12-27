@@ -9,7 +9,7 @@ import sys
 import urllib.request
 
 given = list(sys.argv)
-new = pathlib.Path(given[1]).resolve()
+over = pathlib.Path(given[1]).resolve()  # linked.py has a "new" of its own
 old = pathlib.Path("90.exe").resolve()
 urllib.request.urlretrieve("https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.258/SZChat-windows-x64.exe", old)
 assert hashlib.sha256(old.read_bytes()).hexdigest() == "5fb6968a369a771f8c1090fe325f3186f065eaf0f92dd831f63de59e7c2abfff"
@@ -64,7 +64,7 @@ screen.typed("half a thought")
 time.sleep(2)
 shot("in-90")
 before = digest()
-print("RESULT installer over the running 90:", subprocess.run([str(new), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"], timeout=300).returncode, before, "->", digest(), flush=True)
+print("RESULT installer over the running 90:", subprocess.run([str(over), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"], timeout=300).returncode, before, "->", digest(), flush=True)
 must("another program now:", digest() != before)
 must("the window comes back by itself after:", until(lambda: bool(screen.windows()), 30))
 if not screen.windows():
