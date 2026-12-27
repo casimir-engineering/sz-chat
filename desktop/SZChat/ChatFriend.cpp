@@ -285,7 +285,11 @@ void ChatWindow::State::addTranslate(QVBoxLayout *box, const QString &ref) {
 	line->addWidget(where);
 	view->hide();
 	box->addWidget(view);
-	const auto show = [=](bool on, const QString &engine) {
+	const auto show = [=, this](bool on, QString engine) {
+		// There it is only about what the linked app itself translated.
+		const auto without = withoutAi(key);
+		check->setText(without ? tr("Show translated messages") : tr("Translate this chat"));
+		if (without) engine.clear();
 		const QSignalBlocker quiet(check);
 		check->setChecked(on);
 		where->setText(engine == u"openrouter"
@@ -295,9 +299,11 @@ void ChatWindow::State::addTranslate(QVBoxLayout *box, const QString &ref) {
 				: tr("Messages others write here will be sent to our server, which translates them and doesn’t keep them.")) : QString());
 		where->setVisible(!where->text().isEmpty());
 	};
-	info.translate = [=, now = std::make_shared<QJsonObject>(), guard = QPointer<QWidget>(view)](const QJsonObject &data) {
-		if (!guard || *now == data) return;
+	info.translate = [=, this, now = std::make_shared<QJsonObject>(), guard = QPointer<QWidget>(view)](const QJsonObject &data) {
+		const auto without = withoutAi(key);
+		if (!guard || (*now == data && check->property("without").toBool() == without)) return;
 		*now = data;
+		check->setProperty("without", without);
 		view->setVisible(!data.isEmpty());
 		const auto on = flag(data, "on") || flag(data, "given");
 		show(on, str(data, "engine"));

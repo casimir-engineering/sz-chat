@@ -394,8 +394,11 @@ private fun MessengerScreens() {
     }
     val style = LocalAppearance.current
     val window = androidx.activity.compose.LocalActivity.current
-    val assistantDirectory = remember(directory) { assistantChats(directory) }
+    val shutApps = remember(directory, plugins.apps) { ShutApps.find(directory.values, plugins.apps) }
+    val assistantDirectory = remember(directory, shutApps) { assistantChats(directory, shutApps) }
     SideEffect {
+        ShutApps.tabs = shutApps
+        assistant.leaveShut()
         assistant.app = AgentApp(context, style, folders, library, assistantDirectory, ::show) { words ->
             if (Feedback.text.isBlank()) Feedback.text = words
             window?.let { Feedback.open(it, "Assistant") }
@@ -569,7 +572,7 @@ private fun MessengerScreens() {
     /** From an open chat: the Assistant used last, which may read that chat for the next message. */
     @Composable
     fun InChat(chat: String, from: Page, content: @Composable () -> Unit) {
-        val able = (assistantDirectory[chat]?.let { !isBlocked(it) && !incomingRequest(it) } ?: isAppRef(chat)) && supportsFolders
+        val able = (assistantDirectory[chat]?.let { !isBlocked(it) && !incomingRequest(it) } ?: (isAppRef(chat) && !shut(chat, shutApps))) && supportsFolders
         CompositionLocalProvider(LocalChatAssistant provides remember(chat, from, able) { ChatAssistant(if (!able) null else ({
             dismissInput()
             assistant.clearContext()

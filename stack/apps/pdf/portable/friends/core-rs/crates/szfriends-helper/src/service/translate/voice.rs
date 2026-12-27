@@ -56,6 +56,9 @@ impl State {
         let item = req["item_id"].as_str().ok_or_else(|| field("item_id"))?;
         let text = req["text"].as_str().map(str::trim).filter(|t| t.chars().count() <= MOST);
         let text = text.ok_or_else(|| field("text"))?;
+        if closed(&self.store, chat) && !text.is_empty() {
+            return Err(IntentError::new("not_allowed"));
+        }
         let language = req["language"].as_str().and_then(text::known).unwrap_or_default();
         let c = self.store.connection();
         if text.is_empty() {

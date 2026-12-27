@@ -357,7 +357,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 batch(index.batch(localIds, pin = !allPinned))
                             }
                             // Feedback channels never go to Assistant.
-                            if (base != null && refs.none(::isChannelRef)) MenuAction(R.drawable.msg_bot, "Ask Assistant") { more = false; assistant(refs) }
+                            if (base != null && refs.none { isChannelRef(it) || shut(it) }) MenuAction(R.drawable.msg_bot, "Ask Assistant") { more = false; assistant(refs) }
                             if (localIds.size == 1) MenuAction(R.drawable.msg_settings, "Chat options") { more = false; selected = localIds.first() }
                         }
                     }

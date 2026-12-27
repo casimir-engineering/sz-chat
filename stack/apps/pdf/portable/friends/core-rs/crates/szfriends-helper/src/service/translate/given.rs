@@ -30,7 +30,12 @@ impl State {
         let wanted = match covered {
             _ if asked => true,
             // Where nobody was ever asked it costs nobody anything.
-            Covered::None => settings.first && (settings.on || settings.engine.is_none()) && !turned_off(&self.store, chat),
+            Covered::None => {
+                // Where nothing else can be had, it is there until they turn it off.
+                (settings.first || closed(&self.store, chat))
+                    && (settings.on || settings.engine.is_none())
+                    && !turned_off(&self.store, chat)
+            }
             covered => covered.has(&self.store, chat, item),
         };
         let (words, parts) = text::take_out(&said);

@@ -190,8 +190,8 @@ abstract class BasePhoneAssistantService : AppFunctionService() {
         return friends {
             val sent = if (chat.group) {
                 if (!canSendGroup(groupSnapshot(chat.ref))) throw AppFunctionNotSupportedException("This group can’t receive messages now.")
-                FriendsHost.call("send_group_message", groupMessage(chat.ref.removePrefix("group:"), draft))
-            } else FriendsHost.call("send_message", draft.fields(chat.ref))
+                assistantCall("send_group_message", groupMessage(chat.ref.removePrefix("group:"), draft))
+            } else assistantCall("send_message", draft.fields(chat.ref))
             AssistantSentMessage(chat.name, delivery(chat, sent, text))
         }
     }
@@ -263,7 +263,7 @@ abstract class BasePhoneAssistantService : AppFunctionService() {
 
     /** The view's present state. Subscribing changes nothing in the account, not even what is unread. */
     private suspend fun view(name: String, params: JSONObject? = null): JSONObject? {
-        val fields = JSONObject().put("view", name).apply { params?.let { put("params", it) } }
+        val fields = JSONObject().put("view", name).put("assistant", true).apply { params?.let { put("params", it) } }
         return withContext(NonCancellable) {
             val routed = FriendsHost.request(FriendsHost.HOST, "subscribe", fields)
             val subscription = routed.reply.optJSONObject("result")?.string("subscription")

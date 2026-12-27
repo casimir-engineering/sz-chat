@@ -164,6 +164,7 @@ const CAPABILITIES: &[&str] = &[
     szfriends_core::presentation::COMPARE,
     plugins::contacts::CAPABILITY,
     plugins::adding::CAPABILITY,
+    plugins::AI,
     "chats.delete",
     "chat.coming",
     "chat.notes",

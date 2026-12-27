@@ -90,7 +90,9 @@ private fun PluginAppsPanel(store: PluginStore, pictures: Boolean) {
                     Text(if (app.linked) "Unlink" else if (sender(app) != null) "Review and link" else "Link")
                 }
             }
-            if (app.linked) TranslateApp(app)
+            if (app.linked && app.ai) TranslateApp(app)
+            // What was being asked about it goes too.
+            if (!app.ai) LaunchedEffect(app.id) { Translation.leave(null) }
             HorizontalDivider(thickness = 0.5.dp)
         }
     }

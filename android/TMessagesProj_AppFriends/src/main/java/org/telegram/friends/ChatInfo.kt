@@ -173,7 +173,7 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
                     if (facts.has("muted")) AlwaysSection(id, remember(facts) { Hush(facts) }, ready && !busy)
                     if (!group) PersonFacts(profile.facts)
                     if (ready) SharedMediaRow(id, title)
-                    view?.optJSONObject("translate")?.takeIf { canTranslateChats() }?.let { ContactSection {
+                    chatTranslate(view)?.takeIf { canTranslateChats() && !closed(it) }?.let { ContactSection {
                         TranslateChat(id, it, Modifier.padding(horizontal = Sizes.rowSide, vertical = 12.dp))
                     } }
                     ContactSection {

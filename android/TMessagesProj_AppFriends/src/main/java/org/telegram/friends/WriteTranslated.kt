@@ -86,6 +86,14 @@ internal class WriteTranslated(private val chat: String, private val draft: Muta
         scope.launch { runCatching { Translation.near(chat) } }
     }
 
+    /** Nothing is translated here any more. What the person wrote stays, and so does the way back to it. */
+    fun leave() {
+        job?.cancel()
+        busy = false
+        choosing = false
+        asks = null
+    }
+
     /** Whoever types on keeps what they typed. */
     fun typed(body: String) {
         if (!busy || body == asked) return
@@ -131,7 +139,7 @@ internal fun rememberWriteTranslated(chat: String, draft: MutableState<Draft>): 
 /** Left of the paperclip, while there are words to translate. */
 @Composable
 internal fun WriteTranslatedButton(writer: WriteTranslated, draft: Draft, translate: JSONObject?, enabled: Boolean) {
-    if (!WriteButton.of(LocalContext.current).on || !Translation.writing || translate == null) return
+    if (!WriteButton.of(LocalContext.current).on || !Translation.writing || translate == null || closed(translate)) return
     if (draft.own != null || draft.body.none(Char::isLetter)) return
     LaunchedEffect(writer, draft.body) { writer.near() }
     val to = translate.string("write")
@@ -146,13 +154,14 @@ internal fun WriteTranslatedButton(writer: WriteTranslated, draft: Draft, transl
 
 /** Above the field, once its text is a translation: what the person wrote, and the way back to it. */
 @Composable
-internal fun OwnTextRow(writer: WriteTranslated, own: OwnText, enabled: Boolean, undo: () -> Unit) {
+internal fun OwnTextRow(writer: WriteTranslated, own: OwnText, translate: JSONObject?, enabled: Boolean, undo: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 5.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (writer.busy) CircularProgressIndicator(Modifier.padding(3.dp).size(20.dp), strokeWidth = 2.dp)
         else Icon(painterResource(R.drawable.msg_translate), null, Modifier.size(26.dp), tint = colors.primary)
         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-            Text("Translated to ${languageName(own.to)}", Modifier.clickable(enabled && !writer.busy, "Choose another language", Role.Button) { writer.choosing = true }
+            Text("Translated to ${languageName(own.to)}", (if (closed(translate)) Modifier
+                else Modifier.clickable(enabled && !writer.busy, "Choose another language", Role.Button) { writer.choosing = true })
                 .padding(vertical = 2.dp), color = colors.primary, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
             Text(own.text, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (own.uncertain) Text("Check the numbers and links before you send it.", Modifier.padding(top = 2.dp), color = colors.error, fontSize = 13.sp, lineHeight = 17.sp)
@@ -164,6 +173,8 @@ internal fun OwnTextRow(writer: WriteTranslated, own: OwnText, enabled: Boolean,
 /** The questions before a text is translated. */
 @Composable
 internal fun WriteTranslatedQuestions(writer: WriteTranslated, own: OwnText?, translate: JSONObject?) {
+    LaunchedEffect(writer, closed(translate)) { if (closed(translate)) writer.leave() }
+    if (closed(translate)) return
     if (writer.choosing) Languages("Write in", Translation.state?.strings("languages").orEmpty(),
         setOfNotNull(own?.to ?: translate?.string("write")?.ifEmpty { null }), many = false, { writer.choosing = false }) { chosen ->
         writer.choosing = false

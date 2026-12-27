@@ -99,6 +99,19 @@ impl Connects {
     pub(crate) fn revision(&self) -> i64 {
         self.revision
     }
+    /// The apps that have the person's code and have given nothing yet, each with a row of its own.
+    pub(super) fn begun(&self, c: &Connection) -> Result<Vec<String>> {
+        let begun = self.all.iter().filter(|c| c.stage == Stage::Accepted);
+        begun
+            .map(|item| {
+                let app = app_id(&item.peer, &item.source);
+                let row = "INSERT OR IGNORE INTO szp_apps(app,peer,source,name)
+                    SELECT ?1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM friends WHERE conversation_id=?2)";
+                c.execute(row, params![app, item.peer, item.source, item.name]).map_err(internal)?;
+                Ok(app)
+            })
+            .collect()
+    }
     /// A contact that is only an app's sender: its acceptance is no news about a person.
     pub(crate) fn carries(&self, conversation: &str) -> bool {
         self.all.iter().any(|c| c.peer == conversation)
@@ -335,6 +348,12 @@ pub(super) fn list(state: &State) -> Answer {
             _ if item.at < newest => continue,
             Stage::Refused => "refused",
             Stage::Expired => "expired",
+            // It has answered, and gives its chats once all the person's devices are updated.
+            Stage::Accepted
+                if exists(c, "SELECT 1 FROM szp_apps WHERE app=?1 AND no_ai=1", [app_id(&item.peer, &item.source)])? =>
+            {
+                "accepted"
+            }
             _ if late => "expired",
             Stage::Requested => "requested",
             Stage::Accepted => "accepted",
@@ -476,6 +495,10 @@ fn step(state: &mut State, item: &mut Connect, late: bool) -> Result<()> {
         if state.store.outbox_entries_with_client_token(&token).unwrap_or_default().is_empty() {
             state.send_text(&peer, format!("Connect {}{MARK}{meta}", item.name), token)?;
         }
+        // The app may never have read the last hello, or dropped it with the device: it gets a new one.
+        sync(state.store.connection())?;
+        let again = "UPDATE szp_apps SET told=0 WHERE app=?1";
+        state.store.connection().execute(again, [app_id(&peer, &item.source)]).map_err(internal)?;
         item.peer = peer;
         item.code.clear();
         item.stage = Stage::Accepted;

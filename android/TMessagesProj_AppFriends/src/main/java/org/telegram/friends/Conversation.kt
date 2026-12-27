@@ -122,6 +122,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     val data = snapshot.takeIf { ready }
     val display = data ?: cached
     val header = data?.optJSONObject("header") ?: firstRow.takeIf { ready }
+    val translate = remember(data) { chatTranslate(data) }
     // The row of the list is there at once, and has the same picture. A chat that isn't in the list brings its own.
     val face = remember(id, firstRow, header, data) {
         if (header == null) null else firstRow ?: JSONObject().put("conversation_id", id)
@@ -217,7 +218,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                 picked = emptySet()
             }
             if (messages.size == chosen.size) TelegramButton(R.drawable.msg_forward, "Forward") { forward = messages }
-            TranslateChosen(id, chosen, data?.optJSONObject("translate")) { picked = emptySet() }
+            TranslateChosen(id, chosen, translate) { picked = emptySet() }
             if (chosen.all(::canDeleteHere)) TelegramButton(R.drawable.msg_delete, "Delete") { deleting = picked }
         } else SearchHeader(search) {
             ChatHeader(header?.string("title") ?: "Chat",
@@ -234,12 +235,12 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     channel.openOnly = !openOnly
                     sent++
                 }, { Text("Open") }, Modifier.padding(horizontal = 4.dp))
-                SearchAndTranslate(id, data?.optJSONObject("translate"), ready && request == null, draft.value.pending.isEmpty(),
+                SearchAndTranslate(id, translate, ready && request == null, draft.value.pending.isEmpty(),
                     if (ready) directCall(firstRow) else null) { search.edit("") }
             }
         }
         PinnedLine(pins, remember(data) { data?.entries("items") }, jump)
-        TranslateBar(id, data?.optJSONObject("translate"))
+        TranslateBar(id, translate)
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when {
@@ -263,7 +264,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     }
                     if (!place.ready) return@Box
                     LoadLater(list, history, later) { if (going == null) { quiet = it; anchor = it } }
-                    TranslateVisible(id, list, history, data?.optJSONObject("translate"))
+                    TranslateVisible(id, list, history, translate)
                     place.Follow(list, history, later, depth)
                     pins.Follow(list, history, target)
                     mark.Follow(list, history, target)
@@ -285,7 +286,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 onInfo = if (data != null && !linked) messageInfoAction(HistoryScope(direct = id), item) else null,
                                 onReply = { draft.value = draft.value.replyingTo(it, item.string("item_id")) },
                                 onForward = { forward = listOf(it) },
-                                extra = translateChoices(id, item, data?.optJSONObject("translate")) + if (data == null) emptyList() else pins.choices(item) + stickers.choices(item) + files.choices(item) + channel?.choices(item).orEmpty(),
+                                extra = translateChoices(id, item, translate) + if (data == null) emptyList() else pins.choices(item) + stickers.choices(item) + files.choices(item) + channel?.choices(item).orEmpty(),
                                 footer = channel?.footer(item, answer),
                                 place = places[item.string("item_id")] ?: Place.ALONE,
                                 onFile = if (data == null) null else files.tap(item) { data.entries("items") },
@@ -374,7 +375,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                 anchor = null
                 sent++
             }, features = features.takeIf { linked }, page = data?.entries("items").orEmpty(),
-                translate = data?.optJSONObject("translate"), change = change, show = jump) { error = it }
+                translate = translate, change = change, show = jump) { error = it }
             if (search.visible) SearchControls(search)
         }
     }

@@ -132,7 +132,6 @@ internal fun SearchAndTranslate(chat: String, translate: JSONObject?, searchable
         CallButton(call)
         return
     }
-    val on = shownTranslated(translate)
     var menu by remember(chat) { mutableStateOf(false) }
     Box {
         TelegramButton(R.drawable.ic_ab_other, "More options") { menu = true }
@@ -141,7 +140,7 @@ internal fun SearchAndTranslate(chat: String, translate: JSONObject?, searchable
                 leadingIcon = { Icon(painterResource(R.drawable.msg_search), null) })
             if (translateOffered(translate) && someLeft(translate)) DropdownMenuItem({ Text("Translate the rest") }, { menu = false; Translation.start(chat, rest = true) },
                 leadingIcon = { Icon(painterResource(R.drawable.msg_translate), null) })
-            if (translateOffered(translate)) DropdownMenuItem({ Text(if (on) "Show original messages" else "Translate this chat") }, { menu = false; if (on) Translation.turn(chat, false) else Translation.start(chat) },
+            if (translateOffered(translate)) DropdownMenuItem({ Text(translateWord(translate)) }, { menu = false; switchTranslation(chat, translate) },
                 leadingIcon = { Icon(painterResource(R.drawable.msg_translate), null) })
             if (calls && call != null) DropdownMenuItem({ Text(call.word) }, { menu = false; call.start() }, enabled = !inCall,
                 leadingIcon = { Icon(painterResource(R.drawable.msg_calls), null) })

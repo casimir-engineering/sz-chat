@@ -90,16 +90,16 @@ internal suspend fun blockedIn(group: String, member: String, chats: Map<String,
     if (member.isEmpty() || member == "you") return false
     chats[member]?.let { return isBlocked(it) }
     return asked.getOrPut("$group/$member") {
-        try { isBlocked(FriendsHost.call("person", JSONObject().put("conversation_id", group).put("member_id", member))) }
+        try { isBlocked(assistantCall("person", JSONObject().put("conversation_id", group).put("member_id", member))) }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { true }
     }
 }
 
-/** Every chat the Assistant can act on, also those of linked apps. Feedback channels stay outside it. */
-internal fun assistantChats(directory: Map<String, JSONObject>) = directory.filterValues {
+/** Every chat the Assistant can act on, also those of linked apps. Feedback channels stay outside it, and so do apps in [shut]. */
+internal fun assistantChats(directory: Map<String, JSONObject>, shut: Set<String>) = directory.filterValues {
     val id = it.string("conversation_id")
-    !isChannelRef(id) && if (it.string("kind") == "group") it.string("group_state") in setOf("active", "invited") else id != "you" && it.string("kind") != "you"
+    !isChannelRef(id) && !shut(id, shut) && if (it.string("kind") == "group") it.string("group_state") in setOf("active", "invited") else id != "you" && it.string("kind") != "you"
 }
 
 /** What agents from outside can get at. */
@@ -124,7 +124,7 @@ private object Conversations {
     }
     suspend fun read(context: Context, account: String, agent: String): Saved? = scope.async {
         val data = file(context, account, agent).read()?.let { JSONObject(String(it, Charsets.UTF_8)) } ?: return@async null
-        Saved(data.entries("turns").map { Turn(it.getBoolean("user"), it.getString("text"), it.optString("told", it.getString("text")), gone = it.optInt("pictures"), blind = it.optBoolean("blind"), files = filed(it)) },
+        Saved(data.entries("turns").map { Turn(it.getBoolean("user"), it.getString("text"), it.optString("told", it.getString("text")), gone = it.optInt("pictures"), blind = it.optBoolean("blind"), stays = it.optBoolean("stays"), files = filed(it)) },
             data.string("draft"), data.optJSONObject("refs"))
     }.await()
 
@@ -139,7 +139,7 @@ private object Conversations {
             if (turns.isEmpty() && draft.isEmpty()) return@launch file.delete()
             var left = LIMIT
             val rows = turns.takeLastWhile { left -= it.size + it.text.length; left >= 0 }.map { turn ->
-                JSONObject().put("user", turn.user).put("text", turn.text).apply { if (turn.told != turn.text) put("told", turn.told); if (turn.pictures.size + turn.gone > 0) put("pictures", turn.pictures.size + turn.gone); if (turn.blind) put("blind", true); if (turn.files.isNotEmpty()) put("files", JSONArray(turn.files.map(::filed))) }
+                JSONObject().put("user", turn.user).put("text", turn.text).apply { if (turn.told != turn.text) put("told", turn.told); if (turn.pictures.size + turn.gone > 0) put("pictures", turn.pictures.size + turn.gone); if (turn.blind) put("blind", true); if (turn.stays) put("stays", true); if (turn.files.isNotEmpty()) put("files", JSONArray(turn.files.map(::filed))) }
             }
             file.write(JSONObject().put("turns", JSONArray(rows)).put("draft", draft).putOpt("refs", refs).toString().toByteArray())
         }
@@ -189,7 +189,10 @@ internal class AssistantSession(val account: String, private val context: Contex
     var older by mutableStateOf(emptyMap<String, JSONObject>())
     var olderAt: Long? = null
     /** Every chat the Assistant can act on. */
-    fun chats(listed: Map<String, JSONObject>) = if (older.isEmpty()) listed else listed + older.filterKeys { it !in listed }
+    fun chats(listed: Map<String, JSONObject>) = (if (older.isEmpty()) listed else listed + older.filterKeys { it !in listed })
+        .let { all -> if (all.keys.none { shut(it) }) all else all.filterKeys { !shut(it) } }
+    /** How often chats went that the Assistant already knew something of, see [leaveShut]. */
+    var left = 0
     /** What the app has open. The screens keep it up to date. */
     var app: AgentApp? = null
     var notice by mutableStateOf<String?>(null)

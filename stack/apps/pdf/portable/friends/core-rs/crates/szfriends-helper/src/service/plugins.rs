@@ -171,6 +171,15 @@ const CARDS: &str = "ALTER TABLE szp_apps ADD COLUMN scheme TEXT NOT NULL DEFAUL
 // Version 6: the person's own QR code in the app.
 const CODE: &str = "ALTER TABLE szp_apps ADD COLUMN contact_code TEXT NOT NULL DEFAULT '';";
 
+// The app wants no translation and no voice to text in its chats. With a time of its own: a record without the word
+// changes nothing.
+const NO_AI: &str = "
+ALTER TABLE szp_apps ADD COLUMN no_ai INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE szp_apps ADD COLUMN ai_ts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE szp_apps ADD COLUMN waits_for TEXT NOT NULL DEFAULT '[]';";
+/// There is `ai: false`; said by an app that leaves out its buttons for both there.
+pub(super) const AI: &str = "chats.ai";
+
 /// A number that rises with every change to what the plugin calls answer.
 fn revision_schema() -> String {
     String::from("CREATE TABLE szp_rev(n INTEGER NOT NULL);INSERT INTO szp_rev VALUES(1);")
@@ -278,6 +287,12 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
     if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_adds'", [])? {
         tx.execute_batch(&(adding::SCHEMA.to_owned() + &counted(&["szp_adds"]))).map_err(internal)?;
         let again = linked::carries(adding::CARRIED);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
+    }
+    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_apps' AND instr(sql,'no_ai')>0", [])? {
+        tx.execute_batch(NO_AI).map_err(internal)?;
+        let again = linked::carries(more::AI);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
@@ -734,7 +749,7 @@ fn apps(state: &State, strings: &Strings) -> Answer {
             "SELECT a.app,a.peer,a.source,a.name,a.linked,
         (SELECT count(*) FROM (SELECT thread FROM szp_items WHERE app=a.app AND kind=0 AND outgoing=0
           UNION SELECT thread FROM szp_threads WHERE app=a.app AND outgoing=0)),
-        a.icon,a.icon_ts,a.contact_code
+        a.icon,a.icon_ts,a.contact_code,a.no_ai
         FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer WHERE {USABLE}
         ORDER BY a.linked DESC,a.name,a.app"
         ))
@@ -756,6 +771,9 @@ fn apps(state: &State, strings: &Strings) -> Answer {
         let code: String = r.get(8).map_err(internal)?;
         if !code.is_empty() {
             row["contact_code"] = json!(code);
+        }
+        if r.get(9).map_err(internal)? {
+            row["ai"] = json!(false);
         }
         adding::describe(state.store.connection(), strings, &mut row);
         apps.push(row);
@@ -1041,13 +1059,16 @@ fn requests(state: &State, req: &Value) -> Answer {
         items.push((r.get::<_, i64>(6).map_err(internal)?, one));
     }
     items.sort_by_key(|(seq, _)| *seq);
-    let (level, can): (i64, String) = c
-        .query_row("SELECT level,can FROM szp_apps WHERE app=?1", [app_id(peer, source)], |r| Ok((r.get(0)?, r.get(1)?)))
+    let (level, can, waits_for): (i64, String, String) = c
+        .query_row("SELECT level,can,waits_for FROM szp_apps WHERE app=?1", [app_id(peer, source)], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .optional()
         .map_err(internal)?
-        .unwrap_or((1, String::new()));
+        .unwrap_or((1, String::new(), String::new()));
+    let waits_for: Value = serde_json::from_str(&waits_for).unwrap_or_else(|_| json!([]));
     let can: Value = serde_json::from_str(&can).unwrap_or_else(|_| json!([]));
-    Ok(json!({"level":level,"can":can,"typing":notes::writing(state, peer, source),"find":adding::searches(state, peer, source),"replies":items.into_iter().map(|(_, one)| one).collect::<Vec<_>>()}))
+    Ok(json!({"level":level,"can":can,"waits_for":waits_for,"typing":notes::writing(state, peer, source),"find":adding::searches(state, peer, source),"replies":items.into_iter().map(|(_, one)| one).collect::<Vec<_>>()}))
 }
 
 /// Up to 64 messages of a source in one step.

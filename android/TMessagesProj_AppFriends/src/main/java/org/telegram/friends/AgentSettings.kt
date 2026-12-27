@@ -60,9 +60,9 @@ internal class AgentSettings(private val app: AgentApp) {
             "text_size" -> style.resize(value.toInt())
             "corners" -> style.corners(value.toInt())
             "pattern" -> style.wallpaper(on)
-            "notifications" -> FriendsHost.call("set_notifications", JSONObject().put("enabled", on))
-            "notification_text" -> FriendsHost.call("set_notifications", JSONObject().put("preview", on))
-            "mobile_data" -> FriendsHost.call("set_notifications", JSONObject().put("mobile_data", on))
+            "notifications" -> assistantCall("set_notifications", JSONObject().put("enabled", on))
+            "notification_text" -> assistantCall("set_notifications", JSONObject().put("preview", on))
+            "mobile_data" -> assistantCall("set_notifications", JSONObject().put("mobile_data", on))
             "keyboard_privacy" -> KeyboardPrivacy.of(app.context).set(on)
             "screen_text_priority" -> {
                 calls.edit { putBoolean("text_priority", on) }
@@ -70,11 +70,11 @@ internal class AgentSettings(private val app: AgentApp) {
             }
             "translation_language" -> Translation.set(JSONObject().put("to", value))
             "feedback_button" -> FeedbackButton.of(app.context).show(on)
-            "relay_messages" -> FriendsHost.call("set_mesh", JSONObject().put("friends", on))
-            "relay_bitchat" -> FriendsHost.call("set_mesh", JSONObject().put("bitchat", on))
-            "relay_hops" -> FriendsHost.call("set_mesh", JSONObject().put("hops", value.toInt()))
-            "relay_picture_limit" -> FriendsHost.call("set_mesh", JSONObject().put("picture_kib", value.toInt()))
-            "relay_hourly_limit" -> FriendsHost.call("set_mesh", JSONObject().put("budget_kib_hour", value.toInt()))
+            "relay_messages" -> assistantCall("set_mesh", JSONObject().put("friends", on))
+            "relay_bitchat" -> assistantCall("set_mesh", JSONObject().put("bitchat", on))
+            "relay_hops" -> assistantCall("set_mesh", JSONObject().put("hops", value.toInt()))
+            "relay_picture_limit" -> assistantCall("set_mesh", JSONObject().put("picture_kib", value.toInt()))
+            "relay_hourly_limit" -> assistantCall("set_mesh", JSONObject().put("budget_kib_hour", value.toInt()))
             else -> throw ToolFailure("There is no setting $name.")
         }
     }

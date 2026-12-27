@@ -55,13 +55,14 @@ pub(super) fn linked_apps(state: &State, only: Option<&str>) -> Result<Vec<App>>
     let c = state.store.connection();
     let mut q = c
         .prepare(&format!(
-            "SELECT a.app,a.name,a.source,a.icon,a.icon_ts,a.peer,a.scheme FROM szp_apps a
+            "SELECT a.app,a.name,a.source,a.icon,a.icon_ts,a.peer,a.scheme,a.no_ai FROM szp_apps a
             JOIN friends f ON f.conversation_id=a.peer WHERE a.linked=1 AND (?1 IS NULL OR a.app=?1) AND {USABLE}"
         ))
         .map_err(internal)?;
     let rows = q
         .query_map([only], |r| {
-            let facts = LinkedApp { id: r.get(0)?, name: r.get(1)?, source: r.get(2)?, icon: r.get(3)?, scheme: r.get(6)? };
+            let facts = LinkedApp { id: r.get(0)?, name: r.get(1)?, source: r.get(2)?, icon: r.get(3)?, scheme: r.get(6)?,
+                no_ai: r.get(7)? };
             Ok((App { facts, peer: r.get(5)? }, r.get::<_, i64>(4)?))
         })
         .map_err(internal)?;
@@ -985,27 +986,51 @@ pub(super) fn settle_deleted(state: &mut State) -> Result<()> {
     Ok(())
 }
 
-/// Tells each linked app once that this library knows more than text.
+/// Tells each linked app once that this library knows more than text. Also one that has given nothing yet: it may wait to
+/// hear whether its chats would be left alone here.
 pub(super) fn greet(state: &mut State) -> Result<()> {
     let c = state.store.connection();
     // 3: what an app says for older ones about signing in is not needed here.
     let level = 2 + i64::from(state.clients.values().any(|c| c.audience.has(needs::CAPABILITY)));
     // What this device can counts for the person, whose devices pass on to each other all they get: only what each of them
-    // can. Said again when that changes: 10 more without it, 20 with it.
+    // can. Said again when that changes: 10 more without it, 20 with it, 30 with `ai` too, which their apps have to know.
     let me = state.identity.public_key();
+    if !linked::takes_without_ai(c, &me) && state.clients.values().any(|c| c.audience.has(super::AI)) {
+        linked::note_without_ai(c, &me).map_err(internal)?;
+    }
+    let without = match state.own_root() {
+        Some(own) => szfriends_core::store::captions::without_ai_by(c, &own),
+        None => linked::takes_without_ai(c, &me),
+    };
     let all = state.own_root().is_none_or(|own| szfriends_core::store::captions::ended_by(c, &own, Some(&me)));
-    let (can, more): (&[&str], i64) = if all { (&ends::CAN, 20) } else { (&[], 10) };
-    let new: Vec<(String, String, String)> = c
+    let (can, more): (Vec<&str>, i64) = match (all, without) {
+        (true, true) => ([&ends::CAN[..], &["ai"]].concat(), 30),
+        (true, false) => (ends::CAN.to_vec(), 20),
+        _ => (vec![], 10),
+    };
+    // An app that allows no AI waits for all of them, and can say on its page which ones are to be updated.
+    let old = match state.own_root() {
+        Some(own) if !without => szfriends_core::store::captions::with_ai_by(c, &own),
+        _ => vec![],
+    };
+    let waits = 10 * old.len().min(9) as i64;
+    let begun = state.connects.begun(c)?.join(" ");
+    let new: Vec<(String, String, String, bool)> = c
         .prepare(&format!(
-            "SELECT a.app,a.peer,a.source FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer
-            WHERE a.linked=1 AND (a.told%10<?1 OR a.told/10<>{}) AND {USABLE}",
+            "SELECT a.app,a.peer,a.source,a.no_ai FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer
+            WHERE (a.told%10<?1 OR a.told/10<>{}+a.no_ai*{waits}) AND (a.linked=1 AND {USABLE}
+            OR instr(?2,a.app)>0 AND f.relation=2 AND f.key_change_pending=0)",
             more / 10
         ))
-        .and_then(|mut q| q.query_map([level], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
+        .and_then(|mut q| q.query_map(params![level, begun], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect())
         .map_err(internal)?;
-    for (app, peer, source) in new {
-        state.store.connection().execute("UPDATE szp_apps SET told=?2 WHERE app=?1", params![app, level + more]).map_err(internal)?;
-        let meta = json!({"kind":"hello","source":source,"level":level,"can":can,"timestamp_ms":now()});
+    for (app, peer, source, no_ai) in new {
+        let told = level + more + if no_ai { 10 * waits } else { 0 };
+        state.store.connection().execute("UPDATE szp_apps SET told=?2 WHERE app=?1", params![app, told]).map_err(internal)?;
+        let mut meta = json!({"kind":"hello","source":source,"level":level,"can":can,"timestamp_ms":now()});
+        if no_ai && !old.is_empty() {
+            meta["waits_for"] = json!(old);
+        }
         state.send_text(&peer, format!("Hello{MARK}{meta}"), format!("szp2.hello.{}", media::new_id()))?;
     }
     Ok(())
@@ -1807,11 +1832,14 @@ fn search(state: &State, client: u64, req: &Value, only: Option<(&App, &str)>) -
     let offset = req["offset"].as_u64().unwrap_or(0) as usize;
     let words: Vec<&str> = query.split_whitespace().take(8).collect();
     let mut found: Vec<(i64, i64, usize, String, String, String, String, bool)> = vec![];
-    let apps = match only {
+    let mut apps = match only {
         Some((app, _)) => vec![app.clone()],
         None => linked_apps(state, req["app_id"].as_str())?,
     };
     let c = state.store.connection();
+    if req["assistant"] == true {
+        apps.retain(|app| !without_ai(c, &format!("{REF}{}:", app.facts.id)));
+    }
     let one_chat = only.map(|(app, thread)| format!("{REF}{}:{thread}", app.facts.id));
     let again = state.translated_items(client, one_chat.as_deref(), &words);
     // A card's title and a file's name are looked at below: this SQLite reads no JSON.
@@ -1975,6 +2003,22 @@ pub(in crate::service) fn carries(state: &State, peer: &str) -> bool {
 #[cfg(feature = "translate")]
 pub(in crate::service) fn app_of(chat: &str) -> Option<&str> {
     app_named(chat)
+}
+/// Whether a request that the client's Assistant makes (`assistant: true`) names a chat, or the app, that allows no AI.
+pub(in crate::service) fn names_one_without_ai(c: &Connection, frame: &Value) -> bool {
+    match frame {
+        Value::String(text) => text.len() <= 512 && without_ai(c, text),
+        Value::Array(all) => all.iter().any(|one| names_one_without_ai(c, one)),
+        Value::Object(all) => all.iter().any(|(key, one)| match one.as_str().filter(|_| key == "app_id") {
+            Some(app) => without_ai(c, &format!("{REF}{app}:")),
+            None => names_one_without_ai(c, one),
+        }),
+        _ => false,
+    }
+}
+/// Whether the app of `chat` wants no translation, no voice to text and no Assistant there.
+pub(in crate::service) fn without_ai(c: &Connection, chat: &str) -> bool {
+    app_named(chat).is_some_and(|app| exists(c, "SELECT 1 FROM szp_apps WHERE app=?1 AND no_ai=1", [app]).unwrap_or(false))
 }
 #[cfg(feature = "translate")]
 pub(in crate::service) fn is_app(state: &State, app: &str) -> bool {

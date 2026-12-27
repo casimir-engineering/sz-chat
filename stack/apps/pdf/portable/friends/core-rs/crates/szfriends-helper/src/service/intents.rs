@@ -101,6 +101,11 @@ impl State {
             return reply.error("not_ready", None, json!({}));
         };
         let kind = frame["type"].as_str().unwrap_or_default().to_owned();
+        // An Undo there puts folders back as they were, with all their chats.
+        let asks = frame["assistant"] == true && kind != "chat_folders_apply";
+        if asks && super::plugins::chats::names_one_without_ai(self.store.connection(), frame) {
+            return reply.error("not_allowed", None, json!({}));
+        }
         // The person is there and does something others are to hear of, or came back to see what is new.
         let came = kind == "set_active" && frame["active"] == true && !self.is_in_front(client);
         if came || matches!(kind.as_str(), "send_message" | "send_files" | "open_conversation" | "call_start" | "call_accept") {

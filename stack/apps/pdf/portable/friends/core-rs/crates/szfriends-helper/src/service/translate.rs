@@ -355,6 +355,32 @@ fn is_newer(store: &Store, chat: &str, item: &str, since: f64) -> bool {
     c.query_row(sql, params![name, item, since], |r| r.get(0)).unwrap_or(false)
 }
 
+/// The app `app` wants none of this in its chats: what there is goes, as if nobody had ever asked.
+pub(super) fn forget_app(c: &rusqlite::Connection, app: &str) -> rusqlite::Result<()> {
+    let there = |table: &str| {
+        c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [table], |r| r.get::<_, bool>(0))
+    };
+    let chats = format!("app:{app}:");
+    for table in ["translate_done", "translate_asked", "translate_write", "voice_text"] {
+        if there(table)? {
+            c.execute(&format!("DELETE FROM {table} WHERE substr(chat,1,length(?1))=?1"), [&chats])?;
+        }
+    }
+    if there("translate_chats")? {
+        // One turned off stays so: that also holds for what the app itself translates.
+        c.execute("DELETE FROM translate_chats WHERE mode=1 AND substr(chat,1,length(?1))=?1", [&chats])?;
+    }
+    if there("translate_apps")? {
+        c.execute("DELETE FROM translate_apps WHERE app=?1", [app])?;
+    }
+    Ok(())
+}
+
+/// Whether nothing of this is done in `chat`, whoever asks.
+fn closed(store: &Store, chat: &str) -> bool {
+    chats::without_ai(store.connection(), chat)
+}
+
 fn is_group(store: &Store, chat: &str) -> bool {
     if !exists(store, "group_threads") {
         return false;
@@ -431,7 +457,7 @@ impl Settings {
 
     /// Which messages of `chat` are translated. A chat turned on or off was so for that very engine.
     fn covers(&self, store: &Store, chat: &str) -> Covered {
-        let Some(engine) = self.engine.filter(|_| self.on) else { return Covered::None };
+        let Some(engine) = self.engine.filter(|_| self.on && !closed(store, chat)) else { return Covered::None };
         let sql = "SELECT mode FROM translate_chats WHERE chat=?1 AND engine=?2";
         let mode = store.connection().query_row(sql, [chat, engine.name()], |r| r.get::<_, bool>(0));
         let mode = mode.optional().ok().flatten();
@@ -646,6 +672,11 @@ impl State {
         if !second && (!settings.on || settings.engine.is_none() || channel(chat)) {
             return;
         }
+        let closed = closed(&self.store, chat);
+        // What the app itself translates is its own: it is shown, and can be turned off and on.
+        if closed && !chats::gives(self, chat, |language| text::reads(language, &settings.to)) {
+            return;
+        }
         let covered = settings.covers(&self.store, chat);
         data["translate"] = json!({"on": covered.is_on(), "engine": settings.engine.map(Engine::name)});
         let mut asked: HashSet<String> = HashSet::new();
@@ -653,16 +684,19 @@ impl State {
             if matches!(covered, Covered::From(_)) {
                 data["translate"]["from"] = json!("next");
             }
-            if let Some(language) = settings.foreign(rows(data)) {
-                data["translate"]["language"] = json!(language);
+            let language = settings.foreign(rows(data)).filter(|_| !closed);
+            if closed || language.is_some() {
                 let sql = "SELECT 1 FROM translate_hidden WHERE chat=?1";
                 let hidden = self.store.connection().query_row(sql, [chat], |_| Ok(())).optional().ok().flatten();
                 data["translate"]["hidden"] = json!(hidden.is_some());
             }
+            if let Some(language) = language {
+                data["translate"]["language"] = json!(language);
+            }
             if let Ok(mut q) = self.store.connection().prepare("SELECT item FROM translate_asked WHERE chat=?1") {
                 asked.extend(q.query_map([chat], |r| r.get(0)).into_iter().flatten().flatten());
             }
-            if let Some(language) = self.translate_write(settings, chat, rows(data), covered.is_on()) {
+            if let Some(language) = self.translate_write(settings, chat, rows(data), covered.is_on()).filter(|_| !closed) {
                 data["translate"]["write"] = json!(language);
             }
         }
@@ -732,7 +766,7 @@ impl State {
             // Though the chat isn't on: "Show original messages" turns it off.
             data["translate"]["given"] = json!(true);
             // The app left some out: the reader may want those translated too.
-            if self.translate_rest(settings, chat, data) {
+            if !closed && self.translate_rest(settings, chat, data) {
                 data["translate"]["rest"] = json!(true);
             }
         }
@@ -933,6 +967,22 @@ impl State {
         let on = req["on"].as_bool().ok_or_else(|| field("on"))?;
         let next = second && on && req["from"] == "next";
         let settings = self.translate.settings.clone().unwrap_or_default();
+        if on && closed(&self.store, chat) {
+            // Only what the app itself translates is to be had there, and is shown again.
+            if !chats::gives(self, chat, |language| text::reads(language, &settings.to)) {
+                return Err(IntentError::new("not_allowed"));
+            }
+            // A bar the person put away stays away.
+            let c = self.store.connection();
+            let sql = "SELECT 1 FROM translate_hidden WHERE chat=?1";
+            let hidden = c.query_row(sql, [chat], |_| Ok(())).optional().map_err(internal)?.is_some();
+            c.execute("DELETE FROM translate_chats WHERE chat=?1", [chat]).map_err(internal)?;
+            if hidden {
+                c.execute("INSERT OR IGNORE INTO translate_hidden(chat) VALUES(?1)", [chat]).map_err(internal)?;
+            }
+            self.changed();
+            return Ok(json!({}));
+        }
         // Where nobody was chosen yet, a linked app's own translations are shown, and can be turned off.
         let own = |settings: &Settings| chats::gives(self, chat, |language| text::reads(language, &settings.to));
         let nobody = settings.first && settings.engine.is_none() && (!on || own(&settings));
@@ -968,6 +1018,9 @@ impl State {
         let app = req["app"].as_str().filter(|app| chats::is_app(self, app)).ok_or_else(|| field("app"))?;
         let on = req["on"].as_bool().ok_or_else(|| field("on"))?;
         if on {
+            if closed(&self.store, &format!("app:{app}:")) {
+                return Err(IntentError::new("not_allowed"));
+            }
             let settings = self.translate.settings.as_ref().filter(|s| s.on);
             let engine = settings.and_then(|s| s.engine).ok_or_else(|| IntentError::new("not_allowed"))?;
             if engine != Engine::Device && req["agreed"] != true {
@@ -1083,6 +1136,9 @@ impl State {
     /// `languages` what the others are in: the device may have to get one first.
     fn translate_message(&mut self, client: u64, req: &Value, device: bool) -> Answer {
         let chat = req["conversation_id"].as_str().ok_or_else(|| field("conversation_id"))?;
+        if closed(&self.store, chat) {
+            return Err(IntentError::new("not_allowed"));
+        }
         let items = req["item_ids"].as_array().filter(|i| (1..=VISIBLE).contains(&i.len()));
         let items: HashSet<&str> = items.ok_or_else(|| field("item_ids"))?.iter().filter_map(Value::as_str).collect();
         let mut settings = self.translate.settings.clone().unwrap_or_default();
@@ -1273,6 +1329,7 @@ impl State {
         let (chat, item) = &piece.key;
         let item = item.strip_prefix("q:").unwrap_or(item);
         stored(&self.store, &piece.key, piece.group).as_ref() == Some(&piece.stored)
+            && !closed(&self.store, chat)
             && (piece.asked
                 || chats::app_of(chat).is_none_or(|app| chats::is_app(self, app))
                     && settings.covers(&self.store, chat).has(&self.store, chat, item))
@@ -1409,8 +1466,8 @@ impl State {
             return self.translate_failed(pieces, "failed", 0);
         }
         for (piece, translated) in pieces.into_iter().zip(texts) {
-            // Edited, taken back or deleted while it was away.
-            if stored(&self.store, &piece.key, piece.group).as_ref() != Some(&piece.stored) {
+            // Edited, taken back or deleted while it was away, or its app wants no such thing any more.
+            if stored(&self.store, &piece.key, piece.group).as_ref() != Some(&piece.stored) || closed(&self.store, &piece.key.0) {
                 continue;
             }
             let Some((text, doubtful)) = text::put_back(&piece.words, &piece.parts, &translated) else {

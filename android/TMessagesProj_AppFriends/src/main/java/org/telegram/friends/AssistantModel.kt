@@ -22,10 +22,12 @@ internal const val DEFAULT_MODEL = "openai/gpt-4.1-mini"
  * One message of a conversation. [told] is what the model reads where that is more than the person sees. [pictures] stay
  * in memory only; [gone] is how many there were when the conversation was saved. [blind]: answered while it couldn’t read
  * chats, from nothing but what goes along then. [files]: what was attached.
- * [away]: its pictures don’t go along any more.
+ * [away]: its pictures don’t go along any more. [stays]: an answer that may hold something of chats that aren’t for the
+ * Assistant any more. The person still sees it, and it never goes along.
  */
 internal data class Turn(val user: Boolean, val text: String, val told: String = text, val pictures: List<ByteArray> = emptyList(), val gone: Int = 0, val blind: Boolean = false,
-                         val files: List<Attachment> = emptyList(), val away: Boolean = false) {
+                         val files: List<Attachment> = emptyList(), val away: Boolean = false,
+                         val stays: Boolean = false) {
     /** [look]: with its pictures. [parts]: what goes along of its files. */
     fun encode(look: Boolean = true, parts: List<JSONObject> = emptyList()) = JSONObject().put("role", if (user) "user" else "assistant").put("content", when {
         files.isNotEmpty() -> withPictures(if (pictures.size + gone > 0 && !(look && !away)) (told + "\n\n" + goneNote(pictures.size + gone)).trim() else told,

@@ -188,7 +188,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
             }
         }
     }
-    if (change == null) draft.own?.let { own -> OwnTextRow(writer, own, enabled) { draft = draft.untranslated() } }
+    if (change == null) draft.own?.let { own -> OwnTextRow(writer, own, translate, enabled) { draft = draft.untranslated() } }
     if (group != null || change == null && features != null && "mention" in features) MentionChoices(id, group, field.body, cursor, editor) { field = field.mentioning(it) }
     if (overLimit) Text("Message is too long.", Modifier.padding(8.dp), color = colors.error)
     if (change == null && (draft.files.isNotEmpty() || reading > 0) && !voice.holds) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {

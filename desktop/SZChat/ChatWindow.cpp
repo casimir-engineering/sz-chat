@@ -293,7 +293,9 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 		const auto menu = new QMenu(appTabs);
 		menu->setObjectName(u"appMenu"_q);
 		menu->setAttribute(Qt::WA_DeleteOnClose);
-		if (translation.state.contains(u"apps"_q)) {
+		if (translation.state.contains(u"apps"_q) && !withoutAi(app)) {
+			menu->setProperty("chat", u"app:%1:"_q.arg(str(app, "app_id")));
+			translation.menu = menu;
 			const auto all = menu->addAction(tr("Translate all chats"), this, [=, this](bool on) { translateApp(app, on); });
 			all->setObjectName(u"translateAppAction"_q);
 			all->setCheckable(true);

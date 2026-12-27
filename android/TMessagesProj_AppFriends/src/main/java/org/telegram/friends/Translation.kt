@@ -216,6 +216,12 @@ internal object Translation {
 
     fun dismiss() { question = null }
 
+    /** [chat], or an app where null, may not be translated any more: what is being asked about it goes. */
+    fun leave(chat: String?) {
+        if (chat == null || question?.chat == chat) question = null
+        asks = null
+    }
+
     /** The answer to [question]: translated by [engine], in every chat of the app or only in this one. */
     fun settle(engine: String, every: Boolean) {
         val asked = question ?: return

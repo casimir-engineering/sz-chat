@@ -149,6 +149,9 @@ impl State {
     fn translate_draft_piece(&mut self, client: u64, req: &Value, device: bool) -> Result<(Engine, Piece)> {
         let chat = req["conversation_id"].as_str().filter(|c| !c.is_empty() && c.len() <= 512);
         let chat = chat.ok_or_else(|| field("conversation_id"))?.to_owned();
+        if closed(&self.store, &chat) {
+            return Err(refused("not_allowed"));
+        }
         let said = req["text"].as_str().ok_or_else(|| field("text"))?;
         let mut settings = self.translate.settings.clone().unwrap_or_default();
         let engine = settings.engine.filter(|engine| match engine {

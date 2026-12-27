@@ -17,14 +17,14 @@ internal fun Allowed.whole(grant: Access): Access =
     if (linkedChats.isEmpty()) grant else grant.copy(chats = grant.chats + linkedChats, titles = true, excerpts = true)
 
 /**
- * [access] without the chats of linked apps that were deleted, only to count it for the person. They stay chosen: one of
- * them counts again once somebody writes in it.
+ * [access] without the chats of linked apps that were deleted or that the Assistant can't have, only to count it for the
+ * person. They stay chosen: a deleted one counts again once somebody writes in it.
  */
 internal fun counted(access: Access): Access {
     if (access.chats.none(::isAppRef)) return access
     // Older ones may be missing in the list.
-    val list = FriendsHost.list.value?.takeUnless { it.optBoolean("more_linked") } ?: return access
-    val there = list.entries("rows").mapTo(hashSetOf()) { it.string("conversation_id") }
+    val list = FriendsHost.list.value?.takeUnless { it.optBoolean("more_linked") } ?: return access.copy(chats = access.chats.filterNotTo(mutableSetOf()) { shut(it) })
+    val there = list.entries("rows").map { it.string("conversation_id") }.filterNotTo(hashSetOf()) { shut(it) }
     return access.copy(chats = access.chats.filterTo(mutableSetOf()) { !isAppRef(it) || it in there })
 }
 
@@ -51,7 +51,7 @@ internal suspend fun AssistantSession.allow(agent: Agent, rights: Allowed, next:
     return true
 }
 
-internal fun hasLinkedChats() = FriendsHost.list.value?.entries("rows").orEmpty().any { isAppRef(it.string("conversation_id")) }
+internal fun hasLinkedChats() = FriendsHost.list.value?.entries("rows").orEmpty().map { it.string("conversation_id") }.any { isAppRef(it) && !shut(it) }
 
 /** The name of the tab that a linked chat is in. */
 internal fun tabOf(row: JSONObject) = chatApp(row)?.string("name").orEmpty()
@@ -61,12 +61,12 @@ internal fun tabOf(row: JSONObject) = chatApp(row)?.string("name").orEmpty()
  * and none of their messages is loaded.
  */
 internal suspend fun olderLinked(known: Set<String>): Map<String, JSONObject> {
-    val apps = FriendsHost.call("plugin_apps", JSONObject()).entries("apps").map(PluginApp::decode).filter { it.linked }
+    val apps = FriendsHost.call("plugin_apps", JSONObject()).entries("apps").map(PluginApp::decode).filter { it.linked && it.ai }
     val found = LinkedHashMap<String, JSONObject>()
     for (app in apps) {
         var read = 0
         do {
-            val page = FriendsHost.call("plugin_threads", JSONObject().put("app_id", app.id).put("offset", read))
+            val page = assistantCall("plugin_threads", JSONObject().put("app_id", app.id).put("offset", read))
             val rows = page.entries("threads")
             read += rows.size
             for (row in rows) {

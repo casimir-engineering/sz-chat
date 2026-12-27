@@ -262,7 +262,7 @@ internal fun ConversationDetails(
                     }
                 }
                 if (request == null && data != null) SharedMediaRow(id, title)
-                translate?.takeIf { canTranslateChats() }?.let { ContactSection {
+                translate?.takeIf { canTranslateChats() && !closed(it) }?.let { ContactSection {
                     TranslateChat(id, it, Modifier.padding(horizontal = Sizes.rowSide, vertical = 12.dp))
                 } }
                 request?.let { card ->

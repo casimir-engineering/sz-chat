@@ -26,6 +26,9 @@ internal fun AssistantSession.ask(prompt: String, words: String = prompt, files:
         val before = lines.size
         fun same() = active?.id == agent.id && app?.folders?.account == account
         try {
+            ShutApps.look()
+            leaveShut()
+            val leftBefore = left
             loadOlder()
             val box = ToolBox.of(context)
             // A folder counts with the chats that are in it now. What the assistant puts into it later doesn't become readable.
@@ -37,7 +40,7 @@ internal fun AssistantSession.ask(prompt: String, words: String = prompt, files:
             if (turns.any { it.pictures.isNotEmpty() || it.files.isNotEmpty() }) { refs.private = true; task.foreign() }
             // While it may not read, the answers from before stay here if they can hold what it read.
             val takes = if (turns.any { it.files.isNotEmpty() || it.pictures.isNotEmpty() }) Models.takes(agent.model) else null
-            val all = turns.withIndex().mapNotNull { (index, turn) -> if (!hands.blind) index to turn else if (turn.user) index to turn.copy(told = turn.text) else (index to turn).takeIf { turn.blind || !refs.private } }
+            val all = turns.withIndex().mapNotNull { (index, turn) -> if (!hands.blind) index to turn else if (turn.user) index to turn.copy(told = turn.text) else (index to turn).takeIf { turn.blind || !refs.private } }.filterNot { it.second.stays }
             val every = all.map { it.second }
             val going = takes?.let(every::going)
             val history = going?.turns ?: every.newest(room(agent.model, TOOLS, every.sumOf(Turn::size))).ifEmpty { every.takeLast(1) }
@@ -47,6 +50,10 @@ internal fun AssistantSession.ask(prompt: String, words: String = prompt, files:
             val pdfs = messages.any { message -> message.optJSONArray("content")?.let { all -> (0 until all.length()).any { all.getJSONObject(it).string("type") == "file" } } == true }
             val answer = task.run(agent.model, messages) { body ->
                 if (!same()) throw CancellationException()
+                // This can go on without any page of the app. What was read in a chat goes no further once its app wants that.
+                ShutApps.look()
+                leaveShut()
+                if (left != leftBefore) throw ModelFailure("Couldn’t get an answer. Try again.")
                 // Only a model that reads PDFs itself gets one. OpenRouter would otherwise give it to other companies, one of which costs extra.
                 if (pdfs) body.put("plugins", org.json.JSONArray().put(org.json.JSONObject().put("id", "file-parser")
                     .put("pdf", org.json.JSONObject().put("engine", "native"))))
@@ -68,7 +75,7 @@ internal fun AssistantSession.ask(prompt: String, words: String = prompt, files:
                 val sent = if (place < going.from) turn.left() else going.turns[place - going.from]
                 if (sent.away != turn.away || sent.files.any { it.inside is Inside.Gone }) turns[index] = turns[index].copy(away = sent.away, files = sent.files)
             }
-            turns += Turn(false, refs.shown(answer, hands::title), answer, blind = hands.blind)
+            turns += Turn(false, refs.shown(answer, hands::title), answer, blind = hands.blind, stays = left != leftBefore)
             refs.lasting = hands.told
             keep()
             task.finish()

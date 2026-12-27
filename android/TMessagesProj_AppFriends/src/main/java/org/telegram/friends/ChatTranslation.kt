@@ -29,6 +29,7 @@ internal fun canTranslateChats() = !Translation.single || Translation.state?.opt
 
 /** For the menu of one message. */
 internal fun translateChoices(chat: String, item: JSONObject, translate: JSONObject?): List<MenuChoice> {
+    if (closed(translate)) return emptyList()
     if (!Translation.single) return tooLongToTranslate(item, translate)
     if (translate == null || !(Translation.chosen || Translation.free) || !hasWords(item) || item.optJSONObject("translation")?.string("state") in setOf("ready", "waiting")) return emptyList()
     val words = copyText(item)
@@ -42,7 +43,7 @@ private fun hasWords(item: JSONObject) = !unfinished(item) && copyText(item).any
 @Composable
 internal fun TranslateChosen(chat: String, chosen: List<JSONObject>, translate: JSONObject?, done: () -> Unit) {
     val items = chosen.filter(::hasWords).map { it.string("item_id") }
-    if (Translation.single && (Translation.chosen || Translation.free) && translate != null && items.isNotEmpty() && items.size <= 40)
+    if (Translation.single && (Translation.chosen || Translation.free) && translate != null && !closed(translate) && items.isNotEmpty() && items.size <= 40)
         TelegramButton(R.drawable.msg_translate, "Translate") { Translation.message(chat, items); done() }
 }
 
@@ -53,22 +54,32 @@ internal fun shownTranslated(translate: JSONObject?) = translate?.optBoolean("on
 internal fun someLeft(translate: JSONObject?) = translate?.optBoolean("on") != true && translate?.optBoolean("rest") == true && (Translation.chosen || Translation.free)
 
 internal fun translateOffered(translate: JSONObject?) =
-    Translation.single && translate?.string("language").orEmpty().isNotEmpty() && translate?.optBoolean("hidden") == true
+    Translation.single && (own(translate) || translate?.string("language").orEmpty().isNotEmpty()) && translate?.optBoolean("hidden") == true
+
+/** What the button for the whole chat says. */
+internal fun translateWord(translate: JSONObject?) = if (shownTranslated(translate)) "Show original messages"
+    else if (closed(translate)) "Show translated messages" else "Translate this chat"
+
+/** And does. */
+internal fun switchTranslation(chat: String, translate: JSONObject?) {
+    if (shownTranslated(translate)) Translation.turn(chat, false)
+    // They are there already, from its app.
+    else if (closed(translate)) Translation.turn(chat, true)
+    else Translation.start(chat)
+}
 
 /** In the header of a chat in another language whose bar was hidden. */
 @Composable
 internal fun TranslateButton(chat: String, translate: JSONObject?) {
     if (translate == null || !translateOffered(translate)) return
-    val on = shownTranslated(translate)
     if (someLeft(translate)) TelegramButton(R.drawable.msg_translate, "Translate the rest") { Translation.start(chat, rest = true) }
-    else TelegramButton(R.drawable.msg_translate, if (on) "Show original messages" else "Translate this chat") {
-        if (on) Translation.turn(chat, false) else Translation.start(chat)
-    }
+    else TelegramButton(R.drawable.msg_translate, translateWord(translate)) { switchTranslation(chat, translate) }
 }
 
 /** The slim bar at the top of a chat in another language. */
 @Composable
 internal fun TranslateBar(chat: String, translate: JSONObject?) {
+    if (closed(translate)) return OwnTranslationBar(chat, translate)
     val language = translate?.string("language").orEmpty()
     if (!Translation.single || translate == null || language.isEmpty() || translate.optBoolean("hidden") || Translation.state == null) return
     val on = shownTranslated(translate)
@@ -116,6 +127,26 @@ internal fun TranslateBar(chat: String, translate: JSONObject?) {
     if (other) Languages("Translate to", Translation.state?.strings("languages").orEmpty(), setOf(toLanguage()), many = false, { other = false }) { chosen ->
         other = false
         chosen.firstOrNull()?.let(Translation::to)
+    }
+}
+
+/** The same where only its app translates: what it did is shown, or not. */
+@Composable
+private fun OwnTranslationBar(chat: String, translate: JSONObject?) {
+    // What was asked for before goes with the rest.
+    LaunchedEffect(chat) { Translation.leave(chat) }
+    if (!Translation.single || !own(translate) || translate?.optBoolean("hidden") == true) return
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(start = Sizes.capsuleGap, end = Sizes.capsuleGap, bottom = 4.dp).floating(RoundedCornerShape(20.dp), Tones.topPanel.now)
+        .heightIn(min = 40.dp).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).clickable(role = Role.Button) { switchTranslation(chat, translate) }.heightIn(min = 40.dp),
+            Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.msg_translate), null, Modifier.size(20.dp), tint = colors.primary)
+            Text(translateWord(translate), color = colors.primary, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (translate?.optBoolean("hides") == true) IconButton({ Translation.hide(chat) }, Modifier.size(40.dp)) {
+            Icon(painterResource(R.drawable.miniplayer_close), "Hide this bar in this chat", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
+        }
     }
 }
 

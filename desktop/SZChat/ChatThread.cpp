@@ -194,7 +194,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 		: obj(conversation, "request").isEmpty());
 	if (findButton->isHidden() && !finder.global) closeSearch();
 	const auto row = grouped ? QJsonObject() : contact(id);
-	askButton->setVisible(supportsFolders && assistantPage && id != u"you" && !channelChat() && !flag(row, "blocked")
+	askButton->setVisible(supportsFolders && assistantPage && !withoutAi(id) && id != u"you" && !channelChat() && !flag(row, "blocked")
 		&& (grouped ? str(conversation, "state") == u"active" || str(conversation, "state") == u"unavailable" : obj(conversation, "request").isEmpty()));
 	updateDial();
 	const auto header = grouped ? conversation : obj(conversation, "header");
@@ -316,7 +316,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			passes &= written || !filePath(item).isEmpty();
 		}
 		picked.copy->setVisible(words);
-		picked.translate->setVisible(translation.single && words && picked.keys.size() <= 40);
+		picked.translate->setVisible(translation.single && !withoutAi(id) && words && picked.keys.size() <= 40);
 		picked.forward->setVisible(passes);
 		picked.remove->setVisible(linkedChat());
 	}
@@ -347,6 +347,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			writers.append(!written ? QString() : str(item, "direction") + u'/' + senderKey(item) + u'/' + str(item, "sender"));
 			shapes.append(channelChat() || handle.isEmpty() ? QSize() : albumShape(item, inPlace(item)));
 		}
+		const auto without = withoutAi(id);
 		const auto optionsFor = [&](const QJsonObject &item, const QString &handle) {
 			auto options = Bubble();
 			options.limit = limit;
@@ -368,11 +369,11 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			options.answered = answered(quoted(item));
 			options.keyless = str(obj(conversation, "translate"), "engine") == u"openrouter" && translationKey().isEmpty();
 			options.slow = str(obj(conversation, "translate"), "engine") == u"relay";
-			options.translate = translation.single && !handle.isEmpty();
+			options.translate = translation.single && !without && !handle.isEmpty();
 			options.quiet = translation.notNow.contains(str(obj(item, "translation"), "from"));
 			options.picked = picked.keys.contains(handle);
 			options.inPlace = inPlace(item);
-			options.hears = voiceText.supported && !grouped && !linkedChat();
+			options.hears = voiceText.supported && !grouped && !linkedChat() && !without;
 			options.hearing = voiceText.stages.value(handle);
 			options.action = [=, this](QString command, QJsonObject offer) {
 				if (chatToken == active) onMessageAction(item, command, offer);

@@ -301,7 +301,7 @@ internal fun Languages(title: String, known: List<String>, before: Set<String>, 
 @Composable
 internal fun TranslateChat(chat: String, translate: JSONObject?, modifier: Modifier = Modifier) {
     // While translation is off there is nothing to turn on.
-    if (translate == null || !canTranslateChats()) return
+    if (translate == null || closed(translate) || !canTranslateChats()) return
     val scope = rememberCoroutineScope()
     var busy by remember(chat) { mutableStateOf(false) }
     var failed by remember(chat) { mutableStateOf(false) }
@@ -370,7 +370,7 @@ internal fun TranslateApp(app: PluginApp) {
 internal fun chatTranslation(id: String, ready: Boolean): JSONObject? {
     var translate by remember(id, ready) { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(id, ready) {
-        if (ready && Translation.offered) try { watchPreview(id) { translate = it.optJSONObject("translate") } }
+        if (ready && Translation.offered) try { watchPreview(id) { translate = chatTranslate(it) } }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { /* The rest of the page doesn't need it. */ }
     }

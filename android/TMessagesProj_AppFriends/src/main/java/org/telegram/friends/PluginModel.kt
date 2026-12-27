@@ -35,6 +35,8 @@ internal data class PluginApp(
     val contactCode: String = "",
     // How somebody can be searched for and added in that app. Empty: not from here.
     val findBy: List<FindBy> = emptyList(),
+    // Whether its chats may be translated.
+    val ai: Boolean = true,
 ) {
     companion object {
         fun decode(row: JSONObject) = PluginApp(
@@ -43,6 +45,7 @@ internal data class PluginApp(
             row.optInt("thread_count").coerceAtLeast(0), row.string("icon"), row.optBoolean("own_icon"),
             row.string("contact_code"),
             row.optJSONObject("add_contact")?.array("by").orEmpty().map { FindBy(it.string("by"), it.string("label")) }.filter { it.by.isNotBlank() },
+            !withoutAi(row),
         )
     }
 }

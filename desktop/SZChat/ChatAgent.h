@@ -95,6 +95,8 @@ public:
 	QString message(const QString &chat, const QString &item);
 	[[nodiscard]] QString chatOf(const QString &ref) const;
 	[[nodiscard]] QPair<QString, QString> messageOf(const QString &ref) const;
+	[[nodiscard]] bool any(const std::function<bool(const QString&)> &fits) const; // Of the chats that have a number.
+	bool forget(const std::function<bool(const QString&)> &gone); // Their numbers lead nowhere from then on.
 	// Puts names in place of references, for the person’s eyes only.
 	[[nodiscard]] QString shown(const QString &text, const std::function<QString(const QString&)> &title) const;
 	[[nodiscard]] QJsonObject save() const;
@@ -237,6 +239,9 @@ struct ChatWindow::State::Agent final : public QObject {
 	// And for the next message, or for the one that is worked on.
 	[[nodiscard]] QString readingOnce() const;
 	[[nodiscard]] bool hasLinked() const;
+	[[nodiscard]] bool shutOut(const QString &chat) const;
+	void dropShut();
+	[[nodiscard]] bool toldOfShut(); // The model has something of a chat that is closed to it by now.
 	void settings();
 	// Which chats, and for how long. `lasting`: what the person came for. They can change it there.
 	void access(bool lasting, QWidget *over = nullptr, std::function<void()> done = nullptr);
@@ -310,6 +315,7 @@ private:
 	Task<ChatAgent::Prepared> prepare(Run run, QString tool, QVariantMap given);
 	[[nodiscard]] QString title(const QString &chat) const;
 	[[nodiscard]] QString several(const QStringList &chats) const;
+	[[nodiscard]] QString notThere(const QString &chat, const QString &whole, const QString &shutAway) const;
 	[[nodiscard]] QString refOf(const QVariantMap &given, const QString &field = QStringLiteral("chat")) const;
 	[[nodiscard]] QStringList refsOf(const QVariantMap &given, const QString &field) const;
 	[[nodiscard]] bool said(const QString &query) const;
@@ -414,6 +420,7 @@ private:
 	QHash<QString, ChatAgent::Chat> chats; // Every one it can act on, as of the last refresh().
 	QStringList order; // The newest first.
 	QHash<QString, QString> fresh; // Names of those that aren’t in there yet: friend requests, and a group just made.
+	QSet<QString> shut; // Chats of linked apps that want none of this. They stay in their folders, and it learns of none.
 	QHash<QString, bool> barred; // Whether somebody in a group is blocked, by the group and the number they have there.
 	QHash<QString, ChatAgent::Chat> older; // Those of linked apps that the list leaves out.
 	qint64 olderAt = -1;

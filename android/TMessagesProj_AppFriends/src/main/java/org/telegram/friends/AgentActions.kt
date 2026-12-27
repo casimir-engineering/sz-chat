@@ -28,9 +28,12 @@ internal class AgentApp(
     val chats: Map<String, JSONObject>, val open: (AgentPage) -> Unit, val feedback: (String) -> Unit,
 )
 
-/** A view's present state. This changes nothing in the account, not even what is unread. */
-internal suspend fun snapshotOf(view: String, params: JSONObject? = null): JSONObject? {
-    val fields = JSONObject().put("view", view).apply { params?.let { put("params", it) } }
+/**
+ * A view's present state. This changes nothing in the account, not even what is unread. [assistant]: the Assistant asks,
+ * which gets nothing from the chats of an app that wants that.
+ */
+internal suspend fun snapshotOf(view: String, params: JSONObject? = null, assistant: Boolean = false): JSONObject? {
+    val fields = JSONObject().put("view", view).apply { params?.let { put("params", it) } }.apply { if (assistant) put("assistant", true) }
     return withContext(NonCancellable) {
         val routed = FriendsHost.request(FriendsHost.HOST, "subscribe", fields)
         val subscription = routed.reply.optJSONObject("result")?.string("subscription")
@@ -79,13 +82,15 @@ internal class AgentHands(
     private val app get() = session.app ?: throw ToolFailure("The app isn’t ready.")
     private val agent get() = session.active ?: throw ToolFailure("The app isn’t ready.")
     private val base get() = app.folders.state ?: Folders(0, emptyList(), false)
-    private var merged: Triple<Map<String, JSONObject>, Map<String, JSONObject>, Map<String, JSONObject>>? = null
+    private class Merged(val listed: Map<String, JSONObject>, val older: Map<String, JSONObject>, val shut: Set<String>, val all: Map<String, JSONObject>)
+    private var merged: Merged? = null
     /** Every chat, also the older ones of linked apps that the list leaves out. */
     private val chats: Map<String, JSONObject> get() {
         val listed = app.chats
         val older = session.older
-        merged?.let { if (it.first === listed && it.second === older) return it.third }
-        return session.chats(listed).also { merged = Triple(listed, older, it) }
+        val shut = ShutApps.tabs
+        merged?.let { if (it.listed === listed && it.older === older && it.shut == shut) return it.all }
+        return session.chats(listed).also { merged = Merged(listed, older, shut, it) }
     }
     private var made = 0
     /** Names or messages were given to the model. */
@@ -199,7 +204,7 @@ internal class AgentHands(
             val id = hit.string("message_id")
             if (!group(chat) || chat to id in found) continue
             // One answer brings the messages around it too.
-            val around = snapshotOf("group_conversation", JSONObject().put("group_id", chat.removePrefix("group:")).put("message_id", id))?.let(::groupBubbles).orEmpty()
+            val around = snapshotOf("group_conversation", JSONObject().put("group_id", chat.removePrefix("group:")).put("message_id", id), assistant = true)?.let(::groupBubbles).orEmpty()
                 .associateBy { it.string("history_id") }
             hits.filter { it.string("conversation_id") == chat }.map { it.string("message_id") }.forEach { one -> around[one]?.let { found[chat to one] = from(chat, it) } }
             found.putIfAbsent(chat to id, MEMBER)
@@ -263,13 +268,13 @@ internal class AgentHands(
 
     /** The chats that a call can only be done with access to. Null: all. */
     fun needs(tool: String, given: Map<String, Any>): List<String?> = when (tool) {
-        "read_chat" -> listOf(refs.chatOf(given["chat"] as String))
+        "read_chat" -> listOf(given.chat())
         "read_last" -> given.chats("chats")!!.let { asked ->
             // Those the person left out are left out here too. Only a single one is asked for.
             asked.filterNot(::reads).filter { asked.size == 1 || !blocked(it) && (!isAppRef(it) || rights.linked != LinkedReach.NO) }.let { if (it.size > 1) listOf(null) else it }
         }
         "search_messages" -> when {
-            given["chat"] != null -> listOf(refs.chatOf(given["chat"] as String))
+            given["chat"] != null -> listOf(given.chat())
             chats.keys.none(::reads) -> listOf(null)
             else -> emptyList()
         }
@@ -282,7 +287,9 @@ internal class AgentHands(
     fun title(chat: String): String = chats[chat]?.string("title").orEmpty()
         .ifBlank { session.requests[chat].orEmpty() }.ifBlank { "Unnamed chat" }
     private fun quoted(chat: String) = "“${title(chat)}”"
-    private fun row(chat: String) = chats[chat] ?: throw ToolFailure("This chat isn’t there any more.")
+    /** The chat of a call, if it is there. */
+    fun chat(given: Map<String, Any>) = given.text("chat")?.let { given.chat() }
+    private fun row(chat: String) = chats[chat] ?: throw ToolFailure("This chat isn’t available now.")
     private fun group(chat: String) = chat.startsWith("group:")
     /** Also groups of linked apps, which are chats like any other everywhere else. */
     private fun together(chat: String) = group(chat) || isAppRef(chat) && chats[chat]?.optBoolean("group") == true
@@ -339,8 +346,8 @@ internal class AgentHands(
     }
 
     private suspend fun items(chat: String): List<JSONObject> =
-        if (group(chat)) snapshotOf("group_conversation", JSONObject().put("group_id", chat.removePrefix("group:")))?.let(::groupBubbles).orEmpty().asReversed()
-        else snapshotOf("conversation_preview", JSONObject().put("conversation_id", chat))?.entries("items").orEmpty()
+        if (group(chat)) snapshotOf("group_conversation", JSONObject().put("group_id", chat.removePrefix("group:")), assistant = true)?.let(::groupBubbles).orEmpty().asReversed()
+        else snapshotOf("conversation_preview", JSONObject().put("conversation_id", chat), assistant = true)?.entries("items").orEmpty()
 
     private suspend fun item(ref: String): Pair<String, JSONObject> {
         val (chat, id) = refs.messageOf(ref)
@@ -632,7 +639,7 @@ internal class AgentHands(
         val query = given.text("words")!!.take(200)
         val chat = given.text("chat")?.let(refs::chatOf)
         val scope = HistoryScope(chat?.takeUnless(::group), chat?.takeIf(::group)?.removePrefix("group:"))
-        val answer = FriendsHost.call("search_messages", scope.request(query, 0, "groups.search" in FriendsHost.helperCapabilities()))
+        val answer = assistantCall("search_messages", scope.request(query, 0, "groups.search" in FriendsHost.helperCapabilities()))
         val hits = answer.entries("results").filter(scope::accepts).filter { it.string("conversation_id").let { ref -> ref in chats && reads(ref) } }
         val senders = senders(hits)
         revealed = true
@@ -651,7 +658,7 @@ internal class AgentHands(
         val here = folder.chats.filter { it in chats && !blocked(it) }
         JSONObject().put("name", folder.name).put("place", (if (nestedFolders()) base.inside(folder.parent).indexOfFirst { it.id == folder.id } else place) + 1)
             .apply { base.named(folder.parent)?.let { put("in", it.name) } }.put("has_picture", folder.picture.isNotEmpty())
-            .put("chats", JSONArray(here.take(60).map(refs::chat))).put("chat_count", folder.chats.count { !blocked(it) })
+            .put("chats", JSONArray(here.take(60).map(refs::chat))).put("chat_count", folder.chats.count { !blocked(it) && !shut(it) })
     }))
 
     private suspend fun webSearch(query: String): JSONObject {
@@ -768,7 +775,7 @@ internal class AgentHands(
             else -> "Sort $sorted, with $made?"
         }
         return Prepared(title, detail, "Do it", always = false, rows = plan.rows(::title)) {
-            fun way(now: Folders) = plan.back(now) { it in this.chats }
+            fun way(now: Folders) = plan.back(now) { it in this.chats || shut(it) }
             suspend fun back() { if (way(base).isNotEmpty()) folders(plan.fresh) { now -> way(now).ifEmpty { throw ToolFailure("The folders changed.") } } }
             if (app.folders.state?.revision != before.revision) throw ToolFailure("The folders changed meanwhile. Look at them again and make a new plan.")
             try { plan.run { actions -> folders(plan.fresh, actions); base } }
@@ -871,7 +878,7 @@ internal class AgentHands(
                 if (count == 0 && id !in library.state.reminders) continue
                 if (count > 0) {
                     if (group(chat)) markGroupRead(chat.removePrefix("group:"), row.string("latest_history_id"))
-                    else FriendsHost.call("mark_read", JSONObject().put("conversation_id", chat))
+                    else assistantCall("mark_read", JSONObject().put("conversation_id", chat))
                     MessageNotifications.withdraw(app.context, chat)
                 }
                 if (id in library.state.reminders) library.update(library.state.remind(id))
@@ -916,12 +923,13 @@ internal class AgentHands(
                 back += { changed.forEach { (chat, was) -> MuteTimes.restore(chat, was) } }
             }
         }
+        // Undo doesn't turn it on again where the app wants no AI by now. The rest is undone there all the same.
         switch("translated", "Stopped translating %", "Translating %", { chat ->
             if (group(chat) || !Translation.offered) null
-            else snapshotOf("conversation_preview", JSONObject().put("conversation_id", chat))?.optJSONObject("translate")?.optBoolean("on") }) { chat, on -> Translation.chat(chat, on) }
+            else chatTranslate(snapshotOf("conversation_preview", JSONObject().put("conversation_id", chat), assistant = true))?.takeUnless(::closed)?.optBoolean("on") }) { chat, on -> if (!on || !shut(chat)) Translation.chat(chat, on) }
         switch("accept_files", "Files from % wait for your OK", "Saving files from % without asking", { chat ->
             if (group(chat) || isAppRef(chat)) null else details(chat).optJSONObject("auto_accept")?.takeIf { it.optBoolean("available") }?.optBoolean("enabled") }) { chat, on ->
-            FriendsHost.call("set_auto_accept", JSONObject().put("conversation_id", chat).put("enabled", on)) }
+            assistantCall("set_auto_accept", JSONObject().put("conversation_id", chat).put("enabled", on)) }
         val told = JSONObject().put("done", lines.isNotEmpty()).apply {
             if (lines.isEmpty() && skipped.isEmpty()) put("note", "Nothing had to change.")
             if (skipped.isNotEmpty()) put("not_possible", JSONArray(skipped))
@@ -929,10 +937,10 @@ internal class AgentHands(
         return if (lines.isEmpty()) done(told = told) else done(lines.joinToString(". "), told) { back.asReversed().forEach { it() } }
     }
 
-    private suspend fun details(chat: String) = snapshotOf("details", JSONObject().put("conversation_id", chat))
+    private suspend fun details(chat: String) = snapshotOf("details", JSONObject().put("conversation_id", chat), assistant = true)
         ?: throw ToolFailure("The details of this chat aren’t available.")
 
-    private suspend fun looked(chat: String) = snapshotOf("conversation_preview", JSONObject().put("conversation_id", chat))
+    private suspend fun looked(chat: String) = snapshotOf("conversation_preview", JSONObject().put("conversation_id", chat), assistant = true)
         ?: throw ToolFailure("This chat isn’t available now.")
 
     private suspend fun linkedFacts(chat: String): JSONObject {
@@ -966,7 +974,7 @@ internal class AgentHands(
             if (name != "delete_history") throw ToolFailure("There is no action $name. There are: delete_history.")
             return Prepared("Delete the chat ${quoted(chat)}?", "Its messages will be deleted here. The chat comes back when someone writes in it again.", "Delete", always = false) {
                 val line = "Deleted the chat ${quoted(chat)}"
-                FriendsHost.call("delete_history", JSONObject().put("conversation_id", chat))
+                assistantCall("delete_history", JSONObject().put("conversation_id", chat))
                 MessageNotifications.withdraw(app.context, chat)
                 done(line)
             }
@@ -983,7 +991,7 @@ internal class AgentHands(
             confirm?.string("confirm_label").orEmpty().ifBlank { action.string("label") }, always = false) {
             if (actions(details(chat)).none { it.string("action") == action.string("action") }) throw ToolFailure("This isn’t possible any more.")
             val kind = action.string("action")
-            FriendsHost.call(kind, contactActionFields(chat, action, false) ?: throw ToolFailure("This isn’t possible."))
+            assistantCall(kind, contactActionFields(chat, action, false) ?: throw ToolFailure("This isn’t possible."))
             if (kind in setOf("block", "remove_friend")) MessageNotifications.withdraw(app.context, chat)
             done(what)
         }
@@ -1008,17 +1016,17 @@ internal class AgentHands(
         fun kind(on: Boolean) = if (on) "start_visibility" else "stop_visibility"
         if (!nearbyAction(snapshotOf("nearby"), kind(on))) throw ToolFailure(if (on) "The person is visible already, or this phone can’t make them visible now. Offer to open the page for adding friends."
             else "The person isn’t visible nearby.")
-        FriendsHost.call(kind(on))
-        return done(if (on) "People nearby can find you for 5 minutes" else "People nearby can’t find you any more") { FriendsHost.call(kind(!on)) }
+        assistantCall(kind(on))
+        return done(if (on) "People nearby can find you for 5 minutes" else "People nearby can’t find you any more") { assistantCall(kind(!on)) }
     }
 
     private suspend fun deviceName(name: String): Outcome {
         val rows = snapshotOf("profile")?.optJSONObject("devices")?.entries("rows").orEmpty()
         val own = rows.firstOrNull { it.optBoolean("this_computer") && it.optJSONObject("rename") != null } ?: throw ToolFailure("This device can’t be renamed.")
         if (name.toByteArray().size > own.getJSONObject("rename").optInt("max_bytes", 64).coerceIn(1, 256)) throw ToolFailure("This name is too long.")
-        FriendsHost.call("rename_device", JSONObject().put("name", name))
+        assistantCall("rename_device", JSONObject().put("name", name))
         val before = own.string("name")
-        return done("This device is now called “$name”", undo = if (before.isBlank()) null else ({ FriendsHost.call("rename_device", JSONObject().put("name", before)) }))
+        return done("This device is now called “$name”", undo = if (before.isBlank()) null else ({ assistantCall("rename_device", JSONObject().put("name", before)) }))
     }
 
     private fun page(given: Map<String, Any>): Outcome {
@@ -1055,10 +1063,10 @@ internal class AgentHands(
     private suspend fun send(chat: String, draft: Draft) {
         row(chat)
         if (isAppRef(chat) && !row(chat).optBoolean("can_send")) throw ToolFailure("Nothing can be sent to this chat now.")
-        if (!group(chat)) { FriendsHost.call("send_message", draft.fields(chat)); return }
+        if (!group(chat)) { assistantCall("send_message", draft.fields(chat)); return }
         val id = chat.removePrefix("group:")
-        if (!canSendGroup(snapshotOf("group_conversation", JSONObject().put("group_id", id)))) throw ToolFailure("Nothing can be sent to this group now.")
-        FriendsHost.call("send_group_message", groupMessage(id, draft))
+        if (!canSendGroup(snapshotOf("group_conversation", JSONObject().put("group_id", id), assistant = true))) throw ToolFailure("Nothing can be sent to this group now.")
+        assistantCall("send_group_message", groupMessage(id, draft))
     }
 
     private suspend fun message(given: Map<String, Any>): Prepared {
@@ -1091,7 +1099,7 @@ internal class AgentHands(
         val emoji = given.text("emoji").orEmpty()
         val said = short(covered(item).ifBlank { "a file" })
         return Prepared(if (emoji.isEmpty()) "Take back your reaction?" else "React with $emoji?", "${title(chat)}: $said", if (emoji.isEmpty()) "Take back" else "React", always = lasting(chat), to = listOf(chat)) {
-            FriendsHost.call("react", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")).put("emoji", emoji))
+            assistantCall("react", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")).put("emoji", emoji))
             done(if (emoji.isEmpty()) "Took back your reaction in ${quoted(chat)}" else "$emoji on “$said” in ${quoted(chat)}")
         }
     }
@@ -1103,7 +1111,7 @@ internal class AgentHands(
         if (item.entries("actions").none { it.string("action") == "edit_message" && messageCommand(item, it) != null }) throw ToolFailure("This message can’t be changed any more.")
         if (copyText(item).let { told(item, it) != it }) throw ToolFailure("This message has hidden words that you don’t see, so you can’t change it. Offer to open the chat.")
         return Prepared("Change this message to ${title(chat)}?", "Now: ${short(covered(item), 300)}\n\nNew: $text", "Change", always = lasting(chat), to = listOf(chat)) {
-            FriendsHost.call("edit_message", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")).put("text", text))
+            assistantCall("edit_message", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")).put("text", text))
             done("Changed a message to ${quoted(chat)}: ${short(text)}")
         }
     }
@@ -1113,7 +1121,7 @@ internal class AgentHands(
         if (group(chat)) throw ToolFailure("In a group a message can only be taken back, where read_chat lists it.")
         if (!canDeleteHere(item)) throw ToolFailure("This message can’t be deleted now.")
         return Prepared("Delete this message for you?", "${title(chat)}: ${short(covered(item).ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, 300)}\n\nOthers in the chat keep it.", "Delete", always = lasting(chat)) {
-            FriendsHost.call("delete_message_here", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")))
+            assistantCall("delete_message_here", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")))
             done("Deleted a message from ${quoted(chat)} for you")
         }
     }
@@ -1130,7 +1138,7 @@ internal class AgentHands(
         return Prepared("$label?", "${title(chat)}: $about", if (everybody) "Delete" else label, always = !everybody && lasting(chat), to = listOf(chat)) {
             val live = items(chat).firstOrNull { it.string("item_id") == item.string("item_id") }
             if (live == null || commands(live).none { messageCommand(live, it) == command }) throw ToolFailure("This isn’t possible any more.")
-            FriendsHost.call(command.name, command.arguments().apply { if (everybody || group(chat)) put("conversation_id", chat) })
+            assistantCall(command.name, command.arguments().apply { if (everybody || group(chat)) put("conversation_id", chat) })
             done("$label: ${short(about)}")
         }
     }
@@ -1144,7 +1152,7 @@ internal class AgentHands(
         if (chats.size < 2 || chats.any { !callablePeer(row(it)) }) throw ToolFailure("A group needs at least two friends. Groups can’t be invited.")
         return Prepared("Create the group “$name”?", "Invites ${friendly(chats)}", "Create", to = chats) {
             val fields = withContext(Dispatchers.Default) { groupCreation(name, chats, FriendsHost.list.value, UUID.randomUUID().toString()) }
-            FriendsHost.call("create_group", fields)
+            assistantCall("create_group", fields)
             done("Created the group “$name” and invited ${friendly(chats)}")
         }
     }
@@ -1152,7 +1160,7 @@ internal class AgentHands(
     private suspend fun groupView(chat: String): JSONObject {
         if (isAppRef(chat)) throw ToolFailure("Use chat_facts for this chat. Its name, picture and people can’t be changed here.")
         if (!group(chat)) throw ToolFailure("This is a chat with one friend, not a group.")
-        return snapshotOf("group_conversation", JSONObject().put("group_id", chat.removePrefix("group:"))) ?: throw ToolFailure("This group isn’t available.")
+        return snapshotOf("group_conversation", JSONObject().put("group_id", chat.removePrefix("group:")), assistant = true) ?: throw ToolFailure("This group isn’t available.")
     }
 
     private suspend fun groupFacts(chat: String): JSONObject {
@@ -1179,7 +1187,7 @@ internal class AgentHands(
         changeable(chat, "rename")
         return Prepared("Rename “${title(chat)}” to “$name”?", "Everybody in the group sees the new name.", "Rename", to = listOf(chat)) {
             val before = title(chat)
-            suspend fun rename(to: String) = FriendsHost.call("change_group", JSONObject().put("group_id", chat.removePrefix("group:")).put("title", to))
+            suspend fun rename(to: String) = assistantCall("change_group", JSONObject().put("group_id", chat.removePrefix("group:")).put("title", to))
             rename(name)
             done("Renamed the group “$before” to “$name”") { rename(before) }
         }
@@ -1190,7 +1198,7 @@ internal class AgentHands(
         changeable(chat, "picture")
         val next = picture(given)
         return Prepared("Change the picture of “${title(chat)}”?", "Everybody in the group sees the new picture.", "Change", to = listOf(chat)) {
-            FriendsHost.call("change_group", JSONObject().put("group_id", chat.removePrefix("group:")).put("picture", next.data))
+            assistantCall("change_group", JSONObject().put("group_id", chat.removePrefix("group:")).put("picture", next.data))
             pictured("New picture for the group ${quoted(chat)}", next)
         }
     }
@@ -1199,7 +1207,7 @@ internal class AgentHands(
         if (groupView(chat).string("state") != "invited") throw ToolFailure("There is no open invitation to this group.")
         return Prepared(if (join) "Join “${title(chat)}”?" else "Decline the invitation to “${title(chat)}”?", if (join) "Everybody in the group can write to you there." else "",
             if (join) "Join" else "Decline", to = listOf(chat)) {
-            FriendsHost.call(if (join) "accept_group" else "decline_group", JSONObject().put("group_id", chat.removePrefix("group:")))
+            assistantCall(if (join) "accept_group" else "decline_group", JSONObject().put("group_id", chat.removePrefix("group:")))
             done(if (join) "Joined ${quoted(chat)}" else "Declined the invitation to ${quoted(chat)}")
         }
     }
@@ -1209,7 +1217,7 @@ internal class AgentHands(
         val written = writtenId(words, raw) ?: throw ToolFailure("The person has to write this ID themselves, whole and with hyphens. Give it exactly as they wrote it.")
         val id = written.id
         return Prepared("Send a friend request to $id?", "They see your name and picture.", "Send request", always = written.exact) {
-            FriendsHost.call("add_by_id", JSONObject().put("friends_id", id))
+            assistantCall("add_by_id", JSONObject().put("friends_id", id))
             done("Sent a friend request to $id")
         }
     }
@@ -1233,7 +1241,7 @@ internal class AgentHands(
         return Prepared(if (accept) "Accept the friend request from $name?" else "Decline the friend request from $name?",
             listOfNotNull(if (accept) "They can then write to you and call you." else null, if (twice) "Asked: ${row.string("time_label")}" else null).joinToString("\n"),
             if (accept) "Accept" else "Decline", to = listOf(id)) {
-            FriendsHost.call(kind, JSONObject().put("conversation_id", id))
+            assistantCall(kind, JSONObject().put("conversation_id", id))
             MessageNotifications.withdraw(app.context, id)
             done(if (accept) "$name is now your friend" else "Declined the friend request from $name")
         }
@@ -1243,15 +1251,15 @@ internal class AgentHands(
         if (name.codePointCount(0, name.length) !in 1..40) throw ToolFailure("A name has 1 to 40 letters.")
         return Prepared("Change your name to “$name”?", "Your friends see it.", "Change") {
             val before = snapshotOf("profile")?.optJSONObject("name")?.string("value").orEmpty()
-            FriendsHost.call("set_name", JSONObject().put("name", name))
-            done("Your name is now “$name”", undo = if (before.isBlank()) null else ({ FriendsHost.call("set_name", JSONObject().put("name", before)) }))
+            assistantCall("set_name", JSONObject().put("name", name))
+            done("Your name is now “$name”", undo = if (before.isBlank()) null else ({ assistantCall("set_name", JSONObject().put("name", before)) }))
         }
     }
 
     private suspend fun myPicture(given: Map<String, Any>): Prepared {
         val next = picture(given)
         return Prepared("Change your picture?", "Your friends see it.", "Change") {
-            FriendsHost.call("set_picture", JSONObject().put("picture", next.data))
+            assistantCall("set_picture", JSONObject().put("picture", next.data))
             pictured("You have a new picture", next)
         }
     }

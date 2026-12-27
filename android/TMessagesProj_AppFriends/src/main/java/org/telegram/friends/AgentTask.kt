@@ -118,6 +118,13 @@ internal class Refs {
     fun shown(text: String, title: (String) -> String) = Regex("\\[(c[0-9]+)]|\\b(c[0-9]+)\\b(?=[^A-Za-z0-9]|$)").replace(text) { match ->
         chats[match.groupValues[1].ifEmpty { match.groupValues[2] }]?.let(title)?.legible() ?: match.value
     }
+    /** The chats and messages that are [gone] lose their names for good. Whether there were any chats. */
+    fun leave(gone: (String) -> Boolean): Boolean {
+        val lost = chats.filterValues(gone)
+        chats += lost.mapValues { "-${it.value}" }
+        messages += messages.filterValues { gone(it.first) }.mapValues { "-${it.value.first}" to it.value.second }
+        return lost.isNotEmpty()
+    }
     /** Private text went into the conversation these belong to. */
     var private = false
     /** What the agent could read for good when it last answered. Null: it hasn't yet, or that was before version 92. */
@@ -249,7 +256,7 @@ internal class AgentTask(
                     JSONObject().put("opened", JSONArray(box.tools.filter { it.group == given["group"] && hands.usable(it) }.map { it.name }))
                 }
                 "ask_access" -> {
-                    val chat = (given["chat"] as String?)?.let(refs::chatOf)
+                    val chat = hands.chat(given)
                     if (hands.unasked(name, given)) linked()
                     if (!hands.reads(chat)) read(chat)
                     JSONObject().put("allowed", true).apply { if (chat == null && hands.apart) put("except", "Chats with a tab. The person doesn’t want you to read those.") }

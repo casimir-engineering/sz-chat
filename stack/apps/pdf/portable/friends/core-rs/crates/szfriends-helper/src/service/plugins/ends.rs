@@ -71,7 +71,10 @@ pub(super) fn take_read(c: &Connection, app: &str, thread: &str, event: &str, v:
 
 pub(super) fn take_can(c: &Connection, app: &str, v: &Value) -> Result<()> {
     let known: Vec<&str> = v["can"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|s| s.len() <= 32).take(32).collect();
-    c.execute("UPDATE szp_apps SET can=?2 WHERE app=?1", params![app, json!(known).to_string()]).map_err(internal)?;
+    let names = v["waits_for"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    let names: Vec<String> = names.take(10).map(|name| name.chars().filter(|c| !c.is_control()).take(64).collect()).collect();
+    let sql = "UPDATE szp_apps SET can=?2,waits_for=?3 WHERE app=?1";
+    c.execute(sql, params![app, json!(known).to_string(), json!(names).to_string()]).map_err(internal)?;
     Ok(())
 }
 
