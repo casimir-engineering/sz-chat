@@ -27,6 +27,8 @@ pub struct LinkedApp {
     pub icon: Option<String>,
     /// How links into the app begin, or empty.
     pub scheme: String,
+    /// Its chats are neither translated nor listened to.
+    pub no_ai: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -152,7 +154,13 @@ pub(super) fn person(id: &str, name: &str, path: &Option<String>, can_send: bool
 
 /// `None`: the chat belongs to no app.
 pub(super) fn app(app: &LinkedApp) -> Option<Value> {
-    (!app.id.is_empty()).then(|| json!({"id": app.id, "name": app.name, "source": app.source, "icon": app.icon}))
+    (!app.id.is_empty()).then(|| {
+        let mut shown = json!({"id": app.id, "name": app.name, "source": app.source, "icon": app.icon});
+        if app.no_ai {
+            shown["ai"] = json!(false);
+        }
+        shown
+    })
 }
 fn with_app(mut shown: Value, of: &LinkedApp) -> Value {
     if let Some(app) = app(of) {

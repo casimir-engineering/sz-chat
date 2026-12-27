@@ -68,6 +68,19 @@ pub fn note_ends(conn: &Connection, device: &[u8; 32]) -> super::Result<bool> {
     mark_read(conn, &ends_name(device), 1)
 }
 
+/// The same for leaving out translation and voice to text in the chats of an app that wants neither.
+fn without_ai_name(device: &[u8; 32]) -> String {
+    let digest = szfriends_crypto::blake2b::<20>(None, &[b"without ai", device]);
+    format!("{CHANGES}{}", hex::encode(digest))
+}
+pub fn takes_without_ai(conn: &Connection, device: &[u8; 32]) -> bool {
+    matches!(super::sync_log::state(conn, &without_ai_name(device)), Ok(Value::Integer(1..)))
+}
+/// Whether that was news.
+pub fn note_without_ai(conn: &Connection, device: &[u8; 32]) -> super::Result<bool> {
+    mark_read(conn, &without_ai_name(device), 1)
+}
+
 /// The same for comparing by scan and by three words.
 fn compares_name(device: &[u8; 32]) -> String {
     let digest = szfriends_crypto::blake2b::<20>(None, &[b"compares", device]);

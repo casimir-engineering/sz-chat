@@ -169,6 +169,7 @@ struct AssistantTurn {
 	int gone = 0; // So many there were before the app was closed.
 	QList<AssistantFile> files;
 	bool away = false; // Its pictures don’t go along any more.
+	bool stays = false; // An answer that may hold words of a chat closed to the Assistant since. It goes to no model.
 };
 // What is added to one message.
 struct AssistantAdded {

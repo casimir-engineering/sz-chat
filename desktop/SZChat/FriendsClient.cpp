@@ -152,6 +152,7 @@ QJsonObject hello(bool calls) {
 	caps.append("stickers");
 	caps.append("compare");
 	caps.append("contacts.add");
+	caps.append("chats.ai");
 	if (calls) {
 		caps.append("calls.direct");
 		caps.append("calls.group");

@@ -55,9 +55,14 @@ QString ChatWindow::State::Agent::several(const QStringList &refs) const {
 	return refs.size() == 1 ? tr("“%1”").arg(title(refs.first())) : tr("%1 chats").arg(refs.size());
 }
 
+// Why nothing can be done with a chat. One that is only closed to the Assistant is still there for the person.
+QString ChatWindow::State::Agent::notThere(const QString &chat, const QString &whole, const QString &shutAway) const {
+	return shutOut(chat) ? shutAway : whole;
+}
+
 QString ChatWindow::State::Agent::refOf(const QVariantMap &given, const QString &field) const {
 	const auto chat = refs.chatOf(given[field].toString());
-	if (!chats.contains(chat)) throw Refusal{ u"This chat isn’t there any more."_q };
+	if (!chats.contains(chat)) throw Refusal{ notThere(chat, u"This chat isn’t there any more."_q, u"This chat isn’t available now."_q) };
 	return chat;
 }
 
@@ -65,7 +70,7 @@ QStringList ChatWindow::State::Agent::refsOf(const QVariantMap &given, const QSt
 	auto result = QStringList();
 	for (const auto &ref : given[field].toStringList()) {
 		const auto chat = refs.chatOf(ref);
-		if (!chats.contains(chat)) throw Refusal{ u"The chat %1 isn’t there any more."_q.arg(ref) };
+		if (!chats.contains(chat)) throw Refusal{ notThere(chat, u"The chat %1 isn’t there any more."_q, u"The chat %1 isn’t available now."_q).arg(ref) };
 		if (!result.contains(chat)) result.append(chat);
 	}
 	return result;
@@ -210,7 +215,7 @@ QJsonObject ChatWindow::State::Agent::listFolders() {
 	for (const auto &folder : all.items) {
 		auto here = QJsonArray();
 		for (const auto &ref : folder.chats) if (here.size() < 60 && chats.contains(ref) && !blocked(ref)) here.append(refs.chat(ref));
-		const auto count = std::ranges::count_if(folder.chats, [this](const QString &ref) { return !blocked(ref); });
+		const auto count = std::ranges::count_if(folder.chats, [this](const QString &ref) { return !blocked(ref) && !shutOut(ref); });
 		auto row = QJsonObject{ { u"name"_q, folder.name }, { u"place"_q, all.inside(folder.parent).indexOf(folder.id) + 1 },
 			{ u"chats"_q, here }, { u"chat_count"_q, qint64(count) } };
 		if (const auto outer = all.with(folder.parent)) row.insert(u"in"_q, outer->name);
@@ -246,7 +251,7 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::thread(Run run, QString c
 	const auto view = group ? u"group_conversation"_q : u"conversation_preview"_q;
 	const auto params = group ? QJsonObject{ { u"group_id"_q, chat.mid(6) } } : QJsonObject{ { u"conversation_id"_q, chat } };
 	const auto data = co_await look(run, view, params);
-	if (data.isEmpty()) throw Refusal{ u"This chat isn’t available now."_q };
+	if (data.isEmpty() || shutOut(chat)) throw Refusal{ u"This chat isn’t available now."_q };
 	co_return data;
 }
 
@@ -644,7 +649,7 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::changeChats(Run run, QStringL
 		co_await loadOlder(again);
 		refresh();
 		for (const auto &ref : was->muted) {
-			if (!chats.contains(ref)) continue; // Gone meanwhile. The others still go back.
+			if (!chats.contains(ref) && !shutOut(ref)) continue; // Gone meanwhile. The others still go back.
 			const auto [end, quietFolder] = was->ends.value(ref);
 			const auto over = end && end <= QDateTime::currentMSecsSinceEpoch(); // Its own mute would have ended by now.
 			if (over && !quietFolder) continue;
@@ -738,7 +743,7 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::changeFolder(Run run, Folder 
 		co_await loadOlder(again);
 		refresh();
 		auto there = remove;
-		there.removeIf([this](const QString &chat) { return !chats.contains(chat); });
+		there.removeIf([this](const QString &chat) { return !chats.contains(chat) && !shutOut(chat); });
 		(void)co_await apply(again, edit(there, add));
 	});
 }
@@ -792,7 +797,7 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::deleteFolder(Run run, Folder 
 		co_await loadOlder(again);
 		refresh();
 		auto there = folder.chats;
-		there.removeIf([this](const QString &chat) { return !chats.contains(chat); });
+		there.removeIf([this](const QString &chat) { return !chats.contains(chat) && !shutOut(chat); });
 		const auto fresh = co_await apply(again, [=](const Folders &now) {
 			// Made by an earlier click, which couldn’t put it in its place.
 			if (now.with(*anew)) return QJsonArray();
@@ -828,7 +833,7 @@ Prepared ChatWindow::State::Agent::plan(const QVariantMap &given) {
 	for (auto &one : asked) {
 		for (auto &ref : one.chats) {
 			const auto chat = refs.chatOf(ref);
-			if (!chats.contains(chat)) throw Refusal{ u"The chat %1 isn’t there any more."_q.arg(ref) };
+			if (!chats.contains(chat)) throw Refusal{ notThere(chat, u"The chat %1 isn’t there any more."_q, u"The chat %1 isn’t available now."_q).arg(ref) };
 			ref = chat;
 		}
 	}
@@ -875,7 +880,7 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::planFolders(Run run, std::sha
 	const auto back = [=, this](Run again) -> ChatAgent::Task<> {
 		co_await loadOlder(again);
 		refresh();
-		const auto way = [=, this](const Folders &now) { return plan->back(now, [this](const QString &chat) { return chats.contains(chat); }); };
+		const auto way = [=, this](const Folders &now) { return plan->back(now, [this](const QString &chat) { return chats.contains(chat) || shutOut(chat); }); };
 		(void)co_await apply(again, way);
 	};
 	auto known = QSet<QString>();

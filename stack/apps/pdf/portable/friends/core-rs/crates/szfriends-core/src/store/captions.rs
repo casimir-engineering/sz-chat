@@ -150,6 +150,17 @@ pub fn ended_by(conn: &Connection, root: &[u8; 32], me: Option<&[u8; 32]>) -> bo
     each(conn, root, me, linked::takes_ends)
 }
 
+/// Whether every device in `root`'s profile leaves out translation and voice to text where an app wants neither.
+pub fn without_ai_by(conn: &Connection, root: &[u8; 32]) -> bool {
+    each(conn, root, None, linked::takes_without_ai)
+}
+/// The names of those that don't.
+pub fn with_ai_by(conn: &Connection, root: &[u8; 32]) -> Vec<String> {
+    let Ok(Some(chain)) = super::devices::chain_for_root(conn, root) else { return vec![] };
+    let old = chain.authorized_devices().filter(|d| !linked::takes_without_ai(conn, &d.device_key));
+    old.map(|d| d.name.clone()).collect()
+}
+
 /// Whether any device in `root`'s profile compares by scan and by three words.
 pub fn compared_by(conn: &Connection, root: &[u8; 32]) -> bool {
     devices(conn, root).is_some_and(|all| all.iter().any(|d| linked::compares(conn, d)))

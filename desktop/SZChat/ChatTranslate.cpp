@@ -191,6 +191,14 @@ void ChatWindow::State::translationMenu() {
 	menu->setAttribute(Qt::WA_DeleteOnClose);
 	const auto chat = id;
 	const auto on = translatedHere();
+	menu->setProperty("chat", chat);
+	if (withoutAi(chat)) {
+		menu->addAction(on ? tr("Show original messages") : tr("Show translated messages"), this, [=, this] { translateChat(chat, !on); })
+			->setObjectName(u"translateThis"_q);
+		menu->popup(translateButton->mapToGlobal(QPoint(0, translateButton->height())));
+		return translateButton->setChecked(on);
+	}
+	translation.menu = menu;
 	if (translation.single) {
 		if (restHere()) {
 			menu->addAction(tr("Translate the rest"), this, [=, this] { startTranslation(chat, false, true); })->setObjectName(u"translateRest"_q);
@@ -270,7 +278,12 @@ void ChatWindow::State::translateNext(const QJsonObject &answer) {
 	// The same work once more, after a connection that didn’t come about.
 	const auto after = job.take(u"after"_q).toInt();
 	if (after > 0) {
-		QTimer::singleShot(std::min(after, 5) * 1000, this, [=, this] { translateNext({ { u"job"_q, job } }); });
+		QTimer::singleShot(std::min(after, 5) * 1000, this, [=, this, closed = translation.closed] {
+			if (closed == translation.closed) return translateNext({ { u"job"_q, job } });
+			// The words can be out of a chat that is closed to this by now, and the work doesn’t say which.
+			askQuietly(u"translate_result"_q, { { u"job"_q, job[u"job"] }, { u"error"_q, u"failed"_q } },
+				[this](bool ok, QJsonObject next) { if (ok) translateNext(next); });
+		});
 		return;
 	}
 	const auto guard = QPointer<State>(this);

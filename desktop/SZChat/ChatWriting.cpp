@@ -79,7 +79,8 @@ void ChatWindow::State::refreshWriting() {
 	const auto off = !str(translation.state, "engine").isEmpty() && !flag(translation.state, "on");
 	const auto busy = !writing.key.isEmpty() && writing.key == draftKey;
 	const auto to = str(here, "write");
-	const auto offered = !here.isEmpty() && !off && canWriteTranslated() && canTranslate() && writingButton()
+	const auto without = withoutAi(id);
+	const auto offered = !here.isEmpty() && !without && !off && canWriteTranslated() && canTranslate() && writingButton()
 		&& draft.own.isEmpty() && hasLetters(draft.text);
 	writing.button->setVisible(offered);
 	if (offered && !draft.sending) prepareWriting(draft.text);
@@ -93,7 +94,7 @@ void ChatWindow::State::refreshWriting() {
 	writing.bar->setEnabled(!draft.sending);
 	if (draft.own.isEmpty()) return;
 	writing.language->setText(busy ? tr("Translating…") : tr("Translated to %1").arg(fullLanguage(draft.ownTo)));
-	writing.language->setEnabled(online && !busy);
+	writing.language->setEnabled(online && !busy && !without);
 	writing.own->setText(ChatWords::preview(draft.own));
 	writing.own->setAccessibleName(ChatWords::spoken(writing.own->text()));
 	writing.doubt->setVisible(draft.doubtful);
@@ -142,7 +143,7 @@ void ChatWindow::State::turnWriting(bool on) {
 }
 
 void ChatWindow::State::chooseWriting(QWidget *from) {
-	if (!online || draftKey.isEmpty() || !from->isVisible()) return;
+	if (!online || draftKey.isEmpty() || !from->isVisible() || withoutAi(id)) return;
 	const auto draft = drafts.value(draftKey);
 	const auto now = draft.own.isEmpty() ? str(obj(conversation, "translate"), "write") : draft.ownTo;
 	auto choices = QList<Choice>();
@@ -155,6 +156,8 @@ void ChatWindow::State::chooseWriting(QWidget *from) {
 	const auto list = pickFrom(w, place, st::sideMin, choices, [=, this, key = draftKey](QString code) {
 		if (key == draftKey) writeTranslated(code);
 	}, tr("Write in"));
+	list->setProperty("chat", id);
+	translation.menu = list;
 	// The field is at the bottom, so the list opens upwards.
 	const auto top = w->screen()->availableGeometry().top();
 	list->move(list->x(), std::max(top, place.y() - list->height() - st::unit));
@@ -165,8 +168,9 @@ void ChatWindow::State::writeTranslated(const QString &to, bool agreed) {
 	const auto key = draftKey;
 	const auto draft = drafts.value(key);
 	const auto said = draft.own.isEmpty() ? draft.text : draft.own;
-	if (!online || key.isEmpty() || draft.sending || said.trimmed().isEmpty()) return;
+	if (!online || withoutAi(id) || key.isEmpty() || draft.sending || said.trimmed().isEmpty()) return;
 	const auto turn = ++writing.turn;
+	const auto chat = id;
 	writing.key = key;
 	writing.asked = draft.text;
 	refreshWriting();
@@ -195,8 +199,10 @@ void ChatWindow::State::writeTranslated(const QString &to, bool agreed) {
 			if (!guard) return;
 			askQuietly(u"translate_result"_q, result, [=](bool ok, QJsonObject answer) { finish(ok, answer, str(job, "from")); });
 		};
-		if (str(job, "engine") == u"device") ChatTranslator::answer(job, done);
-		else if (str(job, "engine") == u"openrouter") translateOnline(job, done);
+		// Stopped meanwhile: the words stay here.
+		const auto over = !guard || writing.turn != turn || withoutAi(chat);
+		if (!over && str(job, "engine") == u"device") ChatTranslator::answer(job, done);
+		else if (!over && str(job, "engine") == u"openrouter") translateOnline(job, done);
 		else done({ { u"job"_q, job[u"job"] }, { u"error"_q, u"failed"_q } });
 	});
 }
@@ -228,14 +234,17 @@ void ChatWindow::State::putInField(const QString &key, const QString &text) {
 
 void ChatWindow::State::writingRefused(const QString &chat, const QString &code, const QString &to, const QString &from) {
 	// Another chat is open meanwhile: what is asked and said here is only about the words in that one.
-	if (chat != draftKey || code == u"cancelled") return;
+	if (chat != draftKey || code == u"cancelled" || withoutAi(id)) return;
 	const auto engine = str(translation.state, "engine");
 	if (code == u"no_language") return chooseWriting(drafts.value(chat).own.isEmpty() ? writing.button : writing.language);
 	if (code == u"not_allowed") {
 		const auto body = engine == u"relay"
 			? tr("What you write goes to our server when you click the button, encrypted on the way. It translates it for free and doesn’t keep it.")
 			: tr("What you write goes to OpenRouter and the company behind the model when you click the button. Your key pays for it.");
-		if (confirm(tr("Translate what you write?"), body, tr("Translate")) && chat == draftKey) writeTranslated(to, true);
+		translation.asking = true;
+		const auto agreed = confirm(tr("Translate what you write?"), body, tr("Translate"));
+		translation.asking = false;
+		if (agreed && chat == draftKey) writeTranslated(to, true);
 		return;
 	}
 	if (code == u"no_engine") {

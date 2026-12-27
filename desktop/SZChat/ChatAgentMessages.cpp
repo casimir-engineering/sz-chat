@@ -99,7 +99,9 @@ QString ChatWindow::State::Agent::whom(const QString &chat) const {
 
 ChatAgent::Task<ChatWindow::State::Agent::Live> ChatWindow::State::Agent::live(Run run, QString ref) {
 	const auto place = refs.messageOf(ref);
-	if (!chats.contains(place.first)) throw Refusal{ u"The chat of this message isn’t there any more."_q };
+	if (!chats.contains(place.first)) {
+		throw Refusal{ notThere(place.first, u"The chat of this message isn’t there any more."_q, u"The chat of this message isn’t available now."_q) };
+	}
 	const auto view = co_await thread(run, place.first);
 	const auto all = itemsOf(place.first, view);
 	for (const auto value : all) {

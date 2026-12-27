@@ -1,4 +1,5 @@
 #include "ChatWindowState.h"
+#include "ChatAgent.h"
 #include "ChatRows.h"
 #include <QtCore/QSignalBlocker>
 #include <QtWidgets/QScrollBar>
@@ -112,7 +113,14 @@ void ChatWindow::State::refreshApps() {
 		}
 		const auto list=result["apps"].toArray();
 		if (list!=plugin.apps) {
+			const auto without=withoutAi(id);
+			for (const auto value : list) {
+				if (withoutAi(value.toObject()) && !withoutAi(linkedApp(value[u"app_id"].toString()))) ++translation.closed;
+			}
 			plugin.apps=list;
+			if (withoutAi(id)!=without) refreshThread();
+			else closeTranslating();
+			if (agent) agent->dropShut();
 			// The library says it too when a folder’s app is no longer linked.
 			if (tabFolders && foldersKnown) loadFolders();
 			for (const auto value : list) {

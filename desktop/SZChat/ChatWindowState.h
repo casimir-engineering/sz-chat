@@ -554,6 +554,9 @@ private:
 		QPushButton *turn = nullptr;
 		QPushButton *back = nullptr; // Beside it, where a linked app translated only some messages.
 		QPointer<QDialog> question; // All chats of a linked app, or one.
+		QPointer<QWidget> menu; // An open menu or list about translating, with its chat.
+		int closed = 0; // How often a linked app began to want none of it.
+		bool asking = false; // A yes to who gets the words of the open chat is being asked for.
 		QSet<QString> notNow; // Languages the person didn’t want to download.
 		QTimer timer;
 		QTimer again; // Until what was chosen could be read.
@@ -610,6 +613,10 @@ private:
 	[[nodiscard]] bool translatedHere() const;
 	void addTranslationChoices(QMenu *menu);
 	[[nodiscard]] QJsonObject appOf(const QString &chat) const;
+	// Whether a linked app wants its chats neither translated nor listened to.
+	[[nodiscard]] static bool withoutAi(const QJsonObject &app);
+	[[nodiscard]] bool withoutAi(const QString &chat) const;
+	void closeTranslating();
 	[[nodiscard]] QString appTitle(const QJsonObject &app) const;
 	void translateChat(const QString &chat, bool on, bool next = false, std::function<void()> then = {});
 	[[nodiscard]] bool agreedTo(const QString &what) const;

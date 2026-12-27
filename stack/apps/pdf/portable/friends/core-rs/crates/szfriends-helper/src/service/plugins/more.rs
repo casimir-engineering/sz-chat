@@ -31,6 +31,8 @@ pub(super) const STYLES: &[&str] = &["\"format\"", "\"hide\""];
 pub(super) const TRANSLATED: &[&str] = &["\"translation\":{"];
 /// And the one after that: the person's own QR code in the app.
 pub(super) const CODE: &[&str] = &["\"contact_code\":"];
+/// And the one after that: whether its chats may be translated and listened to.
+pub(super) const AI: &[&str] = &["\"ai\":"];
 /// Longer than the message itself: a thousand Chinese characters are several thousand letters.
 const TRANSLATION: usize = 16_000;
 const FEATURES: [&str; 15] = [
@@ -326,6 +328,14 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
                     params![app, icon, ts, card::scheme(&v["scheme"]).unwrap_or(""), contact_code(v), adding::offered(v)],
                 )
                 .map_err(internal)?;
+            }
+            if let (Some(ai), Some(ts)) = (v["ai"].as_bool(), ts) {
+                c.execute("UPDATE szp_apps SET no_ai=?2,ai_ts=?3 WHERE app=?1 AND ai_ts<=?3", params![app, !ai, ts])
+                    .map_err(internal)?;
+                #[cfg(feature = "translate")]
+                if exists(c, "SELECT 1 FROM szp_apps WHERE app=?1 AND no_ai=1", [&app])? {
+                    crate::service::translate::forget_app(c, &app).map_err(internal)?;
+                }
             }
         }
         "request" if !outgoing && !event.is_empty() => {

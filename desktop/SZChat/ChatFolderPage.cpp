@@ -353,13 +353,20 @@ void ChatWindow::State::linkedApps() {
 		if (const auto from = str(contact(str(app, "peer_id")), "title"); !from.isEmpty()) {
 			lines->addWidget(ChatHide::personal(new Elided(tr("From %1").arg(from), u"meta"_q)));
 		}
-		if (linked && translation.state.contains(u"apps"_q)) {
+		if (linked && translation.state.contains(u"apps"_q) && !withoutAi(app)) {
+			const auto part = new QWidget();
+			part->setObjectName(u"translateAppPart"_q);
+			part->setProperty("chat", u"app:%1:"_q.arg(key));
+			const auto both = new QVBoxLayout(part);
+			both->setContentsMargins(0, 0, 0, 0);
+			both->setSpacing(st::line);
 			const auto all = new QCheckBox(tr("Translate all chats"));
 			all->setObjectName(u"translateApp-"_q + key);
 			all->setChecked(translatesApp(key));
 			connect(all, &QCheckBox::clicked, popup, [=, this](bool on) { leave([=, this] { translateApp(app, on); }); });
-			lines->addWidget(all);
-			lines->addWidget(label(tr("What others write there is shown in %1.").arg(fullLanguage(readingLanguage())), u"meta"_q, true));
+			both->addWidget(all);
+			both->addWidget(label(tr("What others write there is shown in %1.").arg(fullLanguage(readingLanguage())), u"meta"_q, true));
+			lines->addWidget(part);
 		}
 		row->addLayout(lines, 1);
 		const auto change = button(linked ? tr("Unlink") : tr("Link"), u"linkApp-"_q + key);

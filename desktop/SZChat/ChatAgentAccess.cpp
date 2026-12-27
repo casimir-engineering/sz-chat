@@ -169,6 +169,7 @@ Access ChatWindow::State::Agent::whole() const {
 // Every chat it can act on, also those of linked apps. Feedback channels stay outside it.
 void ChatWindow::State::Agent::refresh() {
 	chats.clear();
+	shut.clear();
 	const auto moment = [](const QJsonObject &row) { return row[u"timestamp_ms"].toInteger(); };
 	for (const auto value : s->inbox[u"rows"].toArray()) {
 		const auto row = value.toObject();
@@ -191,11 +192,18 @@ void ChatWindow::State::Agent::refresh() {
 		const auto ref = str(row, "conversation_id");
 		if (!ofLinkedApp(ref)) continue;
 		const auto app = obj(row, "app");
+		if (withoutAi(app) || shutOut(ref)) {
+			shut.insert(ref);
+			continue;
+		}
 		chats.insert(ref, { .ref = ref, .title = str(row, "title"), .tab = str(app, "name"), .source = str(app, "source"),
 			.together = flag(row, "group"), .muted = flag(row, "muted"), .unread = flag(row, "unread"),
 			.count = row[u"unread_count"].toInt(), .at = moment(row) });
 	}
-	for (const auto &one : older) if (!chats.contains(one.ref)) chats.insert(one.ref, one);
+	for (const auto &one : older) {
+		if (shutOut(one.ref)) shut.insert(one.ref);
+		else if (!chats.contains(one.ref)) chats.insert(one.ref, one);
+	}
 	order = chats.keys();
 	std::ranges::sort(order, [this](const QString &a, const QString &b) {
 		const auto pinA = s->kept.pins.contains(a), pinB = s->kept.pins.contains(b);
@@ -205,7 +213,27 @@ void ChatWindow::State::Agent::refresh() {
 }
 
 bool ChatWindow::State::Agent::hasLinked() const {
-	return !older.isEmpty() || std::ranges::any_of(s->plugin.rows, [](const QJsonValue &row) { return ofLinkedApp(row[u"conversation_id"].toString()); });
+	const auto counts = [this](const QString &ref) { return ofLinkedApp(ref) && !shutOut(ref); };
+	return std::ranges::any_of(older, counts, &ChatAgent::Chat::ref)
+		|| std::ranges::any_of(s->plugin.rows, [&](const QJsonValue &row) { return counts(row[u"conversation_id"].toString()); });
+}
+
+bool ChatWindow::State::Agent::shutOut(const QString &chat) const {
+	return shut.contains(chat) || withoutAi(s->appOf(chat));
+}
+
+// The app can say it while an answer is being made, or after the person chose one of its chats for the next message.
+void ChatWindow::State::Agent::dropShut() {
+	const auto out = [this](const QString &chat) { return shutOut(chat); };
+	for (const auto what : { &once, &now, &given, &first }) what->chats.removeIf(out);
+	olderAt = -1;
+	if (run && toldOfShut()) stop();
+	s->showAccess();
+}
+
+bool ChatWindow::State::Agent::toldOfShut() {
+	refresh();
+	return refs.any([this](const QString &chat) { return shutOut(chat); });
 }
 
 // The older chats of linked apps are on this computer already: nothing is fetched for them.
@@ -222,7 +250,7 @@ ChatAgent::Task<> ChatWindow::State::Agent::loadOlder(Run run) {
 	try {
 		for (const auto value : apps) {
 			const auto app = value.toObject();
-			if (!flag(app, "linked")) continue;
+			if (!flag(app, "linked") || withoutAi(app)) continue;
 			for (auto offset = 0; offset < 5000;) {
 				const auto fields = QJsonObject{ { u"app_id"_q, str(app, "app_id") }, { u"offset"_q, offset } };
 				const auto part = co_await call(run, u"plugin_threads"_q, fields);
@@ -309,7 +337,7 @@ bool ChatWindow::State::Agent::ofBlocked(const QString &chat, const QString &nam
 }
 
 bool ChatWindow::State::Agent::inside(const Access &access, const QString &chat) const {
-	if (!chats.contains(chat)) return false;
+	if (!chats.contains(chat) || shutOut(chat)) return false;
 	if (access.chats.contains(chat)) return true;
 	if (blocked(chat)) return false;
 	if (access.all) return true;
@@ -330,7 +358,7 @@ bool ChatWindow::State::Agent::wouldInclude() const {
 
 bool ChatWindow::State::Agent::linkedIn(const QSet<QString> &some) const {
 	for (const auto &folder : folders().items) {
-		if (some.contains(folder.id) && std::ranges::any_of(folder.chats, ofLinkedApp)) return true;
+		if (some.contains(folder.id) && std::ranges::any_of(folder.chats, [this](const QString &chat) { return ofLinkedApp(chat) && !shutOut(chat); })) return true;
 	}
 	return false;
 }
@@ -584,7 +612,7 @@ QStringList ChatWindow::State::Agent::opened(const Folder &folder, const QString
 	const auto whole = rights().reads();
 	if (lasting.all || !(whole ? lasting.excerpts : lasting.titles) || !lasting.folders.contains(folder.id)) return result;
 	for (const auto &chat : add) {
-		if (blocked(chat)) continue; // A folder doesn’t open those.
+		if (blocked(chat) || shutOut(chat)) continue; // A folder doesn’t open those.
 		if (!(whole ? always(chat) : inside(lasting, chat) && meant(chat)) && (!ofLinkedApp(chat) || rights().linked() == Linked::Yes)) result.append(chat);
 	}
 	return result;
@@ -592,6 +620,7 @@ QStringList ChatWindow::State::Agent::opened(const Folder &folder, const QString
 
 QSet<QString> ChatWindow::State::Agent::singles() {
 	auto result = rights().linkedChats();
+	result.removeIf([this](const QString &ref) { return shutOut(ref); });
 	auto gone = result;
 	for (const auto value : s->plugin.rows) gone.remove(value[u"conversation_id"].toString());
 	gone.removeIf([this](const QString &ref) { return older.contains(ref); });
@@ -634,7 +663,7 @@ QString ChatWindow::State::Agent::readingOnce() const {
 // The person came here from this chat.
 void ChatWindow::State::Agent::readOnce(const QString &chat) {
 	refresh();
-	if (!rights().can(u"read"_q) || blocked(chat) || always(chat)) return;
+	if (!rights().can(u"read"_q) || blocked(chat) || shutOut(chat) || always(chat)) return;
 	once = { .titles = true, .excerpts = true, .chats = { chat } };
 	s->showAccess();
 }

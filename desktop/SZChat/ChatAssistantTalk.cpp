@@ -130,6 +130,7 @@ void ChatWindow::State::openTalk() {
 	for (const auto value : saved[u"turns"].toArray()) {
 		const auto turn = value.toObject();
 		auto one = AssistantTurn{ flag(turn, "user"), str(turn, "text"), turn.contains(u"told"_q) ? str(turn, "told") : str(turn, "text"), flag(turn, "apart") };
+		one.stays = flag(turn, "stays");
 		one.album = str(turn, "album");
 		const auto still = talk.albums.value(path).value(one.album);
 		if (const auto count = turn[u"pictures"_q].toInt()) {
@@ -186,6 +187,7 @@ void ChatWindow::State::keepTalk() {
 		if (!files.isEmpty()) row.insert(u"files"_q, files);
 		if (!turn.album.isEmpty()) row.insert(u"album"_q, turn.album);
 		if (turn.apart) row.insert(u"apart"_q, true);
+		if (turn.stays) row.insert(u"stays"_q, true);
 		rows.append(row);
 	}
 	const auto plain = QJsonDocument(QJsonObject{ { u"turns"_q, rows }, { u"draft"_q, draft }, { u"refs"_q, agent->refs.save() } }).toJson(QJsonDocument::Compact);

@@ -87,6 +87,7 @@ QString Refs::chatOf(const QString &ref) const {
 	auto fine = name.startsWith(u'c');
 	const auto at = fine ? name.mid(1).toInt(&fine) : 0;
 	if (!fine || at < 1 || at > _chats.size()) throw Refusal{ u"There is no chat %1. Use find_chats."_q.arg(ref) };
+	if (_chats.at(at - 1).isEmpty()) throw Refusal{ u"This chat isn’t available now."_q };
 	return _chats.at(at - 1);
 }
 
@@ -98,6 +99,20 @@ QPair<QString, QString> Refs::messageOf(const QString &ref) const {
 	const auto at = fine ? name.mid(1).toInt(&fine) : 0;
 	if (!fine || at < 1 || at > _messages.size()) throw Refusal{ u"There is no message %1. Use read_chat or search_messages."_q.arg(ref) };
 	return _messages.at(at - 1);
+}
+
+bool Refs::any(const std::function<bool(const QString&)> &fits) const {
+	return std::ranges::any_of(_chats, [&](const QString &chat) { return !chat.isEmpty() && fits(chat); });
+}
+
+bool Refs::forget(const std::function<bool(const QString&)> &gone) {
+	auto some = false;
+	for (auto &chat : _chats) {
+		if (chat.isEmpty() || !gone(chat)) continue;
+		chat.clear();
+		some = true;
+	}
+	return some;
 }
 
 QString Refs::shown(const QString &text, const std::function<QString(const QString&)> &title) const {
@@ -227,6 +242,10 @@ ChatAgent::Detached ChatWindow::State::Agent::work(Run run, QString prompt, QStr
 	try {
 		co_await loadOlder(run);
 		refresh();
+		// Earlier answers can hold words of a chat that has been closed to it since. The person still sees them.
+		if (refs.forget([this](const QString &chat) { return shutOut(chat); })) {
+			for (auto &turn : s->talk.turns) if (!turn.user) turn.stays = true;
+		}
 		// What the assistant puts into a folder later doesn’t become readable by that.
 		if (!now.all) {
 			now.chats = scope(now);
@@ -248,6 +267,7 @@ ChatAgent::Detached ChatWindow::State::Agent::work(Run run, QString prompt, QStr
 		auto places = QList<qsizetype>();
 		for (auto i = qsizetype(); i != s->talk.turns.size(); ++i) {
 			const auto &turn = s->talk.turns.at(i);
+			if (turn.stays) continue;
 			// Older answers can hold what the agent may not read any more.
 			if (refs.personal && !rights().can(u"read"_q) && !turn.user && !turn.apart) continue;
 			turns.append(turn);
@@ -363,6 +383,7 @@ ChatAgent::Task<QString> ChatWindow::State::Agent::steps(Run run, QJsonArray mes
 	auto lists = QSet<int>(); // Lists of names, which long work needs until its end.
 	auto reminded = false;
 	for (auto step = 0; step != kSteps; ++step) {
+		if (toldOfShut()) run->stop();
 		run->check();
 		shorten(messages, lists);
 		auto body = QJsonObject{
@@ -730,6 +751,9 @@ ChatAgent::Detached ChatWindow::State::Agent::undo(Run run, std::shared_ptr<Line
 
 ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::call(Run run, QString command, QJsonObject fields) {
 	using Answer = std::pair<int, QJsonObject>; // 1 is yes, 0 is no, -1 is nothing at all.
+	// The library refuses the Assistant what is closed to it. Folders keep all their chats, also those, and Undo is the
+	// person’s own click.
+	if (run == this->run && command != u"chat_folders_apply") fields.insert(u"assistant"_q, true);
 	auto wait = Wait<Answer>(run, [=, this](std::function<void(Answer)> done) {
 		s->askQuietly(command, fields, [done](bool ok, QJsonObject data) { done({ ok ? 1 : 0, data }); });
 	}, kPatience, Answer(-1, {}));
@@ -741,7 +765,7 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::call(Run run, QString com
 
 ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::look(Run run, QString view, QJsonObject params) {
 	auto wait = Wait<QJsonObject>(run, [=, this](std::function<void(QJsonObject)> done) {
-		const auto token = s->host->subscribe(view, params);
+		const auto token = s->host->send(u"subscribe"_q, { { u"view"_q, view }, { u"params"_q, params }, { u"assistant"_q, true } });
 		looking.insert(token, [=, this](QJsonObject data) {
 			s->host->unsubscribe(token);
 			done(data);

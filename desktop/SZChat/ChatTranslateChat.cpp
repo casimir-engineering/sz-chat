@@ -3,6 +3,7 @@
 #include "ChatTranslator.h"
 
 #include <QtCore/QSettings>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QRadioButton>
 
@@ -91,6 +92,8 @@ void ChatWindow::State::buildTranslateBar(QVBoxLayout *chat) {
 		const auto menu = new QMenu(w);
 		menu->setObjectName(u"translateBarMenu"_q);
 		menu->setAttribute(Qt::WA_DeleteOnClose);
+		menu->setProperty("chat", id);
+		translation.menu = menu;
 		addTranslationChoices(menu);
 		menu->addAction(tr("Translate to another language…"), this, [=, this] {
 			auto choices = QList<Choice>();
@@ -99,8 +102,9 @@ void ChatWindow::State::buildTranslateBar(QVBoxLayout *chat) {
 				if (code != readingLanguage()) choices.append({ code, fullLanguage(code) });
 			}
 			if (choices.isEmpty()) return;
-			pickFrom(w, more->mapToGlobal(QPoint(more->width() - st::sideMin, more->height())), st::sideMin, choices,
+			translation.menu = pickFrom(w, more->mapToGlobal(QPoint(more->width() - st::sideMin, more->height())), st::sideMin, choices,
 				[this](QString code) { changeTranslation({ { u"to"_q, code } }); });
+			translation.menu->setProperty("chat", id);
 		})->setObjectName(u"translateOther"_q);
 		menu->addAction(tr("Don’t translate %1").arg(spokenLanguage(language)), this, [=, this] {
 			auto never = translation.state[u"never"].toArray();
@@ -137,22 +141,44 @@ void ChatWindow::State::showTranslation() {
 	// Without a way to translate, the button at the top still leads to the settings.
 	const auto way = !nobody || on || canTranslate();
 	const auto rest = restHere();
-	const auto bar = translation.single && way && !off && !str(here, "language").isEmpty() && !flag(here, "hidden") && !refused;
+	const auto without = withoutAi(id);
+	const auto bar = translation.single && !without && way && !off && !str(here, "language").isEmpty() && !flag(here, "hidden") && !refused;
 	translation.bar->setVisible(bar);
 	if (bar) {
 		translation.turn->setText(rest ? tr("Translate the rest") : on ? tr("Show original messages")
 			: tr("Translate to %1").arg(fullLanguage(readingLanguage())));
 		translation.back->setVisible(rest);
 	}
-	translateButton->setVisible(translation.supported && !here.isEmpty() && !off && !bar && (!nobody || on || !str(here, "language").isEmpty()));
+	translateButton->setVisible(translation.supported && !here.isEmpty() && !off && !bar && (!nobody || on || without || !str(here, "language").isEmpty()));
 	translateButton->setCheckable(true);
 	translateButton->setChecked(on);
 	refreshWriting();
+	closeTranslating();
+}
+
+// What is open about translating goes when the linked app turns out to want none of it.
+void ChatWindow::State::closeTranslating() {
+	if (translation.menu && withoutAi(translation.menu->property("chat").toString())) translation.menu->close();
+	if (translation.question && withoutAi(translation.question->property("chat").toString())) translation.question->reject();
+	for (const auto part : w->findChildren<QWidget*>(u"translateAppPart"_q)) {
+		if (part->isHidden() || !withoutAi(part->property("chat").toString())) continue;
+		part->hide();
+		part->window()->adjustSize();
+	}
+	if (!withoutAi(id)) return;
+	if (writing.key == draftKey) stopWriting();
+	if (const auto box = translation.asking ? qobject_cast<QDialog*>(QApplication::activeModalWidget()) : nullptr) box->reject();
+	const auto menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+	if (!menu || menu->objectName() != u"messageMenu") return;
+	for (const auto entry : menu->actions()) {
+		if (entry->objectName().startsWith(u"translate_")) entry->setVisible(false);
+	}
 }
 
 // What else can be done with the open chat: all chats of its linked app, or only what is still to come.
 void ChatWindow::State::addTranslationChoices(QMenu *menu) {
 	const auto chat = id;
+	if (withoutAi(chat)) return;
 	const auto app = appOf(chat);
 	if (!app.isEmpty() && translation.state.contains(u"apps"_q)) {
 		const auto all = translatesApp(str(app, "app_id"));
@@ -169,6 +195,16 @@ void ChatWindow::State::addTranslationChoices(QMenu *menu) {
 
 QJsonObject ChatWindow::State::appOf(const QString &chat) const {
 	return chat.startsWith(u"app:"_q) ? linkedApp(chat.section(u':', 1, 1)) : QJsonObject();
+}
+
+bool ChatWindow::State::withoutAi(const QJsonObject &app) {
+	return app[u"ai"].isBool() && !flag(app, "ai");
+}
+
+// The chat, its row and its app learn it one after the other, so one of them is enough.
+bool ChatWindow::State::withoutAi(const QString &chat) const {
+	return chat.startsWith(u"app:"_q) && ((chat == id && withoutAi(obj(conversation, "app"))) || withoutAi(appOf(chat))
+		|| withoutAi(obj(row(chat), "app")));
 }
 
 // Its name comes from the linked app, however long.
@@ -203,6 +239,8 @@ void ChatWindow::State::rememberAgreed(const QStringList &what) {
 // A click on “Translate”. In a linked app it asks once whether all its chats are meant, and with `every` only if the
 // person never heard who gets the words.
 void ChatWindow::State::startTranslation(const QString &chat, bool every, bool rest) {
+	// There only what the linked app itself translated is shown again.
+	if (withoutAi(chat)) return translateChat(chat, true);
 	loadTranslation([=, this](bool ok) {
 		if (!ok) return notify(tr("Couldn’t complete that action. Try again."));
 		const auto engine = str(translation.state, "engine");
@@ -231,7 +269,7 @@ void ChatWindow::State::startTranslation(const QString &chat, bool every, bool r
 
 // All chats of the linked app, or only this one. Without a chat there is only the first.
 void ChatWindow::State::askTranslation(const QJsonObject &app, const QString &chat) {
-	if (!online || translation.question) return;
+	if (!online || translation.question || withoutAi(app)) return;
 	const auto engines = translation.state[u"engines"].toArray();
 	const auto now = str(translation.state, "engine");
 	const auto engine = !now.isEmpty() ? now : engines.contains(u"device"_q) ? u"device"_q : engines.contains(u"relay"_q) ? u"relay"_q : QString();
@@ -240,6 +278,7 @@ void ChatWindow::State::askTranslation(const QJsonObject &app, const QString &ch
 	translation.question = popup;
 	popup->setAttribute(Qt::WA_DeleteOnClose);
 	popup->setObjectName(u"translateQuestion"_q);
+	popup->setProperty("chat", u"app:%1:"_q.arg(str(app, "app_id")));
 	popup->setWindowTitle(tr("Translate to %1").arg(fullLanguage(readingLanguage())));
 	popup->setWindowModality(Qt::WindowModal);
 	popup->setFixedWidth(st::columnWidth);
@@ -305,6 +344,7 @@ void ChatWindow::State::askTranslation(const QJsonObject &app, const QString &ch
 
 // Does what was answered. Only what worked is remembered, so a failure asks again.
 void ChatWindow::State::settleTranslation(const QJsonObject &app, const QString &chat, const QString &engine, bool every) {
+	if (withoutAi(u"app:%1:"_q.arg(str(app, "app_id")))) return;
 	const auto now = str(translation.state, "engine");
 	if (engine != now || str(translation.state, "to").isEmpty()) {
 		auto fields = QJsonObject{ { u"engine"_q, engine }, { u"to"_q, readingLanguage() }, { u"on"_q, true },
@@ -362,7 +402,10 @@ void ChatWindow::State::firstTranslation(std::function<void()> then) {
 	if (!engines.contains(u"device"_q)) {
 		if (!engines.contains(u"relay"_q)) return translationSettings();
 		const auto chat = id;
-		if (!confirm(tr("Send messages to our server?"), serverNote(), tr("Translate")) || !online || id != chat) return;
+		translation.asking = true;
+		const auto agreed = confirm(tr("Send messages to our server?"), serverNote(), tr("Translate"));
+		translation.asking = false;
+		if (!agreed || !online || id != chat) return;
 		choice.insert(u"engine"_q, u"relay"_q);
 		choice.insert(u"agreed"_q, true);
 	}
@@ -380,6 +423,7 @@ bool ChatWindow::State::translatesApp(const QString &app) const {
 // All chats of a linked app, later ones too, where no chat is open. Who gets the words is asked until the person agreed.
 void ChatWindow::State::translateApp(const QJsonObject &app, bool on) {
 	if (on) {
+		if (withoutAi(app)) return;
 		const auto engine = str(translation.state, "engine");
 		const auto nobody = engine.isEmpty() || str(translation.state, "to").isEmpty();
 		if (!nobody && !flag(translation.state, "on")) return translationSettings();
@@ -395,7 +439,7 @@ void ChatWindow::State::translateApp(const QJsonObject &app, bool on) {
 }
 
 void ChatWindow::State::translateMessages(const QStringList &keys) {
-	if (keys.isEmpty() || !translation.single) return;
+	if (keys.isEmpty() || !translation.single || withoutAi(id)) return;
 	if (translation.state.isEmpty()) {
 		return loadTranslation([=, this](bool ok) {
 			if (ok) translateMessages(keys);
