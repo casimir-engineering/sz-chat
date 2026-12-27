@@ -168,8 +168,8 @@ struct DataAndStorage: View {
         }) { _ in
             busy = false
             // What was begun in those chats goes as well.
-            for id in core.local.drafts.keys where !LinkedChat.outside(id) {
-                core.edit { $0.drafts.removeValue(forKey:id) }
+            for id in Set(core.local.drafts.keys).union((core.local.edits ?? [:]).keys) where !LinkedChat.outside(id) {
+                core.edit { $0.drafts.removeValue(forKey:id); $0.edits?.removeValue(forKey:id) }
                 PastedPicture.forget(id,account:core.folderAccount)
                 VoiceTake.forget(id,account:core.folderAccount)
             }

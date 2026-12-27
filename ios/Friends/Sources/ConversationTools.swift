@@ -47,8 +47,19 @@ struct Draft: Codable, Equatable {
     }
 }
 
+/// A sent message that is being changed. It stays while the person is somewhere else, like a draft.
+struct Editing: Codable, Equatable {
+    let id: String
+    var text: String
+    var mentions: [Mentioned] = []
+    /// What to ask before it goes out, for when the message itself isn’t loaded.
+    var ask: [String: String] = [:]
+}
+
 struct ChatState: Codable, Equatable {
     var drafts: [String: Draft] = [:]
+    /// By chat.
+    var edits: [String: Editing]?
     var pinned: Set<String> = []
     var archived: Set<String> = []
     /// The pins from top to bottom. Also some that are gone, so that they come back to their place.
@@ -76,6 +87,7 @@ struct ChatState: Codable, Equatable {
     /// Adds changes made before this saved state could be opened.
     mutating func merge(_ fresh: ChatState) {
         drafts.merge(fresh.drafts) { _, new in new }
+        if let more = fresh.edits { edits = (edits ?? [:]).merging(more) { _, new in new } }
         pinned = pinned.subtracting(fresh.archived).union(fresh.pinned)
         archived = archived.subtracting(fresh.pinned).union(fresh.archived)
         if let first = fresh.pinOrder { pinOrder = first + (pinOrder ?? []).filter { !first.contains($0) } }
@@ -97,6 +109,7 @@ struct ChatState: Codable, Equatable {
 
     mutating func forget(_ id: String) {
         drafts.removeValue(forKey: id)
+        edits?.removeValue(forKey: id)
         pin(id,false)
         archived.remove(id)
         markUnread(id,false)

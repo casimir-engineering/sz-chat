@@ -36,6 +36,7 @@ python3 -B device.py
 ## Leaving the app
 
 - For up to 25 seconds after the app was left, or did in the background what a push woke it for, it stays awake until everything written is sent (`Leaving.swift`). Then the library lets its connections go (`push_rest`), so that friends’ apps use the mailbox at once and a push comes. Back in front, `push_refresh` makes a new connection to the host. `ends` lets them go although something still waits; libraries that don’t know it wait.
+- Where a linked app takes messages back only for a short time, **Edit** and **Delete for everyone** are in the menu that long. If changing means taking back and sending anew, the library gives the question to ask first (`edit.confirm`). A text that comes too late goes to the field for new messages.
 - What is sent goes out from a copy that stays readable while the iPhone is locked, from the first unlock after a restart on. It keeps that protection after sending: other messages and devices may still need the file, and only the library knows when none does.
 - After a restart of the iPhone, a push can start the app before the first unlock, when nothing can be read. `FirstUnlock` starts the library once the database can be opened. A call that comes before that is shown and ends, as iOS demands.
 - The number on the icon is the one at **Chats** (`unreadNumber`). A call that rang here and wasn’t taken leaves a silent notice (`MissedCalls.swift`). Notices are named by a key that can be read while the phone is locked (`NoticeNames`).

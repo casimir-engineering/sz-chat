@@ -17,9 +17,20 @@ struct MessageMenu {
 
     private func offers(_ action: String) -> Bool { item.rows("actions").contains { $0.text("action") == action } }
 
-    private static func recallAction(_ item: JSON) -> JSON { item.rows("actions").first { $0.text("action") == "recall_message" } ?? [:] }
+    private static func action(_ name: String, _ item: JSON) -> JSON { item.rows("actions").first { $0.text("action") == name } ?? [:] }
     /// What to ask before a message is taken back.
-    static func recall(_ item: JSON) -> JSON { recallAction(item).object("confirm") }
+    static func recall(_ item: JSON) -> JSON { action("recall_message",item).object("confirm") }
+    /// What to ask before its changed text goes out. Empty where nothing has to be asked.
+    static func edit(_ item: JSON) -> JSON { action("edit_message",item).object("confirm") }
+
+    /// Some chats allow it only for a short time, which can end while the menu or a question is open.
+    static func tooLate(_ name: String, _ id: String, in chat: JSON) -> Bool {
+        guard let now = chat.rows("items").first(where:{ $0.text("item_id") == id }) else { return false }
+        return action(name,now).isEmpty
+    }
+    static func tooLate(_ name: String) -> String {
+        name == "recall_message" ? "It’s too late to delete this message for everyone." : "It’s too late to change this message."
+    }
 
     private func button(_ title: String, _ image: String, destructive: Bool = false, _ action: Action) -> UIAction {
         UIAction(title:title,image:UIImage(systemName:image),attributes:destructive ? .destructive : []) { _ in act(action) }
@@ -77,7 +88,7 @@ struct MessageMenu {
         if features.info { rows.append(button("Info","info.circle",.info)) }
         if features.deleteMessage { rows.append(button("Delete","trash",destructive:true,.delete)) }
         if offers("recall_message") {
-            rows.append(button(Self.recallAction(item).text("label").nonempty ?? "Delete for everyone","trash",destructive:true,.recall))
+            rows.append(button(Self.action("recall_message",item).text("label").nonempty ?? "Delete for everyone","trash",destructive:true,.recall))
         }
         // What the sign under the message stands for.
         return UIMenu(title:MessageEnd.failed(item) ? MessageEnd.why(item) : MessageEnd.meaning(item) ?? "",children:rows)

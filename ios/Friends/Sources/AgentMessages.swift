@@ -121,7 +121,7 @@ extension AgentHands {
         let now = MessageContent(found.item).body
         // It would write what stands for them into the message.
         guard told(now,found.item.text("item_id")) == now else { throw ToolFailure("This message has hidden words that you don’t see, so you can’t change it. Offer to open the chat.") }
-        return Prepared(title:"Change this message to \(place(found.chat))?",detail:"Now: \(short(MessageWords.preview(now),300))\n\nNew: \(text)",button:"Change") {
+        return Prepared(title:"Change this message to \(place(found.chat))?",detail:["Now: \(short(MessageWords.preview(now),300))","New: \(text)",MessageMenu.edit(found.item).text("body")].filter { !$0.isEmpty }.joined(separator:"\n\n"),button:"Change") {
             _ = try await self.core.ask("edit_message",["conversation_id":found.chat,"item_id":found.item.text("item_id"),"text":text])
             return Outcome(line:"Changed a message to \(self.quoted(found.chat)): \(self.short(text))")
         }

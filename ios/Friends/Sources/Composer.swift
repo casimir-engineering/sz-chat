@@ -188,16 +188,57 @@ extension Chat {
     }
 
     private var editButton: some View {
-        Button {
-            guard let editing else { return }
-            var fields: JSON = ["text":editing.text.trimmingCharacters(in:.whitespacesAndNewlines)]
-            let named = Mentioned.fields(editing.mentions,in:editing.text,of:id)
-            if !named.isEmpty { fields["mentions"] = named }
-            run("edit_message",editing.id,fields)
-            self.editing = nil
-        } label: { Image(systemName:"checkmark.circle.fill").shown().font(.largeTitle) }
-        .disabled(editing?.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty != false)
+        Button(action:save) { Image(systemName:"checkmark.circle.fill").shown().font(.largeTitle) }
+        .disabled(sending || editing?.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty != false)
         .accessibilityLabel("Save")
+        .alert(Text(verbatim:resending?.text("title") ?? ""),isPresented:Binding(get:{ resending != nil },set:{ if !$0 { resending = nil } }),presenting:resending) { ask in
+            Button(ask.text("confirm_label").nonempty ?? "Send",role:ask.flag("destructive") ? .destructive : nil,action:change)
+            Button(ask.text("cancel_label").nonempty ?? "Cancel",role:.cancel) {}
+        } message: { Text(verbatim:$0.text("body")) }
+    }
+
+    private func save() {
+        guard let editing else { return }
+        guard !MessageMenu.tooLate("edit_message",editing.id,in:core.visibleChat(id)) else { return changeTooLate() }
+        let item = core.visibleChat(id).rows("items").first { $0.text("item_id") == editing.id }
+        let ask = item.map(MessageMenu.edit) ?? editing.ask
+        guard !ask.isEmpty else { return change() }
+        let text = editing.text.trimmingCharacters(in:.whitespacesAndNewlines)
+        // Nothing is taken back for the same words.
+        guard text != item.map({ MessageContent($0).body.trimmingCharacters(in:.whitespacesAndNewlines) }) else { self.editing = nil; return }
+        resending = ask
+    }
+
+    /// The text stays in the field until it is taken.
+    private func change() {
+        guard let editing, !sending else { return }
+        guard !MessageMenu.tooLate("edit_message",editing.id,in:core.visibleChat(id)) else { return changeTooLate() }
+        var fields: JSON = ["conversation_id":id,"item_id":editing.id,"text":editing.text.trimmingCharacters(in:.whitespacesAndNewlines)]
+        let named = Mentioned.fields(editing.mentions,in:editing.text,of:id)
+        if !named.isEmpty { fields["mentions"] = named }
+        sending = true
+        core.call("edit_message",fields,showResultMessage:false,failure:{ error in
+            sending = false
+            if error.text("code") == "stale" { changeTooLate() }
+            else if error.text("code") == "invalid_field" && error.text("field") == "text" { core.notice = "This message is too long. Shorten it." }
+            else { core.notice = error.text("message").nonempty ?? "That didn’t work. Try again." }
+        }) { _ in
+            sending = false
+            // Another one may be in the field by now, or more of this one.
+            if self.editing == editing { self.editing = nil }
+        }
+    }
+
+    /// What was written goes to the field for new messages, if nothing is there.
+    private func changeTooLate() {
+        guard let editing else { return }
+        guard draft.body.isEmpty else {
+            core.notice = MessageMenu.tooLate("edit_message") + " You can still copy your text from the field."
+            return
+        }
+        revise(body:editing.text)
+        self.editing = nil
+        core.notice = MessageMenu.tooLate("edit_message") + " Your text is still in the field, so you can send it as a new message."
     }
 
     private var room: Int { 20 - pasted.count }

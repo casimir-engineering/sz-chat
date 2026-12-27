@@ -45,7 +45,12 @@ struct Chat: View {
     /// How the message begins that is about to be deleted.
     @State private var goes = ""
     @State private var recalling: JSON?
-    @State var editing: (id: String, text: String, mentions: [Mentioned])?
+    /// What to ask before the changed text goes out.
+    @State var resending: JSON?
+    var editing: Editing? {
+        get { core.local.edits?[id] }
+        nonmutating set { core.edit { $0.edits = $0.edits ?? [:]; $0.edits?[id] = newValue } }
+    }
     @StateObject var roster = ChatMembers()
     @StateObject var members = GroupPeople()
     @State var cursor = FieldCursor()
@@ -250,7 +255,7 @@ struct Chat: View {
         .alert(recalling.map(MessageMenu.recall)?.text("title") ?? "",
                isPresented:Binding(get:{ recalling != nil },set:{ if !$0 { recalling = nil } }),presenting:recalling) { item in
             let ask = MessageMenu.recall(item)
-            Button(ask.text("confirm_label").nonempty ?? "Delete",role:.destructive) { run("recall_message",item.text("item_id")) }
+            Button(ask.text("confirm_label").nonempty ?? "Delete",role:.destructive) { if inTime("recall_message",item.text("item_id")) { run("recall_message",item.text("item_id")) } }
             Button(ask.text("cancel_label").nonempty ?? "Cancel",role:.cancel) {}
         } message: { Text(verbatim:[goes,MessageMenu.recall($0).text("body")].filter { !$0.isEmpty }.joined(separator:"\n\n")) }
         .coveredSheet(isPresented: $searching) { ConversationSearch(id: id) }
@@ -396,8 +401,15 @@ struct Chat: View {
 
     func run(_ call: String, _ item: String, _ more: JSON = [:]) {
         core.call(call,["conversation_id":id,"item_id":item].merging(more) { _,new in new },showResultMessage:false,failure:{ reply in
-            core.notice = reply.text("message").nonempty ?? "That didn’t work. Try again."
+            core.notice = call == "recall_message" && reply.text("code") == "stale" ? MessageMenu.tooLate(call) : reply.text("message").nonempty ?? "That didn’t work. Try again."
         },done:nil)
+    }
+
+    /// Says so if it is too late.
+    private func inTime(_ call: String, _ item: String) -> Bool {
+        guard MessageMenu.tooLate(call,item,in:core.visibleChat(id)) else { return true }
+        core.notice = MessageMenu.tooLate(call)
+        return false
     }
 
     private func delete(_ items: [String]) {
@@ -434,8 +446,8 @@ struct Chat: View {
             }
         case .share(let path): MessageShare.open(path)
         case .react(let emoji): run("react",key,["emoji":emoji])
-        case .edit: editing = (key,message.body,[]); focused = true
-        case .recall: goes = beginning(item); recalling = item
+        case .edit: if inTime("edit_message",key) { editing = Editing(id:key,text:message.body,ask:MessageMenu.edit(item).compactMapValues { $0 as? String }); focused = true }
+        case .recall: if inTime("recall_message",key) { goes = beginning(item); recalling = item }
         case .again: SendAgain.shared.send([item])
         case .delete: goes = beginning(item); deleting = [key]
         case .decline: core.call("decline_offer",["transfer_id":item.text("transfer_id")])
