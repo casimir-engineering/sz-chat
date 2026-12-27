@@ -92,6 +92,8 @@ def _():
     tab()[0].click_input()
     time.sleep(1)
     click(text="Contacts", kind="Button")
+    time.sleep(1)
+    [w for w in parts(control_type="TabItem") if "Example Chat" in (w.element_info.name or "") and "contactTabs" in (w.element_info.automation_id or "")][0].click_input()
     find("contactsNew", seconds=30)
     shot("contacts")
     click("contactsNew")
