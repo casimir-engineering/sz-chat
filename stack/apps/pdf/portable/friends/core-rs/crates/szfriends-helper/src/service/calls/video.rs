@@ -3,6 +3,7 @@
 //! has no capture API. It paces authenticated fragments and keeps no history.
 mod codec;
 mod gallery;
+pub(super) mod probe;
 pub(super) use gallery::TILE;
 pub(super) mod focus;
 mod rate;
@@ -30,6 +31,8 @@ pub(super) const REPORT2: u8 = 10;
 pub(super) const FRAME2: u8 = 11;
 /// Version 2 with the time it left, in datagrams only (`repair.rs`).
 pub(super) const FRAME3: u8 = 33;
+/// Filler that shows what the line carries (`video/probe.rs`).
+pub(super) const FILLER: u8 = 34;
 const MAX: usize = 128 * 1024;
 /// Between two devices whose apps both take it (`video_max_bytes`, from library 97 on): a key picture at 8 Mbit/s.
 const BIG: usize = 512 * 1024;
@@ -569,7 +572,7 @@ impl Video {
         }
         let step = if tx.wire_v2 { FRAME2 } else { FRAME };
         if tx.rate.follows() {
-            tx.pump_line(|bytes| send(true, FRAME3, bytes));
+            tx.pump_line(|step, bytes| send(true, step, bytes));
         } else {
             tx.pump(|direct, bytes| send(direct, step, bytes));
         }

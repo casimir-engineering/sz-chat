@@ -11,6 +11,20 @@ const SILENT: Duration = Duration::from_millis(2100);
 /// Until the caller has heard of the answer and let its other invitations go.
 const ANSWERED: Duration = Duration::from_secs(3);
 
+/// How long a call stays where it went before it looks for something better. Each fall to a slower route costs two
+/// seconds of sound, so after a second one it waits longer; two good minutes forget them.
+fn steady(falls: u8) -> Duration {
+    Duration::from_secs(match falls {
+        0 | 1 => 3,
+        2 => 20,
+        _ => 60,
+    })
+}
+const FORGOTTEN: Duration = Duration::from_secs(120);
+/// How long the better one has to be up, and how lately heard.
+const UP: Duration = Duration::from_secs(1);
+const HEARD: Duration = Duration::from_millis(1500);
+
 fn path(meta: &LinkMeta, declared: RouteMethod, anywhere: bool) -> Option<(Option<SocketAddr>, &'static str)> {
     use RouteMethod::*;
     if anywhere && !meta.superseded && !meta.token_admitted && (meta.iroh_peer.is_some() || declared == Relay) {
@@ -47,6 +61,15 @@ fn path(meta: &LinkMeta, declared: RouteMethod, anywhere: bool) -> Option<(Optio
     Some((peer, route))
 }
 
+fn slowness(route: &str) -> u8 {
+    match route {
+        "lan" => 0,
+        "p2p_wifi" => 1,
+        "internet" => 2,
+        _ => 3,
+    }
+}
+
 /// ICE is negotiated through the online service but can select a pair on
 /// the same LAN. This label never changes the pinned carrier or its policy.
 fn display_route(carrier: &'static str, path: RouteMethod) -> &'static str {
@@ -79,7 +102,7 @@ impl State {
             .filter(|(&link, s)| link != c.link && s.channel.remote_identity() == Some(&c.device))
             .filter(|(&link, _)| self.takes_call(link, c))
             // One that was heard just now first: of several silent ones, the call would go back and forth past it.
-            .min_by_key(|(&link, s)| (self.quiet(link, SILENT), super::conference::rank(s.channel.initiator_route()), link))
+            .min_by_key(|(&link, s)| (self.quiet(link, SILENT), self.line_rank(s), link))
             .map(|(&link, _)| link)
     }
 
@@ -115,9 +138,16 @@ impl State {
     pub(super) fn move_call(&mut self, c: &mut Call, link: u64) {
         let Some((peer, route)) = self.direct_peer(link) else { return };
         crate::log!("call: goes on over session #{link} instead of #{}", c.link);
+        if c.moved.elapsed() > FORGOTTEN {
+            c.falls = 0;
+        }
+        c.falls = c.falls.saturating_add(u8::from(slowness(route) > slowness(c.route)));
         (c.link, c.peer, c.route, c.moved) = (link, peer, route, std::time::Instant::now());
         c.moves += 1;
         c.datagrams = self.sessions.map.get(&link).and_then(|s| s.meta.datagrams.clone());
+        if let Some(media) = c.media.as_mut().filter(|_| route != "bluetooth") {
+            media.leaves_bluetooth();
+        }
         if c.phase == super::Phase::Active {
             if c.keeps() {
                 self.call_send(link, &c.resume());
@@ -142,9 +172,56 @@ impl State {
                     self.call_send(link, &super::control(c.id, super::INVITE));
                 }
             }
+        } else if let Some(link) = self.better_link(&c) {
+            self.move_call(&mut c, link);
         }
         self.line_seen(&mut c);
         self.calls.current = Some(c);
+    }
+
+    /// How good a session is for a call, the best first: iroh by the way it takes now, which can have changed since it
+    /// began. The relay before Bluetooth, which has no room for a picture. A data channel only after iroh, which is
+    /// about to replace it.
+    pub(in crate::service) fn line_rank(&self, s: &crate::service::sessions::Session) -> (u8, bool) {
+        let watch = s.meta.iroh_path.as_ref().filter(|_| s.meta.iroh_peer.is_some());
+        let route = watch.map_or(s.channel.initiator_route(), |watch| self.path_route((watch.0)()));
+        let rank = match route {
+            RouteMethod::Lan => 0,
+            RouteMethod::PeerToPeerWifi => 1,
+            RouteMethod::Internet => 2,
+            RouteMethod::Relay => 3,
+            _ => 4,
+        };
+        (rank, s.channel.iroh_first() && s.meta.iroh_peer.is_none())
+    }
+
+    /// A session on a better route than the call's own, up for a moment and heard just now: a call does not stay on
+    /// Bluetooth once the network is back. One side decides, the lower device; the other follows its word. Not again
+    /// right after a move, and ever later after each fall (`steady`).
+    fn better_link(&self, c: &Call) -> Option<u64> {
+        if !c.keeps() || c.phase != super::Phase::Active || c.moved.elapsed() < steady(c.falls) || self.identity.public_key() > c.device {
+            return None;
+        }
+        let rank = |link: &u64| self.sessions.map.get(link).map(|s| self.line_rank(s));
+        let now = szfriends_core::store::unix_now();
+        let up = |s: &crate::service::sessions::Session| s.meta.live_at.is_some_and(|at| now - at > UP.as_secs_f64());
+        let own = rank(&c.link)?;
+        (self.sessions.map.iter())
+            .filter(|(&link, s)| link != c.link && up(s) && self.takes_call(link, c) && !self.quiet(link, HEARD))
+            .filter_map(|(link, _)| Some((rank(link)?, *link)))
+            .filter(|(better, _)| better.0 < own.0)
+            .min()
+            .map(|(_, link)| link)
+    }
+
+    /// Whether a group's call runs on this session, or an invitation came on it that no app has seen yet.
+    pub(in crate::service) fn group_call_on(&self, link: u64) -> bool {
+        self.calls.room.as_ref().is_some_and(|room| room.has_leg(link))
+            || self.calls.early.as_ref().is_some_and(|early| early.link == link)
+            || self.calls.current.as_ref().is_some_and(|c| {
+                c.link == link && (c.guest.is_some() || c.conference)
+                    || c.guest.as_ref().is_some_and(|guest| guest.runs_on(link))
+            })
     }
 
     /// The other side of `c` says something about it on `link`: it moved there. When both moved at once, to different

@@ -102,6 +102,8 @@ struct Call {
     moved: Instant,
     /// How often it did, and the highest such number of theirs (`gap::RESUME`).
     moves: u32,
+    /// How often lately it had to go to a slower route (`links::steady`).
+    falls: u8,
     their_moves: Option<u32>,
     line: gap::Line,
     /// Answered here, and nothing came yet that only a caller who knows of it sends: it is said again until then.
@@ -273,6 +275,7 @@ impl State {
             pulse: now,
             moved: now,
             moves: 0,
+            falls: 0,
             their_moves: None,
             line: gap::Line::new(session.channel.calls_resume()),
             unconfirmed: false,

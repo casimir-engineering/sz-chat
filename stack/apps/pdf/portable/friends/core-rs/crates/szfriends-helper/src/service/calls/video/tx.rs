@@ -43,6 +43,7 @@ pub(super) struct Tx {
     pub(super) pumped: Option<Instant>,
     pub(super) room: f64,
     pub(super) epoch: Instant,
+    pub(super) prober: probe::Prober,
 }
 impl Default for Tx {
     fn default() -> Self {
@@ -76,6 +77,7 @@ impl Default for Tx {
             pumped: None,
             room: 0.0,
             epoch: Instant::now(),
+            prober: Default::default(),
         }
     }
 }

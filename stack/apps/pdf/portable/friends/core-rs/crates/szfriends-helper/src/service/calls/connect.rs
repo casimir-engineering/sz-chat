@@ -324,7 +324,7 @@ impl State {
                     (!d.attempted.contains(&link)
                         && d.waiting.contains(&peer)
                         && self.carrier_conversation(link) == Some(&d.conversation))
-                    .then(|| (super::conference::rank(s.channel.initiator_route()), link, peer))
+                    .then(|| (self.line_rank(s), link, peer))
                 })
                 .collect();
             links.sort_unstable();

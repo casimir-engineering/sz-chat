@@ -213,6 +213,12 @@ impl SecureChannel {
             && self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_CALLS_RESUME != 0
     }
 
+    /// Both let a direct iroh connection take the place of a data channel, also under a call.
+    pub fn iroh_first(&self) -> bool {
+        self.calls_resume()
+            && self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_IROH_FIRST != 0
+    }
+
     /// Files of groups both are in may be asked of this friend and given to them.
     pub fn group_files(&self) -> bool {
         self.pattern == Pattern::IK && self.fast_with(szfriends_wire::consts::CAPABILITY_GROUP_FILES)

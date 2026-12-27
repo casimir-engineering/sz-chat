@@ -91,6 +91,7 @@ impl State {
         }
         session_capabilities |= szfriends_core::wire::consts::CAPABILITY_CALLS_ANYWHERE;
         session_capabilities |= szfriends_core::wire::consts::CAPABILITY_CALLS_RESUME;
+        session_capabilities |= szfriends_core::wire::consts::CAPABILITY_IROH_FIRST;
         if szfriends_core::store::changes::prepare(store.connection()).is_ok() && !switched_off(ENV_TEST_CHANGES) {
             session_capabilities |= szfriends_core::wire::consts::CAPABILITY_CHANGES;
             if !switched_off(ENV_TEST_GROUP_CHANGES) {
