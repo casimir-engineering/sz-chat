@@ -374,7 +374,14 @@ void ChatWindow::State::forward(const QStringList &keys) {
 				if (!picked.keys.isEmpty()) stopPicking();
 				notify(tr("Forwarded to %1").arg(name));
 			};
-			if (parcel.paths.isEmpty()) {
+			auto all = QJsonArray();
+			for (auto j = 0; j < parcel.paths.size(); ++j) {
+				all.append(QJsonObject{ { u"path"_q, parcel.paths[j] }, { u"display_name"_q, parcel.names[j] } });
+			}
+			if (files && linkedRef(ref) && !ref.startsWith(u"channel:"_q)) {
+				if (!all.isEmpty()) fields.insert(slot, all);
+				sendLinked(command, fields, slot, false, done);
+			} else if (parcel.paths.isEmpty()) {
 				send(command, fields, [=](bool ok, QJsonObject) { done(ok); });
 			} else if (ref.startsWith(u"channel:"_q)) {
 				channelPictures(parcel.paths, [=, this](QJsonArray ready, PictureFolder folder) {
@@ -387,10 +394,6 @@ void ChatWindow::State::forward(const QStringList &keys) {
 					});
 				});
 			} else {
-				auto all = QJsonArray();
-				for (auto j = 0; j < parcel.paths.size(); ++j) {
-					all.append(QJsonObject{ { u"path"_q, parcel.paths[j] }, { u"display_name"_q, parcel.names[j] } });
-				}
 				fields.insert(slot, all);
 				send(command, fields, [=](bool ok, QJsonObject) { done(ok); });
 			}

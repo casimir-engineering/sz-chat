@@ -75,6 +75,23 @@ QString signOf(const QJsonObject &item) {
 		? u"waiting"_q : QString();
 }
 
+bool canGoAgain(const QJsonObject &item) {
+	const auto offers = item[u"actions"].toArray();
+	return signOf(item) == u"failed" && std::any_of(offers.begin(), offers.end(), [](const QJsonValue &offer) {
+		return offer[u"action"].toString() == u"retry_item";
+	});
+}
+
+QString callWords(const QString &text) {
+	static const auto form = QRegularExpression(u"^(语音通话|视频通话)Duration: (?:(\\d+):)?(\\d\\d):(\\d\\d)$"_q);
+	const auto call = form.match(text);
+	if (!call.hasMatch()) return {};
+	const auto hours = call.captured(2).toInt(), minutes = call.captured(3).toInt();
+	const auto length = hours && minutes ? QObject::tr("%1 h %2 min").arg(hours).arg(minutes) : hours ? QObject::tr("%1 h").arg(hours)
+		: minutes ? QObject::tr("%1 min").arg(minutes) : QObject::tr("%1 s").arg(call.captured(4).toInt());
+	return (call.captured(1) == u"语音通话" ? QObject::tr("Voice call, %1") : QObject::tr("Video call, %1")).arg(length);
+}
+
 int drawSign(QPainter &p, const QString &sign, const QRect &area, QColor ink) {
 	if (sign.isEmpty()) return 0;
 	if (sign == u"failed") {
@@ -203,6 +220,87 @@ Folded folded(const QString &text) {
 	return result;
 }
 
+// Lies over the red mark of a message that wasn’t sent. A click opens the message’s menu.
+class MarkButton final : public QAbstractButton {
+public:
+	MarkButton(QWidget *parent, std::function<void(QPoint)> open) : QAbstractButton(parent) {
+		setObjectName(u"notSentMark"_q);
+		setAccessibleName(QObject::tr("Not sent"));
+		setCursor(Qt::PointingHandCursor);
+		setFocusPolicy(Qt::TabFocus);
+		QObject::connect(this, &QAbstractButton::clicked, this, [=, this] { open(mapToGlobal(QPoint(0, height()))); });
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		if (!hasFocus()) return;
+		auto p = QPainter(this);
+		p.setPen(palette().windowText().color());
+		p.drawRect(rect().adjusted(0, 0, -1, -1));
+	}
+
+};
+
+// The words about sending below a message. As wide as they are, up to `limit`.
+class BelowText final : public QLabel {
+public:
+	BelowText(const QString &text, int limit, bool failed) : QLabel(text), _limit(limit) {
+		setObjectName(u"belowText"_q);
+		setTextFormat(Qt::PlainText);
+		setProperty("kind", failed ? u"warning"_q : u"meta"_q);
+		setWordWrap(true);
+		auto policy = QSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+		policy.setHeightForWidth(true);
+		setSizePolicy(policy);
+		setMinimumWidth(st::gap);
+	}
+
+	QSize sizeHint() const override {
+		const auto width = std::min(_limit, QFontMetrics(ChatUi::font(st::small)).horizontalAdvance(text()) + st::unit);
+		return { width, heightForWidth(width) };
+	}
+
+private:
+	const int _limit;
+
+};
+
+void drawRetry(QPainter &p, const QRect &area, const QString &words, QColor ink) {
+	const auto side = 16;
+	p.setPen(ink);
+	p.setFont(ChatUi::font(st::small, true));
+	TelegramUi::icon(u"again"_q, ink).paint(&p, QRect(area.left(), area.center().y() + 1 - side / 2, side, side));
+	p.drawText(area.adjusted(side + st::unit, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, words);
+}
+
+int retryWidth(const QString &words) {
+	return 16 + st::unit + QFontMetrics(ChatUi::font(st::small, true)).horizontalAdvance(words) + 1;
+}
+
+class RetryButton final : public QPushButton {
+public:
+	explicit RetryButton(const QString &words) : _words(words) {
+		setObjectName(u"retry_item"_q);
+		setAccessibleName(words);
+		setAutoDefault(false);
+		setCursor(Qt::PointingHandCursor);
+		setFixedSize(retryWidth(words) + 2 * st::gap, 32);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *event) override {
+		QPushButton::paintEvent(event);
+		auto p = QPainter(this);
+		p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+		const auto dark = QColor(window()->property("surface").toString()).lightness() < 128;
+		drawRetry(p, rect().adjusted(st::gap, 0, -st::gap, 0), _words, dark ? QColor(0xFF9F9F) : QColor(0xBA3D41));
+	}
+
+private:
+	const QString _words;
+
+};
+
 // When it was sent, and at the end of it how far it got.
 class TimeText final : public QLabel {
 public:
@@ -226,6 +324,12 @@ public:
 
 	bool isLong() const {
 		return _long;
+	}
+
+	void setOpens(std::function<void(QPoint)> open) {
+		setAttribute(Qt::WA_TransparentForMouseEvents, false);
+		_mark = new MarkButton(this, std::move(open));
+		_mark->setGeometry(width() - kSign - 2, 0, kSign + 2, height());
 	}
 
 	// What it takes where there is so much width.
@@ -259,7 +363,13 @@ protected:
 		drawSign(p, _sign, QRect(0, height() - line, width(), line), palette().windowText().color());
 	}
 
+	void resizeEvent(QResizeEvent *event) override {
+		QLabel::resizeEvent(event);
+		if (_mark) _mark->setGeometry(width() - kSign - 2, 0, kSign + 2, height());
+	}
+
 private:
+	MarkButton *_mark = nullptr;
 	static constexpr auto kSign = 18;
 	QString _sign;
 	bool _long = false;
@@ -749,7 +859,19 @@ protected:
 		p.setFont(ChatUi::font(st::small));
 		if (_place.state == Place::State::Failed) {
 			const auto retry = str(_place.offer, "label");
-			drawWords(p, _place.label + (retry.isEmpty() ? QString() : u'\n' + retry), Qt::AlignCenter);
+			const auto wide = retryWidth(retry) + 2 * st::gap;
+			if (retry.isEmpty()) {
+				drawWords(p, _place.label, Qt::AlignCenter);
+			} else if (wide > width() || height() < 80) {
+				drawWords(p, _place.label + u'\n' + retry, Qt::AlignCenter);
+			} else {
+				drawWords(p, _place.label, Qt::AlignCenter, 40);
+				const auto pill = QRect((width() - wide) / 2, height() / 2 + 2, wide, 32);
+				p.setPen(Qt::NoPen);
+				p.setBrush(QColor(0, 0, 0, 150));
+				p.drawRoundedRect(pill, 16, 16);
+				drawRetry(p, pill.adjusted(st::gap, 0, -st::gap, 0), retry, Qt::white);
+			}
 		} else if (!_about.isEmpty()) {
 			drawWords(p, _about, Qt::AlignLeft | Qt::AlignTop);
 		}
@@ -772,8 +894,8 @@ private:
 	}
 
 	// On a dark ground, so that they can be read on every picture.
-	void drawWords(QPainter &p, const QString &words, Qt::Alignment where) {
-		const auto room = rect().adjusted(st::gap, st::gap, -st::gap, -st::gap);
+	void drawWords(QPainter &p, const QString &words, Qt::Alignment where, int above = 0) {
+		const auto room = rect().adjusted(st::gap, st::gap, -st::gap, -st::gap - above);
 		const auto flags = int(where) | Qt::TextWordWrap;
 		const auto text = p.boundingRect(room.adjusted(st::unit, 0, -st::unit, 0), flags, words);
 		p.setPen(Qt::NoPen);
@@ -1034,6 +1156,10 @@ public:
 		setMinimumWidth(std::min(sizeHint().width(), st::sideMin - 2 * st::bubbleSide));
 	}
 
+	void setOpens(std::function<void(QPoint)> open) {
+		_mark = new MarkButton(this, std::move(open));
+	}
+
 	QSize sizeHint() const override {
 		const auto words = QFontMetrics(ChatUi::font(st::small, true)).horizontalAdvance(text());
 		const auto beside = _sign.isEmpty() ? 0 : words ? kSign : kSign - st::inset;
@@ -1055,7 +1181,13 @@ protected:
 		drawSign(p, _sign, rect().adjusted(0, 0, -st::inset, 0), palette().windowText().color());
 	}
 
+	void resizeEvent(QResizeEvent *event) override {
+		QLabel::resizeEvent(event);
+		if (_mark) _mark->setGeometry(width() - st::inset - 18, 0, 22, height());
+	}
+
 private:
+	MarkButton *_mark = nullptr;
 	static constexpr auto kSign = 14;
 	const int _limit;
 	QString _sign;
@@ -1251,8 +1383,11 @@ void colorTerms(QWidget *list, const QStringList &terms) {
 
 QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	const auto root = new MessageLine();
-	const auto line = new QHBoxLayout(root);
-	line->setContentsMargins(0, options.joined ? 0 : st::bubbleApart, 0, 0);
+	const auto rows = new QVBoxLayout(root);
+	rows->setContentsMargins(0, options.joined ? 0 : st::bubbleApart, 0, 0);
+	rows->setSpacing(0);
+	const auto line = new QHBoxLayout();
+	rows->addLayout(line, 1);
 	line->setSpacing(0);
 	const auto kind = str(item, "kind");
 	if (kind != u"message" && kind != u"transfer") {
@@ -1440,6 +1575,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 			const auto entry = menu->addAction(title, card, [=] { action(command, {{ u"path"_q, path }}); });
 			entry->setObjectName(command + u"Action"_q);
 		};
+		if (!tile && !album && canGoAgain(item)) add(QObject::tr("Try again"), u"retry_item"_q);
 		if (options.reply) add(QObject::tr("Reply"), u"reply"_q);
 		if (!options.mark.isEmpty()) {
 			add(options.mark == u"mark_open"_q ? QObject::tr("Mark as open") : QObject::tr("Mark as done…"), options.mark);
@@ -1516,12 +1652,18 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		if (options.remove) add(QObject::tr("Delete…"), u"delete_item"_q);
 		if (const auto meaning = statusWords(item); mine && !meaning.isEmpty()) {
 			menu->addSeparator();
-			// Why it wasn’t sent stands below the message in full.
+			// Why it wasn’t sent can be long. Then it stands here in full when pointed at.
 			const auto shown = signOf(item) == u"failed" ? menu->fontMetrics().elidedText(meaning, Qt::ElideRight, st::sideMin) : meaning;
-			menu->addAction(shown)->setEnabled(false);
+			const auto entry = menu->addAction(shown);
+			entry->setEnabled(false);
+			if (shown != meaning) {
+				entry->setToolTip(meaning.toHtmlEscaped());
+				menu->setToolTipsVisible(true);
+			}
 		}
 		menu->popup(card->mapToGlobal(pos));
 	});
+	const auto openMenu = [=](QPoint at) { emit card->customContextMenuRequested(card->mapFromGlobal(at)); };
 	const auto sign = signOf(item);
 	const auto status = statusWords(item);
 	const auto state = str(obj(item, "status"), "state");
@@ -1530,6 +1672,11 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	if (placed || ((image || voice) && (album || !path.isEmpty()) && !mine)) meta.clear();
 	// SZ Chat’s own folder: its name tells a person nothing.
 	if (!mine && QDir::fromNativeSeparators(path).contains(u"/SZChat/Friends/"_q)) meta.clear();
+	// How far one’s own message got stands below it, and only where something can be done or it takes a while.
+	const auto waiting = mine && !tile && !album && sign != u"failed" && (state == u"queued" || str(item, "state") == u"queued"
+		|| std::any_of(offers.begin(), offers.end(), [](const QJsonValue &offer) { return offer[u"action"].toString().startsWith(u"cancel_"); }));
+	const auto failed = mine && !tile && sign == u"failed";
+	auto below = failed || waiting ? std::exchange(meta, QString()) : QString();
 	if (flag(item, "edited")) meta.prepend(QObject::tr("Edited") + (meta.isEmpty() ? QString() : u" · "_q));
 	const auto stamp = timeLabel(item);
 	if (!stamp.isEmpty()) meta += (meta.isEmpty() ? QString() : u"   "_q) + stamp;
@@ -1537,25 +1684,33 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		const auto last = column->count() ? column->itemAt(column->count() - 1)->widget() : nullptr;
 		const auto widest = limit - 2 * st::bubbleSide;
 		if (body && last == body) {
-			body->setTime(new TimeText(meta, sign, widest, st::sideMin - 2 * st::bubbleSide));
+			const auto time = new TimeText(meta, sign, widest, st::sideMin - 2 * st::bubbleSide);
+			if (failed && !options.picking) time->setOpens(openMenu);
+			body->setTime(time);
 		} else {
 			const auto time = bare ? nullptr : new TimeText(meta, sign, widest, widest);
-			const auto below = bare ? notice(meta.isEmpty() && sign.isEmpty() ? status : meta, widest) : time;
-			if (bare && !sign.isEmpty()) static_cast<Notice*>(below)->setSign(sign);
-			column->addWidget(below, 0, time && time->isLong() ? Qt::Alignment() : bare && !mine ? Qt::AlignLeft : Qt::AlignRight);
+			const auto under = bare ? notice(meta.isEmpty() && sign.isEmpty() ? status : meta, widest) : time;
+			if (bare && !sign.isEmpty()) static_cast<Notice*>(under)->setSign(sign);
+			if (failed && !options.picking) {
+				if (time) time->setOpens(openMenu);
+				else static_cast<Notice*>(under)->setOpens(openMenu);
+			}
+			column->addWidget(under, 0, time && time->isLong() ? Qt::Alignment() : bare && !mine ? Qt::AlignLeft : Qt::AlignRight);
 		}
 	}
+	auto cancels = QList<QPushButton*>();
 	for (const auto value : offers) {
 		const auto offer = value.toObject();
 		const auto command = str(offer, "action");
-		if (placed || tile || album) continue;
+		if (placed || tile || album || (failed && command == u"retry_item")) continue;
 		if (command != u"accept_offer" && command != u"decline_offer"
 			&& command != u"retry_item" && command != u"cancel_transfer"
 			&& command != u"cancel_message" && command != u"fetch_from_device" && command != u"fetch_from_friend") continue;
 		const auto control = button(str(offer, "label"), command);
 		QObject::connect(control, &QPushButton::clicked, card,
 			[=] { action(command, offer); });
-		column->addWidget(control);
+		if (mine && command.startsWith(u"cancel_")) cancels.append(control);
+		else column->addWidget(control);
 	}
 	if (tile) {
 		// Only the photo goes into the frame.
@@ -1576,6 +1731,36 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	if (mine) line->addStretch();
 	line->addWidget(card);
 	if (!mine) line->addStretch();
+	if (failed && !options.unsent) below.clear();
+	if (failed && options.unsent > 1) below = QObject::tr("%1 messages not sent").arg(options.unsent);
+	// A reason needs no “Not sent” before it, as the red mark says that.
+	else if (failed && below.startsWith(u"Not sent · ")) below.remove(0, 11);
+	if (below.isEmpty() && cancels.isEmpty()) return root;
+	const auto about = new QWidget();
+	about->setObjectName(u"belowMessage"_q);
+	about->setAttribute(Qt::WA_StyledBackground);
+	about->setAttribute(Qt::WA_TransparentForMouseEvents, options.picking);
+	auto policy = QSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+	policy.setHeightForWidth(true);
+	about->setSizePolicy(policy);
+	const auto inside = new QHBoxLayout(about);
+	inside->setSpacing(0);
+	auto controls = QList<QWidget*>(cancels.begin(), cancels.end());
+	if (failed && canGoAgain(item)) {
+		const auto again = new RetryButton(QObject::tr("Try again"));
+		QObject::connect(again, &QPushButton::clicked, card, [=] { action(u"send_again"_q, {}); });
+		controls.append(again);
+	}
+	inside->setContentsMargins(st::gap, controls.isEmpty() ? st::unit : 0, controls.isEmpty() ? st::gap : 0, controls.isEmpty() ? st::unit : 0);
+	auto taken = 2 * st::gap;
+	for (const auto control : controls) taken += control->sizeHint().width();
+	if (!below.isEmpty()) inside->addWidget(new BelowText(below, std::max(limit - taken, st::button), failed));
+	for (const auto control : controls) inside->addWidget(control, 0, Qt::AlignVCenter);
+	const auto last = new QHBoxLayout();
+	last->setContentsMargins(0, st::unit, 0, 0);
+	last->addStretch();
+	last->addWidget(about);
+	rows->addLayout(last);
 	return root;
 }
 

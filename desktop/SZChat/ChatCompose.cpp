@@ -1,4 +1,5 @@
 #include "ChatFind.h"
+#include "ChatOutgoing.h"
 #include "ChatRows.h"
 #include "ChatWindowState.h"
 #include "ChatPreview.h"
@@ -9,8 +10,10 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QMimeData>
 #include <QtCore/QStandardPaths>
+#include <QtCore/QThreadPool>
 #include <QtCore/QUrl>
 #include <QtGui/QTextCursor>
+#include <QtWidgets/QCheckBox>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QListWidget>
 #include <QtWidgets/QScrollBar>
@@ -120,10 +123,21 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 	files->addLayout(attachmentPictures);
 	attachmentNames = new Elided({}, u"section"_q);
 	files->addWidget(attachmentNames, 1);
+	attachmentOriginal = new QCheckBox(tr("Original"));
+	attachmentOriginal->setObjectName(u"originalPhotos"_q);
+	attachmentOriginal->setToolTip(tr("Send in full quality. This can take much longer."));
+	attachmentOriginal->setAccessibleDescription(attachmentOriginal->toolTip());
+	connect(attachmentOriginal, &QCheckBox::clicked, this, [this](bool on) {
+		auto &draft = drafts[draftKey];
+		draft.original = on;
+		draft.nonce.clear();
+	});
+	files->addWidget(attachmentOriginal);
 	const auto clearFiles = iconButton(u"clearFiles"_q, tr("Remove files"), u"close"_q);
 	connect(clearFiles, &QPushButton::clicked, this, [this] {
 		auto &draft = drafts[draftKey];
 		draft.paths.clear();
+		draft.original = false;
 		draft.nonce.clear();
 		refreshComposer();
 	});
@@ -301,7 +315,10 @@ void ChatWindow::State::refreshComposer() {
 			attachmentPictures->addWidget(view);
 		}
 		attachmentNames->setText(names.join(u" · "_q));
+		attachmentOriginal->setProperty("photos", std::any_of(draft.paths.begin(), draft.paths.end(), ChatOutgoing::isPhoto));
 	}
+	attachmentOriginal->setVisible(linkedChat() && !channelChat() && attachmentOriginal->property("photos").toBool());
+	attachmentOriginal->setChecked(draft.original);
 	// Who can’t get them yet.
 	attachmentNote->setText(grouped ? str(conversation, "files_note") : QString());
 	attachmentNote->setVisible(!attachmentNote->text().isEmpty());
@@ -559,6 +576,7 @@ void ChatWindow::State::sendDraft() {
 			if (ok) {
 				if (!sent.isEmpty() && current.text.startsWith(sent)) current.text = current.text.mid(sent.size()).trimmed();
 				current.paths.clear();
+				current.original = false;
 				current.quote = {};
 				current.editing.clear();
 				current.forgetOwn();
@@ -586,7 +604,9 @@ void ChatWindow::State::sendDraft() {
 		if (ok && editing.isEmpty() && draftKey == key) showOpenOnly(false); // What was just written isn’t in there.
 	};
 	const auto slot = args.contains(u"attachments"_q) ? u"attachments"_q : u"files"_q;
-	if (!channelChat() || !args.contains(slot)) return void(send(command, args, [=](bool ok, QJsonObject) { finish(ok); }));
+	const auto pictures = args.contains(slot) && channelChat();
+	if (!pictures && linked && args.contains(slot)) return sendLinked(command, args, slot, draft.original, finish);
+	if (!pictures) return void(send(command, args, [=](bool ok, QJsonObject) { finish(ok); }));
 	channelPictures(draft.paths, [=, this](QJsonArray ready, PictureFolder folder) {
 		if (ready.isEmpty()) return finish(false);
 		auto fields = args;
@@ -594,6 +614,31 @@ void ChatWindow::State::sendDraft() {
 		send(command, fields, [=](bool ok, QJsonObject) {
 			(void)folder;
 			finish(ok);
+		});
+	});
+}
+
+void ChatWindow::State::sendLinked(const QString &command, QJsonObject args, const QString &slot, bool original, std::function<void(bool)> done) {
+	// One at a time, so that messages stay in their order.
+	static auto Line = QThreadPool();
+	Line.setMaxThreadCount(1);
+	Line.start([=, guard = QPointer<State>(this)]() mutable {
+		auto files = args[slot].toArray();
+		auto last = ChatOutgoing::File();
+		for (auto i = 0; i < files.size(); ++i) {
+			auto file = files[i].toObject();
+			last = ChatOutgoing::ready({ str(file, "path"), str(file, "display_name") }, original);
+			file.insert(u"path"_q, last.path);
+			file.insert(u"display_name"_q, last.name);
+			files[i] = file;
+		}
+		if (!files.isEmpty()) args.insert(slot, files);
+		QMetaObject::invokeMethod(qApp, [=] {
+			if (guard) guard->send(command, args, [=](bool ok, QJsonObject) {
+				// Of several, or with words, some may be in the chat already.
+				if (!ok && files.size() == 1 && command == u"send_files") ChatOutgoing::forget(last);
+				done(ok);
+			});
 		});
 	});
 }

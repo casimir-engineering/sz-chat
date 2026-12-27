@@ -17,6 +17,7 @@ using namespace ChatUi;
 
 namespace {
 
+constexpr auto kGoneAgain = 1500;
 constexpr auto kGetting = 30000; // Longer than that nobody believes that it still starts.
 constexpr auto kMarked = 2000;
 constexpr auto kFading = 400;
@@ -336,7 +337,13 @@ void ChatWindow::State::refreshThread(bool jumping) {
 		const auto inPlace = [&](const QJsonObject &item) { return grouped || linkedChat() || comesOnClick(item); };
 		for (const auto value : data) {
 			const auto handle = itemKey(value.toObject());
-			const auto item = asGetting(grouped ? groupItem(value.toObject()) : value.toObject(), handle);
+			auto item = asGetting(grouped ? groupItem(value.toObject()) : value.toObject(), handle);
+			if (const auto call = linkedChat() ? callWords(str(item, "text")) : QString(); !call.isEmpty()) {
+				// Messages of the same minute come without a time. A call has one always.
+				const auto at = item[u"sent_ms"].toInteger();
+				const auto time = at ? QDateTime::fromMSecsSinceEpoch(at).toString(u"HH:mm"_q) : timeLabel(item);
+				item = { { u"kind"_q, u"event"_q }, { u"event"_q, u"call"_q }, { u"label"_q, call }, { u"time_label"_q, time } };
+			}
 			const auto kind = str(item, "kind");
 			const auto written = kind == u"message" || kind == u"transfer";
 			items.append(item);
@@ -344,6 +351,13 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			bringPhoto(handle, item);
 			writers.append(!written ? QString() : str(item, "direction") + u'/' + senderKey(item) + u'/' + str(item, "sender"));
 			shapes.append(channelChat() || handle.isEmpty() ? QSize() : albumShape(item, inPlace(item)));
+		}
+		// Of several in a row that weren’t sent, the line about it stands below the last.
+		auto failures = QList<int>(items.size(), 1);
+		for (auto i = 1; i < items.size(); ++i) {
+			if (!canGoAgain(items[i]) || !canGoAgain(items[i - 1])) continue;
+			failures[i] = failures[i - 1] + 1;
+			failures[i - 1] = 0;
 		}
 		const auto without = withoutAi(id);
 		const auto optionsFor = [&](const QJsonObject &item, const QString &handle) {
@@ -436,6 +450,14 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			writer = who;
 			auto options = members.size() == 1 ? optionsFor(item, handle) : Bubble();
 			options.joined = joined;
+			if (members.size() == 1 && failures[members.front()] != 1) {
+				const auto count = options.unsent = failures[members.front()];
+				const auto all = items.mid(members.front() + 1 - std::max(count, 1), std::max(count, 1));
+				options.action = [=, this, one = options.action](QString command, QJsonObject offer) {
+					if (command != u"send_again") one(command, offer);
+					else if (chatToken == active) sendAgain(all);
+				};
+			}
 			const auto row = members.size() == 1 ? bubble(item, options) : albumRow(members, joined);
 			if (handle == listenTo && !handle.isEmpty() && !filePath(item).isEmpty()) {
 				listenTo.clear();
@@ -522,6 +544,7 @@ void ChatWindow::State::onMessageAction(
 		const QJsonObject &offer) {
 	const auto handle = itemKey(item);
 	if (command == u"messageInfo") return messageInfo(item);
+	if (command == u"send_again" || command == u"retry_item") return sendAgain({ item });
 	if (command == u"mark_done" || command == u"mark_open") return markInChannel(item);
 	if (command == u"person") return showPerson(senderKey(item));
 	if (command == u"reply") return startReply(item);
@@ -601,8 +624,7 @@ void ChatWindow::State::onMessageAction(
 		notify(tr("This action is no longer available."));
 		return;
 	}
-	const auto field = command == u"retry_item" ? u"item_id"_q
-		: command == u"cancel_message" ? u"message_id"_q : u"transfer_id"_q;
+	const auto field = command == u"cancel_message" ? u"message_id"_q : u"transfer_id"_q;
 	const auto target = str(item, field == u"transfer_id" ? "transfer_id" : "item_id");
 	if (target.isEmpty()) return;
 	// Somebody who clicked a voice message wants to hear it.
@@ -629,6 +651,29 @@ void ChatWindow::State::onMessageAction(
 		if (ok) return;
 		getting.remove(handle);
 		if (active == chatToken) refreshThread();
+	});
+}
+
+void ChatWindow::State::sendAgain(const QList<QJsonObject> &items) {
+	const auto busy = !goingAgain.isEmpty();
+	for (const auto &item : items) {
+		const auto key = str(item, "item_id");
+		if (!key.isEmpty() && !goingAgain.contains(key) && !wentAgain.contains(key)) goingAgain.append(key);
+	}
+	if (!busy) nextAgain();
+}
+
+// One after the other, so that they keep their order.
+void ChatWindow::State::nextAgain() {
+	if (goingAgain.isEmpty()) return;
+	send(u"retry_item"_q, { { u"item_id"_q, goingAgain.front() } }, [this](bool, QJsonObject) {
+		if (!goingAgain.isEmpty()) {
+			// It can still be on the screen for a moment.
+			const auto key = goingAgain.takeFirst();
+			wentAgain.insert(key);
+			QTimer::singleShot(kGoneAgain, this, [=, this] { wentAgain.remove(key); });
+		}
+		nextAgain();
 	});
 }
 

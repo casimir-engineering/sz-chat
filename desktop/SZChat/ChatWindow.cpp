@@ -557,6 +557,7 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	if (folderDialog) folderDialog->done(QDialog::Rejected);
 	linking.busy = false;
 	callbacks.clear();
+	goingAgain.clear();
 	if (stickers.stop) stickers.stop(!keepDrafts);
 	placing = false; // Nobody answers any more.
 	nextPlaces.clear();
