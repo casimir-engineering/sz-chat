@@ -10,6 +10,8 @@ private final class VideoCapture: NSObject, AVCaptureVideoDataOutputSampleBuffer
     private var videoOutput: AVCaptureVideoDataOutput?
     private let slot = DispatchSemaphore(value:1)
     let camera = AVCaptureSession()
+    private var turning: AVCaptureDevice.RotationCoordinator?
+    private var turned: NSKeyValueObservation?
     var failure: (() -> Void)?
     // Read and write this flag only on the serial capture queue.
     private var textPriority = true
@@ -21,7 +23,7 @@ private final class VideoCapture: NSObject, AVCaptureVideoDataOutputSampleBuffer
         DispatchQueue.main.async { [weak self] in self?.failure?() }
     }
 
-    func startCamera(front: Bool, angle: CGFloat, ready: @escaping () -> Void) {
+    func startCamera(front: Bool, ready: @escaping () -> Void) {
         queue.async { [self] in
             guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for:.video, position:front ? .front : .back),
                   let input = try? AVCaptureDeviceInput(device:device), camera.canAddInput(input) else { fail(); return }
@@ -45,14 +47,33 @@ private final class VideoCapture: NSObject, AVCaptureVideoDataOutputSampleBuffer
                     metadata.metadataObjectTypes = [.face]
                 }
             }
-            if let link = output.connection(with:.video), link.isVideoRotationAngleSupported(angle) {
-                link.videoRotationAngle = angle
+            // The others see it as it is, also from the front camera. Only the own preview is mirrored.
+            if let link = output.connection(with:.video), link.isVideoMirroringSupported {
+                link.automaticallyAdjustsVideoMirroring = false
+                link.isVideoMirrored = false
+            }
+            // How far a camera has to be turned depends on the device and on how it is held, and that changes during a
+            // call: the system says it.
+            let turning = AVCaptureDevice.RotationCoordinator(device:device, previewLayer:nil)
+            self.turning = turning
+            // At once, before the first picture; and again from the observer, should it turn in between.
+            turn(turning.videoRotationAngleForHorizonLevelCapture)
+            turned = turning.observe(\.videoRotationAngleForHorizonLevelCapture, options:[.initial,.new]) { [weak self] _, change in
+                guard let self, let angle = change.newValue else { return }
+                self.queue.async { self.turn(angle) }
             }
             guard !sender.cancelled else { return }
             camera.startRunning()
             guard camera.isRunning else { fail(); return }
             DispatchQueue.main.async(execute:ready)
         }
+    }
+
+    /// The pictures themselves come out upright, so they go with no turn left to do.
+    private func turn(_ angle: CGFloat) {
+        guard let link = videoOutput?.connection(with:.video), link.isVideoRotationAngleSupported(angle),
+              link.videoRotationAngle != angle else { return }
+        link.videoRotationAngle = angle
     }
 
     // Keep only transient bounds in output coordinates.
@@ -87,6 +108,8 @@ private final class VideoCapture: NSObject, AVCaptureVideoDataOutputSampleBuffer
     func stop() {
         sender.stop()
         queue.async { [self] in
+            turned = nil
+            turning = nil
             if camera.isRunning { camera.stopRunning() }
         }
     }
@@ -392,16 +415,8 @@ final class CallVideo: ObservableObject {
                 self.asking = false
                 guard allowed else { self.problem = "Allow camera access for SZ Chat in Settings to share video."; return }
                 let input = self.source()
-                let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-                let angle: CGFloat
-                switch scene?.interfaceOrientation {
-                case .landscapeLeft: angle = useFront ? 0 : 180
-                case .landscapeRight: angle = useFront ? 180 : 0
-                case .portraitUpsideDown: angle = 270
-                default: angle = 90
-                }
                 self.local = .camera
-                input.startCamera(front:useFront, angle:angle) { [weak self, weak input] in
+                input.startCamera(front:useFront) { [weak self, weak input] in
                     guard let self, let input, self.capture === input else { return }
                     self.camera = input.camera
                 }
