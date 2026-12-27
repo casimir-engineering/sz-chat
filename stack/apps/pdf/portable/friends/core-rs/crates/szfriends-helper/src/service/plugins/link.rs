@@ -1,7 +1,7 @@
 //! Whether the person's computer that runs a linked app's connector can be heard from here (plugins/PROTOCOL.md, **Is the
 //! link working?**). Looked at only while an app that shows it is in front. Never an old "ok": who stood still, or
 //! changed the network, asks again first. That the computer answers is not enough for `ok`: its app has to have confirmed
-//! within the last minute that messages come in (`notes.rs`). What isn't known yet is not told at all, for the first
+//! within the last minutes that messages come in (`notes.rs`). What isn't known yet is not told at all, for the first
 //! minute: a phone lets go of its connections at rest, so every return to the app begins with that, and mostly it takes a
 //! few seconds.
 use super::chats::{self, App};
@@ -21,7 +21,7 @@ const WAITED: i64 = 5_000;
 const ASK_EVERY: Duration = Duration::from_secs(20);
 const ANSWER: Duration = Duration::from_secs(8);
 /// Ticks come every second: after such a gap this device slept.
-const SLEPT: i64 = 10_000;
+pub(super) const SLEPT: i64 = 10_000;
 /// Without a host for so long, this device itself has no Internet.
 const NO_INTERNET: i64 = 20_000;
 /// An app is told a newer sign of life at least this often, and the disk keeps it.
@@ -90,7 +90,6 @@ impl State {
             // Nothing stands there when the app is back, not even for the moment until it is looked at again.
             let links = self.connects.links.of.values_mut();
             if links.fold(false, |shown, link| !std::mem::take(&mut link.told.0).is_empty() || shown) {
-                self.connects.notes.away();
                 self.changed();
             }
             return;
@@ -145,9 +144,6 @@ impl State {
         let generation = self.routes.generation();
         let slept = links.at == 0 || !(0..=SLEPT).contains(&(now - links.at));
         let anew = slept || generation != links.generation;
-        if slept {
-            self.connects.notes.away();
-        }
         (links.at, links.generation) = (now, generation);
         links.no_host = if self.lacks_host() { links.no_host.or(Some(now)) } else { None };
         let offline = links.no_host.is_some_and(|at| now - at >= NO_INTERNET);

@@ -1,15 +1,16 @@
 //! What a linked app's connector and this person's devices tell each other of the moment (plugins/PROTOCOL.md, **Notes of
 //! the moment**): on a PING, over a live session only. Nothing of it is kept, sent later or wakes a device; the newest
 //! counts. Times travel as how long ago they were, so that two clocks need not agree.
-use super::link::{PATIENT, SILENT};
+use super::link::{PATIENT, SILENT, SLEPT};
 use super::*;
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 use szfriends_core::session::monotonic_now;
 use szfriends_core::wire::status::shows;
 
-/// How old the app's word that all is well may be. After that nobody knows, and a minute later that is told.
-const CONFIRMED: i64 = 60_000;
+/// How old the app's look that found all well may be. After that nobody knows, and a minute later that is told. In a
+/// quiet app one look a minute is usual, and it takes up to 80 seconds more until it is known here.
+const CONFIRMED: i64 = 150_000;
 
 /// How long its word stays once the session that brought it is gone: another one brings it again. That something is wrong
 /// stays until this device itself knows that the computer is gone.
@@ -38,6 +39,8 @@ pub(super) struct Notes {
     number: u64,
     /// The newest number each session was sent, by source.
     sent: HashMap<u64, BTreeMap<String, u64>>,
+    /// When this was last looked at: every second, unless this device slept.
+    at: i64,
     /// What linked apps said, by app.
     heard: BTreeMap<String, Heard>,
     /// Who writes, by app and chat: from the app to this device, or from a device to the app.
@@ -61,8 +64,11 @@ struct Heard {
     /// no news.
     began: i64,
     said: i64,
-    /// When the app last confirmed an `ok`: when it really looked, if it tells that, else when it said so.
+    /// When the app last confirmed an `ok`: when it really looked, if it tells that, else when it said so. Unknown with
+    /// older bridges and libraries: then an `ok` counts until its computer says otherwise.
     confirmed: Option<i64>,
+    /// It came in since this device was last away. An `ok` from before that counts for nothing.
+    current: bool,
     /// What is shown of it: `ok` only while that is confirmed, and `quiet`, nothing at all, for what isn't known or
     /// may be a short interruption. How long it starts is for the app over there to say, as
     /// it may take many minutes; its computer's silence is seen from here (`link`).
@@ -182,7 +188,8 @@ fn hear(state: &mut State) {
             let shown = before.as_ref().map_or("quiet", |before| before.shown);
             let (link_now, peer) = (link.clone(), peer.clone());
             let (gone, held) = (None, None);
-            let heard = Heard { peer, link: link_now, began, said, confirmed, shown, session: id, gone, held };
+            let current = true;
+            let heard = Heard { peer, link: link_now, began, said, confirmed, current, shown, session: id, gone, held };
             state.connects.notes.heard.insert(app, heard);
             news |= before.is_none_or(|before| before.link != link);
         }
@@ -205,11 +212,11 @@ fn hear(state: &mut State) {
         heard.held = heard.held.filter(|at| at.elapsed() < NEWER);
         let shown = match (heard.link.state, now() - heard.began) {
             _ if heard.held.is_some() => "quiet",
+            ("ok", _) if !heard.current => "quiet",
             ("ok", _) => match heard.confirmed.map(|at| now() - at) {
-                Some(..=CONFIRMED) => "ok",
-                None => "quiet",
+                None | Some(0..=CONFIRMED) => "ok",
                 Some(ago) if ago > CONFIRMED + PATIENT => "starting",
-                Some(_) => "quiet",
+                Some(_) => "quiet", // also after the clock was set back
             },
             // Somebody whose own message waits wants to know why.
             (said, ..=PATIENT)
@@ -236,7 +243,7 @@ impl Notes {
     pub(super) fn away(&mut self) {
         for heard in self.heard.values_mut() {
             (heard.held, heard.shown) = (Some(Instant::now()), "quiet");
-            heard.link.checked = None; // hours ago, maybe
+            (heard.link.checked, heard.confirmed, heard.current) = (None, None, false); // hours ago, maybe
         }
     }
 }
@@ -244,6 +251,11 @@ impl Notes {
 impl State {
     /// Every second.
     pub(in crate::service) fn notes_tick(&mut self) {
+        let before = std::mem::replace(&mut self.connects.notes.at, now());
+        // A phone's app in the background is told nothing (`send`), and everything once it is back.
+        if self.phone_in_background() || !(0..=SLEPT).contains(&(now() - before)) {
+            self.connects.notes.away();
+        }
         hear(self);
         send(self);
         tell_writing(self);

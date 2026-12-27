@@ -189,7 +189,8 @@ impl State {
     }
 
     /// The app asks whether it may stop running until a push starts it again. `rest`: if so, connections go now, so that
-    /// whoever writes next uses the mailbox at once. `ask`: the host sends this device a push, to see that one arrives.
+    /// whoever writes next uses the mailbox at once. `ends`: iOS stops the app in a moment, whatever is still on its way:
+    /// a connection that stays would only look alive. `ask`: the host sends this device a push, to see that one arrives.
     fn push_rest(&mut self, frame: &Value, reply: Reply) {
         let moving = self.rest_moves();
         let waiting = self.rest_leaves_waiting();
@@ -201,7 +202,7 @@ impl State {
                 asked = true;
             }
         }
-        let rests = frame["rest"] == true && !moving && !waiting && self.phone_in_background();
+        let rests = frame["rest"] == true && (frame["ends"] == true || !moving && !waiting) && self.phone_in_background();
         if rests {
             self.wakes.slept = Some(unix_now());
             self.rest_now();
