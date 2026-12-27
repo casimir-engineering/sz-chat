@@ -2,6 +2,7 @@
 
 typing_on.py <installer> <helper> <folder>"""
 
+import ctypes
 import pathlib
 import time
 
@@ -42,7 +43,7 @@ say(got("second words"), "the next message arrived whole")
 shot("typed")
 
 window = screen.window()
-window.move_window(120, 60, 900, 640)
+ctypes.windll.user32.MoveWindow(ctypes.c_void_p(window.element_info.handle), 120, 60, 900, 640, True)
 time.sleep(1)
 before = screen.window().element_info.rectangle
 window.close()
@@ -56,6 +57,9 @@ try:
     time.sleep(1)
     screen.typed("Tea")
     time.sleep(1)
+    kind = ctypes.create_unicode_buffer(200)
+    ctypes.windll.user32.GetClassNameW(ctypes.c_void_p(ctypes.windll.user32.GetForegroundWindow()), kind, 200)
+    print("RESULT in front while typing:", kind.value, flush=True)
     if "Tea" not in (field.get_value() or ""):
         print("RESULT the field took nothing: nothing seen about the change", flush=True)
     else:
