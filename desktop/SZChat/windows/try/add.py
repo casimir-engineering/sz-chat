@@ -78,7 +78,7 @@ def has(*words):
 
 
 image = work / "face.png"
-Image.effect_mandelbrot((400, 400), (-2, -1.2, 1, 1.2), 90).convert("RGB").save(image)
+Image.effect_mandelbrot((400, 400), (-2, -1.2, 1, 1.2), 90).convert("RGB").resize((96, 96)).save(image)
 app.icon(image, scheme="szchat-demo", add_contact=AddContact(by=("username", "phone"), labels={"username": "Example ID"}, asks=True,
                                                              greeting=100, own_greeting=True, remark=40))
 app.thread("max", title="Max", can_reply=True)
