@@ -24,7 +24,7 @@ use szfriends_core::store::quotes::{own_words, words_with_file};
 use szfriends_core::store::sync_log::YOU;
 use szfriends_core::store::{unix_now, Relation, Store, TransferState};
 
-use super::plugins::{adding, chats, needs};
+use super::plugins::{adding, chats, importing, needs};
 use super::views::ViewKind;
 use super::State;
 use crate::notify::prefs::{Prefs, Target};
@@ -339,7 +339,7 @@ impl State {
             key: format!("{thread}:{seq}:{mid}"), kind: "group", channel: "messages",
             conversation_id: None, thread, title, body,
             time: szfriends_core::presentation::time::rfc3339(sent),
-            reply: None, open: self.notify_open(None), needs_you: None, sender_id: None,
+            reply: None, open: self.notify_open(None), needs_you: None, import: None, sender_id: None,
         });
     }
 
@@ -359,6 +359,7 @@ impl State {
             self.notify_linked_requests();
             self.notify_accepted();
             self.notify_needs_you(now);
+            self.notify_import(now);
             self.notify_scan_people(now, &links);
             self.notify_scan_joins(now);
             self.notify_withdraw_read();
@@ -894,7 +895,7 @@ impl State {
             time: szfriends_core::presentation::time::rfc3339(newest.sent_at),
             reply,
             open: self.notify_open(Some(&conversation)),
-            needs_you: None,
+            needs_you: None, import: None,
             sender_id,
         })
     }
@@ -986,7 +987,7 @@ impl State {
                 time: szfriends_core::presentation::time::rfc3339(now),
                 reply: None,
                 open: self.notify_open(Some(&conversation)),
-                needs_you: None,
+                needs_you: None, import: None,
                 sender_id: None,
             };
             self.notify.post(request);
@@ -1016,7 +1017,7 @@ impl State {
                 time: szfriends_core::presentation::time::rfc3339(request.at as f64 / 1000.0),
                 reply: None,
                 open: self.notify_open(Some(&request.id)),
-                needs_you: None,
+                needs_you: None, import: None,
                 sender_id: None,
             };
             self.notify.post(post);
@@ -1043,7 +1044,7 @@ impl State {
                 time: szfriends_core::presentation::time::rfc3339(request.at as f64 / 1000.0),
                 reply: None,
                 open: self.notify_open(request.opened.as_deref()),
-                needs_you: None,
+                needs_you: None, import: None,
                 sender_id: None,
             });
         }
@@ -1074,7 +1075,39 @@ impl State {
                 time: szfriends_core::presentation::time::rfc3339(now),
                 reply: None,
                 open: self.notify_open(row["chat"].as_str()),
-                needs_you: Some(row),
+                needs_you: Some(row), import: None,
+                sender_id: None,
+            });
+        }
+    }
+
+    /// Older messages that a linked app takes from the person's phone: where somebody has to do something, and the end.
+    fn notify_import(&mut self, now: f64) {
+        importing::settle(self);
+        let (new, old) = importing::news(self, self.notify.may_post(), "en");
+        for thread in old {
+            self.notify.delivered.insert(thread.clone(), false);
+            self.notify.withdraw(&thread);
+        }
+        if new.is_empty() {
+            return;
+        }
+        let builder = self.notification_builder();
+        for (news, row) in new {
+            let words = builder.notify_import(&news);
+            let thread = format!("{}{}", importing::THREAD, row["app_id"].as_str().unwrap_or(""));
+            self.notify.post(Request {
+                key: format!("{thread}:{}", news.key),
+                kind: "history_import",
+                channel: "messages",
+                conversation_id: None,
+                thread,
+                title: words.title,
+                body: words.body,
+                time: szfriends_core::presentation::time::rfc3339(now),
+                reply: None,
+                open: self.notify_open(None),
+                needs_you: None, import: Some(row),
                 sender_id: None,
             });
         }
@@ -1106,7 +1139,7 @@ impl State {
                 time: szfriends_core::presentation::time::rfc3339(join.received_at),
                 reply: None,
                 open: self.notify_open(None),
-                needs_you: None,
+                needs_you: None, import: None,
                 sender_id: None,
             };
             self.notify.post(request);
@@ -1119,7 +1152,7 @@ impl State {
             .notify
             .delivered
             .iter()
-            .filter(|(t, _)| t.as_str() != JOIN_THREAD && !t.starts_with(needs::THREAD))
+            .filter(|(t, _)| t.as_str() != JOIN_THREAD && !t.starts_with(needs::THREAD) && !t.starts_with(importing::THREAD))
             .map(|(t, s)| (t.clone(), *s))
             .collect();
         for (thread, seen_unread) in threads {

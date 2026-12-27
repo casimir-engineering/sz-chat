@@ -80,6 +80,9 @@ pub(super) fn say(state: &mut State, req: &Value) -> Answer {
     if req["typing"].is_object() {
         return say_writing(state, &peer, &source, &req["typing"]);
     }
+    if req["import"].is_object() {
+        return importing::say(state, &peer, &source, &req["import"]);
+    }
     if req["found"].is_object() {
         return adding::say(state, &peer, &source, &req["found"]);
     }
@@ -143,6 +146,10 @@ fn hear(state: &mut State) {
                 news |= hear_writing(state, &app, &note["typing"]);
                 continue;
             }
+            if note["import"].is_object() {
+                news |= importing::hear(state, &peer, source, &note["import"]);
+                continue;
+            }
             if note["find"].is_object() {
                 adding::asked(state, &peer, source, &note["find"]);
                 continue;
@@ -180,7 +187,7 @@ fn hear(state: &mut State) {
         heard.gone.is_none_or(|at| at.elapsed() < stays)
     });
     news |= notes.heard.len() != held;
-    for heard in notes.heard.values_mut() {
+    for (app, heard) in &mut notes.heard {
         // Its computer sends a word once on each connection: one that answers and brings no other confirms this one.
         if heard.held.is_some() && !super::link::sure(state, &heard.peer) {
             heard.held = Some(Instant::now());
@@ -188,6 +195,8 @@ fn hear(state: &mut State) {
         heard.held = heard.held.filter(|at| at.elapsed() < NEWER);
         let shown = match (heard.link.state, now() - heard.began) {
             _ if heard.held.is_some() => "ok",
+            // Somebody whose own message waits wants to know why.
+            (said, ..=PATIENT) if said != "ok" && (heard.shown != "ok" || chats::own_waits(state, Some(app), None)) => said,
             (_, ..=PATIENT) => "ok",
             (said, _) => said,
         };
@@ -219,6 +228,7 @@ impl State {
         send(self);
         tell_writing(self);
         adding::tick(self);
+        importing::tick(self);
     }
 }
 

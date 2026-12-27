@@ -26,7 +26,7 @@ const CHECK_EVERY: Duration = Duration::from_millis(100);
 
 // The two public builds shipped together. No URL, credential, contact identifier
 // or device platform is transmitted. Unverified remote numbers are never forwarded.
-const SZCHAT_RELEASE: [u32; 2] = [107, 118];
+const SZCHAT_RELEASE: [u32; 2] = [108, 119];
 
 impl super::RoutesArea {
     /// Whether the app at the other end of session `id` shows `what` (`status::shows`).

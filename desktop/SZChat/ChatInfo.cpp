@@ -290,7 +290,7 @@ void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
 	if (linked) {
 		auto data = row(ref);
 		if (here && data.isEmpty()) data = obj(conversation, "header");
-		if (here && !conversation.contains(u"member_count"_q)) summary->setText(subtitle->text());
+		if (here && !conversation.contains(u"member_count"_q)) summary->setText(underName);
 		info.update(data);
 		chatMembers(box, ref, summary);
 	} else {

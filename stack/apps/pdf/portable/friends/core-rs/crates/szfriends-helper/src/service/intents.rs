@@ -213,6 +213,12 @@ impl State {
         if kind == "name_readings" {
             return reply.ok(json!({"readings": szfriends_core::presentation::names::READINGS}));
         }
+        if kind.starts_with("import_") {
+            return match super::plugins::importing::intent(self, client, &kind, frame) {
+                Ok(data) => reply.ok(data),
+                Err(e) => reply.error(e.code, None, Value::Object(e.details)),
+            };
+        }
         let adds = kind == "subscribe" && frame["view"] == "add_contact";
         if adds || matches!(kind.as_str(), "find_contact" | "add_contact") {
             return match super::plugins::adding::intent(self, client, &kind, frame) {

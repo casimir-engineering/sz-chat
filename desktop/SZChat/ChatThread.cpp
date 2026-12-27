@@ -152,8 +152,7 @@ void ChatWindow::State::showThread(
 	title->setText(str(summary, "title"));
 	subtitle->setObjectName(u"headerRoutes"_q);
 	subtitle->setRoutes(grouped ? RouteStatus{} : routeStatus(obj(summary, "route"), obj(summary, "found")));
-	subtitle->setText(channelChat() ? QString() : grouped || flag(summary, "group") ? tr("Group") : linkedChat() ? QString() : route(summary));
-	subtitle->setVisible(!subtitle->text().isEmpty());
+	sayUnderName(channelChat() ? QString() : grouped || flag(summary, "group") ? tr("Group") : linkedChat() ? QString() : route(summary));
 	avatar->setPerson(obj(summary, "avatar"), title->text());
 	const auto from = obj(summary, "app");
 	if (channelChat()) avatar->setApp(u"!channel"_q, title->text(), true);
@@ -255,7 +254,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 		const auto way = status.isEmpty() || status == str(obj(header, "route"), "label");
 		const auto friendly = obj(conversation, "presence");
 		const auto now = str(friendly, "label");
-		subtitle->setText(!now.isEmpty() && (way || !str(friendly, "typing").isEmpty()) ? now
+		sayUnderName(!now.isEmpty() && (way || !str(friendly, "typing").isEmpty()) ? now
 			: !status.isEmpty() || linkedChat() ? status : route(header));
 		const auto request = obj(conversation, "request");
 		if (!request.isEmpty()) {
@@ -294,10 +293,9 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			requestCard = card;
 		}
 	}
-	if (linkedChat() && subtitle->text().isEmpty() && conversation[u"member_count"].toInt() > 0) {
-		subtitle->setText(tr("%1 members").arg(conversation[u"member_count"].toInt()));
+	if (linkedChat() && underName.isEmpty() && conversation[u"member_count"].toInt() > 0) {
+		sayUnderName(tr("%1 members").arg(conversation[u"member_count"].toInt()));
 	}
-	subtitle->setVisible(!subtitle->text().isEmpty());
 	auto present = QSet<QString>();
 	for (const auto value : shownItems()) present.insert(itemKey(value.toObject()));
 	picked.keys.removeIf([&](const QString &key) { return !present.contains(key); });

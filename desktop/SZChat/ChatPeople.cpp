@@ -397,7 +397,7 @@ void ChatWindow::State::renderGroup(QVBoxLayout *inside) {
 	const auto state = str(conversation, "state");
 	const auto owner = flag(conversation, "is_creator");
 	const auto direct = str(conversation, "distribution") != u"owner";
-	subtitle->setText(groupHeadline(conversation));
+	sayUnderName(groupHeadline(conversation));
 	if (state == u"active" && !conversation[u"messages"].toArray().isEmpty()) return;
 	if (state == u"unavailable" && !str(conversation, "notice").isEmpty()) return;
 	const auto card = panel(u"card"_q);

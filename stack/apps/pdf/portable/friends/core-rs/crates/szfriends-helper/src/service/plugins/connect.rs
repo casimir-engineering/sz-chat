@@ -84,6 +84,7 @@ pub(crate) struct Connects {
     pub(super) links: super::link::Links,
     pub(super) notes: super::notes::Notes,
     pub(super) adding: super::adding::Adding,
+    pub(super) importing: super::importing::Importing,
     /// The store as `ends.rs` last looked at it, and when the next message has its end.
     pub(super) ends: (Option<u64>, Option<i64>),
 }
