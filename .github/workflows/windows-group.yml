@@ -5,25 +5,61 @@ on:
     paths: [".github/workflows/windows-group.yml"]
 permissions:
   contents: read
-  actions: read
-# Try 135341
+# The license files of what is in the app, from the sources of the versions that are in it.
 jobs:
-  spoken:
-    runs-on: windows-2022
-    timeout-minutes: 30
+  qtsource:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { persist-credentials: false }
       - shell: bash
-        env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 52064276841 -n installer -D out/release
-          gh run download 52064276841 -n helper -D out/helper
-          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+          set -e
+          for m in qtbase qtsvg qtimageformats; do
+            git clone -q --depth 1 --branch v6.8.3 https://github.com/qt/$m.git $m 2>/dev/null
+            echo "$m $(git -C $m rev-parse HEAD)"
+          done
+          python3 - <<'X'
+          import json, pathlib, shutil
+          out = pathlib.Path("out"); lines = []
+          for m in ("qtbase", "qtsvg", "qtimageformats"):
+              root = pathlib.Path(m)
+              for f in sorted((root / "LICENSES").glob("*")):
+                  to = out / m / "LICENSES" / f.name; to.parent.mkdir(parents=True, exist_ok=True); shutil.copy(f, to)
+              for a in sorted(root.rglob("qt_attribution.json")):
+                  d = json.loads(a.read_text(encoding="utf-8"), strict=False)
+                  for e in d if isinstance(d, list) else [d]:
+                      files = e.get("LicenseFiles") or [e.get("LicenseFile")]
+                      files = [x for x in files if x]
+                      if e.get("CopyrightFile"): files.append(e["CopyrightFile"])
+                      base = a.parent / e.get("Path", "") if e.get("Path") else a.parent
+                      kept = []
+                      for x in files:
+                          f = next((p for p in (a.parent / x, base / x) if p.is_file()), None)
+                          if f:
+                              rel = f.resolve().relative_to(root.resolve()); to = out / m / rel; to.parent.mkdir(parents=True, exist_ok=True); shutil.copy(f, to); kept.append(str(rel))
+                          else: kept.append("MISSING " + x)
+                      lines.append(dict(module=m, at=str(a.relative_to(root)), files_found=kept, **e))
+          (out / "attributions.json").write_text(json.dumps(lines, indent=1, ensure_ascii=False), encoding="utf-8")
+          print(len(lines), "parts;", sum("MISSING" in str(l["files_found"]) for l in lines), "with a file missing")
+          X
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: qtsource, path: out, retention-days: 3 }
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
       - shell: pwsh
         run: |
-          $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/spoken.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
+          $ErrorActionPreference = 'Continue'
+          New-Item -ItemType Directory -Force out/inno, out/runtime | Out-Null
+          Get-ChildItem 'C:\Program Files (x86)\Inno Setup*' -File -ErrorAction SilentlyContinue | Where-Object Name -like '*icense*' | ForEach-Object { $_.FullName; Copy-Item $_.FullName out/inno }
+          $r = Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC' -Recurse -Filter 'vc_redist.x64.exe' | Select-Object -Last 1
+          $r.FullName; $r.VersionInfo.ProductVersion
+          $dark = (Get-ChildItem 'C:\Program Files (x86)\WiX Toolset*\bin\dark.exe' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          "dark: $dark"
+          if ($dark) { & $dark -nologo -x out/unpacked $r.FullName | Select-Object -Last 3 }
+          Get-ChildItem out/unpacked -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Length) $($_.FullName)" }
+          Get-ChildItem out/unpacked -Recurse -File -Include '*.rtf', '*icense*', '*eula*' -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName out/runtime }
+          if (Test-Path out/unpacked) { Remove-Item -Recurse -Force out/unpacked }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with: { name: shots-spoken, path: shots, retention-days: 3 }
+        with: { name: windowslicenses, path: out, retention-days: 3 }
