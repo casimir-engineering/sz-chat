@@ -606,6 +606,7 @@ private:
 	QPushButton *translationSettingsButton = nullptr;
 	QPushButton *languagesButton = nullptr;
 	void languagesPage();
+	void noticesPage();
 	void loadTranslation(std::function<void(bool)> then = {});
 	QString readingLanguage() const;
 	void buildTranslateBar(QVBoxLayout *chat);
