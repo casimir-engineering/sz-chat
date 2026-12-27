@@ -9,7 +9,7 @@ permissions:
 concurrency:
   group: windows-try
   cancel-in-progress: true
-# Full round 87, library 92, link it
+# Full round 87, library 92, second build
 jobs:
   try:
     runs-on: windows-2022
