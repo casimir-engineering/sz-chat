@@ -67,6 +67,12 @@ jobs:
           $app = Get-ChildItem desktop/out/win -Recurse -Filter 'SZ Chat.exe' | Select-Object -First 1
           $build = [int][regex]::Match((Get-Content -Raw desktop/SZChat/Windows.cmake), 'SZCHAT_BUILD (\d+)').Groups[1].Value
           desktop/SZChat/windows/package.ps1 $app.DirectoryName $build 0.5.0 "$PWD/out/release"
+      - name: The licenses of what is in it
+        continue-on-error: true
+        shell: pwsh
+        run: desktop/SZChat/windows/notices.ps1 "$PWD/desktop/out/win" "$PWD/out/notices"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: notices, path: out/notices, retention-days: 7 }
       # The same app, looking for updates on this computer with a throwaway key: an older and a newer one.
       # Only when asked for, after a change to the updater: gh workflow run windows.yml --ref windows-port -f trial=true
       - name: Trial of an update

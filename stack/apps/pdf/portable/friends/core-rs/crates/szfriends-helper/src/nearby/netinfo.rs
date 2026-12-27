@@ -1,7 +1,7 @@
 //! This computer's networks for the route planner's STATUS (ADR 0027 § 1), best effort, read without sending a byte:
 //! on Linux from the kernel's route table (`/proc/net/route`), its IPv6 addresses (`/proc/net/if_inet6`) and
-//! `/sys/class/net`; elsewhere a desktop says nothing here and STATUS leaves those fields out. A phone's platform says
-//! it instead (`platform_status.rs`).
+//! `/sys/class/net`; on Windows only what feeds the computer. What isn't said here STATUS leaves out. A phone's
+//! platform says it instead (`platform_status.rs`).
 
 use super::platform_status::PlatformStatus;
 
@@ -39,6 +39,14 @@ pub fn read() -> Option<PlatformStatus> {
                 return Some(crate::netsim::mask_status(PlatformStatus::default()));
             }
         }
+        #[cfg(windows)]
+        return szfriends_helper_sys::windows::power::power().map(|power| PlatformStatus {
+            charging: power.mains,
+            battery: power.battery,
+            low_power: Some(power.saver),
+            ..PlatformStatus::default()
+        });
+        #[cfg(not(windows))]
         None
     }
 }

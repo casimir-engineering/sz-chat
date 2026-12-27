@@ -175,18 +175,20 @@ def _():
     one.stop()
     say("its sender is away")
     time.sleep(3)
-    click("accept_offer")
-    began_ = time.monotonic()
     # A group's file stays in the app's own folder until it is saved somewhere.
     same = lambda f: f.is_file() and f.stat().st_size == file.stat().st_size and f.read_bytes() == file.read_bytes()
     mine_ = lambda: [f for place in ("LOCALAPPDATA", "APPDATA") for f in pathlib.Path(os.environ[place]).glob("SZChat/**/*") if f.name.startswith("Harbour") and same(f)]
     there_ = lambda: bool(mine_())
+    before = there_()
+    say("here before the click:", before)
+    click("accept_offer")
+    began_ = time.monotonic()
     ok = pump(90, there_, bo)
     say("here from Bo:", ok, "after", round(time.monotonic() - began_, 1), "s")
     time.sleep(1)
     say("byte for byte:", [f.name for f in mine_()])
     shot("arrived")
-    right("the file comes from a friend", ok)
+    right("the file comes from a friend", ok and not before)
 
 
 say("FAILED: " + ", ".join(failed) if failed else "all steps done")
