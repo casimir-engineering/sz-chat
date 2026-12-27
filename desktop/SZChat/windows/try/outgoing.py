@@ -115,6 +115,7 @@ click(text="Delete…", kind="MenuItem")
 time.sleep(1)
 [p for w in screen.windows() for p in w.descendants(control_type="Button") if p.element_info.name == "Delete" and p.is_visible()][-1].click_input()
 must("its copy gone after:", until(lambda: not copies(), 20))
+must("the original stays:", (work / "made-large.jpg").stat().st_size == size)
 shot("deleted")
 
 send(original=True)

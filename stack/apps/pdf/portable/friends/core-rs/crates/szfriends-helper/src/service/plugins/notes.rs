@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use szfriends_core::session::monotonic_now;
 use szfriends_core::wire::status::shows;
 
-/// How old the app's word that all is well may be. After that only what this device knows itself counts.
-const FRESH: Duration = Duration::from_secs(300);
+/// How old the app's word that all is well may be. After that nobody knows, and a minute later that is told.
+const CONFIRMED: i64 = 60_000;
 
 /// How long its word stays once the session that brought it is gone: another one brings it again. That something is wrong
 /// stays until this device itself knows that the computer is gone.
@@ -27,6 +27,8 @@ struct Link {
     state: &'static str,
     since: Option<i64>,
     checked: Option<i64>,
+    /// When the app said it. Bridges until 28 December don't tell.
+    said: Option<i64>,
 }
 
 #[derive(Default)]
@@ -59,10 +61,12 @@ struct Heard {
     /// no news.
     began: i64,
     said: i64,
-    /// What is shown of it: a short interruption is nothing. How long it starts is for the app over there to say, as
+    /// When the app last confirmed an `ok`: when it really looked, if it tells that, else when it said so.
+    confirmed: Option<i64>,
+    /// What is shown of it: `ok` only while that is confirmed, and `quiet`, nothing at all, for what isn't known or
+    /// may be a short interruption. How long it starts is for the app over there to say, as
     /// it may take many minutes; its computer's silence is seen from here (`link`).
     shown: &'static str,
-    at: Instant,
     session: u64,
     gone: Option<Instant>,
     /// It is from before this device was away, and the computer has answered since then only.
@@ -73,7 +77,8 @@ fn state_of(v: &Value) -> Option<&'static str> {
     ["ok", "starting", "down"].into_iter().find(|state| v["state"] == *state)
 }
 
-/// `plugin_note {peer_id, source, link: {state, since_ms?, checked_ms?}}`: the connector's word for one of its devices.
+/// `plugin_note {peer_id, source, link: {state, since_ms?, checked_ms?, said_ms?}}`: the connector's word for one of its
+/// devices.
 pub(super) fn say(state: &mut State, req: &Value) -> Answer {
     let peer = field(req, "peer_id", 256)?.to_owned();
     let source = ident(req, "source")?.to_owned();
@@ -88,7 +93,8 @@ pub(super) fn say(state: &mut State, req: &Value) -> Answer {
     }
     let v = &req["link"];
     let time = |key: &str| v[key].as_i64().filter(|at| *at > 0);
-    let link = Link { state: state_of(v).ok_or_else(invalid)?, since: time("since_ms"), checked: time("checked_ms") };
+    let state_now = state_of(v).ok_or_else(invalid)?;
+    let link = Link { state: state_now, since: time("since_ms"), checked: time("checked_ms"), said: time("said_ms") };
     let notes = &mut state.connects.notes;
     if notes.ours.get(&(peer.clone(), source.clone())).is_none_or(|(before, _)| *before != link) {
         notes.number += 1;
@@ -119,7 +125,8 @@ fn send(state: &mut State) {
                 continue;
             }
             let ago = |at: Option<i64>| at.map(|at| (now() - at).max(0));
-            let note = json!({"source":source,"link":{"state":link.state,"since_ago_ms":ago(link.since),"checked_ago_ms":ago(link.checked)}});
+            let note = json!({"source":source,"link":{"state":link.state,"since_ago_ms":ago(link.since),
+                "checked_ago_ms":ago(link.checked),"said_ago_ms":ago(link.said)}});
             if session.channel.send_note(note.to_string().into_bytes(), monotonic_now()) {
                 sent.insert(source.clone(), *number);
             }
@@ -164,15 +171,18 @@ fn hear(state: &mut State) {
                 continue;
             }
             let at = |key: &str| note["link"][key].as_i64().filter(|ago| *ago >= 0).map(|ago| now().saturating_sub(ago));
-            let link = Link { state: said, since: at("since_ago_ms"), checked: at("checked_ago_ms") };
+            let (since, checked) = (at("since_ago_ms"), at("checked_ago_ms"));
+            let link = Link { state: said, since, checked, said: at("said_ago_ms") };
+            let confirmed = link.checked.or(link.said).filter(|_| link.state == "ok");
             let before = state.connects.notes.heard.remove(&app);
             let went_on = before.as_ref().filter(|b| b.held.is_none() && b.link.state != "ok" && link.state != "ok");
             let began = went_on.map_or(link.since.unwrap_or(now()), |before| before.began);
             let same = before.as_ref().filter(|before| before.link.state == link.state);
             let said = same.map_or(now(), |before| before.said);
-            let shown = before.as_ref().map_or("ok", |before| before.shown);
-            let (at, link_now, peer) = (Instant::now(), link.clone(), peer.clone());
-            let heard = Heard { peer, link: link_now, began, said, shown, at, session: id, gone: None, held: None };
+            let shown = before.as_ref().map_or("quiet", |before| before.shown);
+            let (link_now, peer) = (link.clone(), peer.clone());
+            let (gone, held) = (None, None);
+            let heard = Heard { peer, link: link_now, began, said, confirmed, shown, session: id, gone, held };
             state.connects.notes.heard.insert(app, heard);
             news |= before.is_none_or(|before| before.link != link);
         }
@@ -194,10 +204,20 @@ fn hear(state: &mut State) {
         }
         heard.held = heard.held.filter(|at| at.elapsed() < NEWER);
         let shown = match (heard.link.state, now() - heard.began) {
-            _ if heard.held.is_some() => "ok",
+            _ if heard.held.is_some() => "quiet",
+            ("ok", _) => match heard.confirmed.map(|at| now() - at) {
+                Some(..=CONFIRMED) => "ok",
+                None => "quiet",
+                Some(ago) if ago > CONFIRMED + PATIENT => "starting",
+                Some(_) => "quiet",
+            },
             // Somebody whose own message waits wants to know why.
-            (said, ..=PATIENT) if said != "ok" && (heard.shown != "ok" || chats::own_waits(state, Some(app), None)) => said,
-            (_, ..=PATIENT) => "ok",
+            (said, ..=PATIENT)
+                if matches!(heard.shown, "starting" | "down") || chats::own_waits(state, Some(app), None) =>
+            {
+                said
+            }
+            (_, ..=PATIENT) => "quiet",
             (said, _) => said,
         };
         news |= std::mem::replace(&mut heard.shown, shown) != shown;
@@ -215,7 +235,7 @@ impl Notes {
     /// This device was away: what the apps said before may be over.
     pub(super) fn away(&mut self) {
         for heard in self.heard.values_mut() {
-            (heard.held, heard.shown) = (Some(Instant::now()), "ok");
+            (heard.held, heard.shown) = (Some(Instant::now()), "quiet");
             heard.link.checked = None; // hours ago, maybe
         }
     }
@@ -232,25 +252,28 @@ impl State {
     }
 }
 
-/// The app's own word joins what this device knows of the way to it, where that way is good. The worse of the two counts,
-/// but not a word older than the message that just came in (`came`). What lasts less than a minute is not told.
-pub(super) fn join(state: &State, app: &str, row: &mut Value, came: Option<i64>) {
-    let Some(heard) = state.connects.notes.heard.get(app).filter(|_| row["state"] == "ok") else { return };
-    let (link, fresh) = (&heard.link, heard.at.elapsed() < FRESH);
-    if link.state == "ok" {
-        if let Some(checked) = link.checked.filter(|_| fresh) {
-            row["checked_ms"] = json!(checked);
-        }
-        return;
-    }
-    if heard.shown == "ok" || came.is_some_and(|came| came >= heard.said) {
-        return;
-    }
+/// The app's own word, where nothing is wrong on the way to it. False: nothing is known, so nothing is shown. A word that
+/// something is wrong doesn't stand against a message that came in after it (`came`), and that message alone is no
+/// confirmation either.
+pub(super) fn join(state: &State, app: &str, row: &mut Value, came: Option<i64>) -> bool {
+    let Some(heard) = state.connects.notes.heard.get(app) else { return false };
+    let link = &heard.link;
     row["state"] = json!(heard.shown);
-    row["cause"] = json!("app");
-    if let Some(since) = link.since.or((link.state == "starting").then_some(heard.began)) {
-        row["since_ms"] = json!(since);
+    match heard.shown {
+        "ok" => {
+            if let Some(checked) = link.checked {
+                row["checked_ms"] = json!(checked);
+            }
+        }
+        "starting" | "down" if came.is_none_or(|came| came < heard.said) => {
+            row["cause"] = json!("app");
+            if let Some(since) = heard.confirmed.or(link.since).or((link.state == "starting").then_some(heard.began)) {
+                row["since_ms"] = json!(since);
+            }
+        }
+        _ => return false,
     }
+    true
 }
 
 // Somebody writes. The same note both ways: `{"source","typing":{"thread","what":"text"|"voice"|"none","name"?}}`. Never over
