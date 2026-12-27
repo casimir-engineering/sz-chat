@@ -25,7 +25,7 @@ use szfriends_identity::friends_id::WordList;
 
 pub use compose::text_with_mentions;
 pub use gate::{admit, Admission, KNOWN_INTENTS};
-pub use links::{base64url_encode, friend_link_payload, parse_link_payload, LinkPayload};
+pub use links::{base64url_decode, base64url_encode, friend_link_payload, parse_link_payload, LinkPayload};
 pub use reply::{error_frame, error_message, ok_frame, retryable};
 pub use shares::{SharedFolder, LIST_ITEMS_MAX, SHARED_FOLDERS_MAX};
 

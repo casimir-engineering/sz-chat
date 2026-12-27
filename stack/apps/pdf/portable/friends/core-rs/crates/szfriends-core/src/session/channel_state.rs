@@ -213,6 +213,11 @@ impl SecureChannel {
             && self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_CALLS_RESUME != 0
     }
 
+    /// Files of groups both are in may be asked of this friend and given to them.
+    pub fn group_files(&self) -> bool {
+        self.pattern == Pattern::IK && self.fast_with(szfriends_wire::consts::CAPABILITY_GROUP_FILES)
+    }
+
     /// Forwarding is never available on anonymous or introductory links.
     pub fn radio_relay(&self) -> bool {
         self.pattern == Pattern::IK && self.negotiated_minor() >= 4

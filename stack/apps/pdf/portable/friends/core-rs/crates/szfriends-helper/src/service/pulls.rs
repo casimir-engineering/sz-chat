@@ -17,6 +17,7 @@ use szfriends_core::session::monotonic_now;
 use szfriends_core::store::sync_files::SyncFile;
 use szfriends_core::sync::{AgainFile, AgainMessage};
 use szfriends_core::transfer::block_copy::{map_of, BlockCopy, CopyPart};
+use szfriends_core::store::{groups::files::Shared, sync_files};
 use szfriends_core::transfer::copies::CopyMessage;
 use szfriends_core::transfer::pull::{Pull, PullAction};
 use szfriends_core::transfer::scheduler::Config;
@@ -30,6 +31,8 @@ use super::{hex, State};
 pub enum Origin {
     Again(AgainFile),
     Own(SyncFile),
+    /// A file of a group, from its creator and friends who have it (`group_pulls.rs`).
+    Group(Shared),
 }
 
 /// How a holder is asked.
@@ -76,6 +79,8 @@ const STALL_ROUNDS: u32 = 3;
 pub struct PullCopy {
     pub transfer_id: String,
     origin: Origin,
+    /// What the group knows of it, when it is a file of one: friends there may give it as well.
+    group: Option<Shared>,
     copy: BlockCopy,
     pull: Option<Pull>,
     root: Option<([u8; 32], u8)>,
@@ -120,6 +125,22 @@ impl PullArea {
     /// Someone is looking at it now: it does not wait any longer.
     pub(crate) fn try_now(&mut self, transfer: &str) {
         self.not_before.remove(transfer);
+    }
+
+    /// Tried again later only.
+    pub(crate) fn waits(&self, transfer: &str) -> bool {
+        self.not_before.contains_key(transfer)
+    }
+
+    /// The devices (their sessions) that serve `transfer` in the pull running now.
+    pub(crate) fn serving(&self, transfer: &str) -> Vec<u64> {
+        let current = self.current.iter().filter(|c| c.transfer_id == transfer);
+        current.flat_map(|c| c.holders.values()).filter(|h| h.up && !h.out).map(|h| h.head).collect()
+    }
+
+    /// Something for the pull running now came within `time`.
+    pub(crate) fn heard_within(&self, time: std::time::Duration) -> bool {
+        self.current.as_ref().is_some_and(|c| c.heard_at.elapsed() < time)
     }
 
     /// How many devices serve `transfer` in the pull running now, and how many of them are the person's own
@@ -173,6 +194,8 @@ const NOT_NOW: Duration = Duration::from_secs(5);
 const STICKER_LATER: Duration = Duration::from_secs(300);
 /// ... and after this long when what the last holder sent was rubbish.
 const RUBBISH_LATER: Duration = Duration::from_secs(300);
+/// ... and after this long when it all came, and was not the file or could not be kept.
+const UNKEPT_LATER: Duration = Duration::from_secs(3600);
 /// A copy from the person's own devices asks the friend who sent the file too from this size: every file, now that
 /// both helpers free a friend's one-file-at-a-time slot as soon as a copy by blocks is acknowledged (WP4).
 const FRIEND_HELPS_FROM: u64 = 0;
@@ -182,6 +205,7 @@ impl Origin {
         match self {
             Self::Again(f) => &f.transfer_id,
             Self::Own(f) => &f.transfer_id,
+            Self::Group(f) => &f.copy,
         }
     }
 
@@ -189,6 +213,7 @@ impl Origin {
         match self {
             Self::Again(f) => (f.size, f.digest.clone().try_into().ok()),
             Self::Own(f) => (f.size, f.digest.clone().try_into().ok()),
+            Self::Group(f) => (f.size, Some(f.digest)),
         }
     }
 
@@ -198,6 +223,7 @@ impl Origin {
         match self {
             Self::Again(f) => Some(&f.conversation_id),
             Self::Own(f) => (!f.outgoing && f.size >= FRIEND_HELPS_FROM).then_some(f.conversation_id.as_str()),
+            Self::Group(_) => None,
         }
     }
 }
@@ -275,7 +301,7 @@ impl State {
 
     /// The running pull stops: what arrived stays in its map, and its holders hear to stop (a HAVE of every block,
     /// so their serves end and their You rows stop saying the file is being copied).
-    fn stop_pull(&mut self) {
+    pub(super) fn stop_pull(&mut self) {
         let Some(current) = self.pulls.current.take() else { return };
         if let Some(wire) = super::unhex(&current.transfer_id) {
             let blocks = Geometry::new(current.copy_size(), current.copy.shift()).map_or(1, |g| g.blocks);
@@ -286,6 +312,9 @@ impl State {
                     }
                 }
             }
+        }
+        if let Some(file) = current.of_group() {
+            self.group_files.stands_still(&file.copy, current.copy.arrived_bytes());
         }
         current.copy.pause();
         self.changed();
@@ -299,11 +328,18 @@ impl State {
             Origin::Own(_) => {
                 self.devices.engine.files_wanted(&self.store).iter().any(|f| f.transfer_id == transfer_id)
             }
+            Origin::Group(file) => self.store.group_file_awaited(&file.fid),
         };
         if !wanted {
             self.stop_pull();
             self.reconsider_pulls();
         }
+    }
+
+    /// Where what arrived of a pulled file waits.
+    pub(super) fn pull_path(&self, transfer: &str) -> Option<std::path::PathBuf> {
+        let partial = self.devices.engine.again_partial_path(transfer).parent()?.to_path_buf();
+        Some(partial.join(format!("pull-{transfer}")))
     }
 
     fn start_pull(&mut self) {
@@ -314,21 +350,30 @@ impl State {
             Decision::StartOwn => own.map(|(file, _)| Origin::Own(file)),
             Decision::Keep | Decision::Preempt => None,
         };
-        let Some(origin) = origin else { return };
+        let Some(origin) = origin.or_else(|| self.next_group_pull().map(Origin::Group)) else { return };
+        let group = match &origin {
+            Origin::Group(file) => Some(file.clone()),
+            Origin::Own(file) => self.store.shared_group_file(&file.transfer_id),
+            Origin::Again(_) => None,
+        };
         let (size, Some(digest)) = origin.size_digest() else { return };
-        let again_path = self.devices.engine.again_partial_path(origin.transfer_id());
-        let Some(partial) = again_path.parent().map(std::path::Path::to_path_buf) else { return };
-        if std::fs::create_dir_all(&partial).is_err() {
+        let Some(path) = self.pull_path(origin.transfer_id()) else { return };
+        if path.parent().is_none_or(|partial| std::fs::create_dir_all(partial).is_err()) {
             return;
         }
-        let path = partial.join(format!("pull-{}", origin.transfer_id()));
-        let Ok(copy) = BlockCopy::open(size, digest, path.clone(), map_of(&path)) else { return };
+        let Ok(mut copy) = BlockCopy::open(size, digest, path.clone(), map_of(&path)) else { return };
+        // The author signed the tree of a group's file: whoever names another one does not have it. Not so among the
+        // person's own devices: what they have was checked by its digest, whatever tree the author named.
+        let shift = copy.shift();
+        let signed = group.as_ref().filter(|_| matches!(origin, Origin::Group(_))).map(|file| file.root);
+        let root = signed.filter(|root| copy.follow(*root, shift)).map(|root| (root, shift));
         self.pulls.current = Some(PullCopy {
             transfer_id: origin.transfer_id().to_owned(),
             origin,
+            group,
             copy,
             pull: None,
-            root: None,
+            root,
             holders: BTreeMap::new(),
             dropped: BTreeSet::new(),
             probes: 0,
@@ -355,9 +400,17 @@ impl State {
     fn attach_holders(&mut self) {
         let Some(current) = self.pulls.current.as_ref() else { return };
         let mut found: Vec<(u64, Via, u64)> = Vec::new();
-        if let Origin::Own(file) = &current.origin {
+        let own_holders = match &current.origin {
+            Origin::Own(file) => file.holders.clone(),
+            Origin::Group(file) => {
+                let record = sync_files::sync_file(self.store.connection(), &file.copy).ok().flatten();
+                record.map(|file| file.holders).unwrap_or_default()
+            }
+            Origin::Again(_) => Vec::new(),
+        };
+        if !own_holders.is_empty() {
             for (id, exchange) in &self.devices.exchanges {
-                if self.pulls_copies(*id) && file.holders.contains(exchange.peer_key()) {
+                if self.pulls_copies(*id) && own_holders.contains(exchange.peer_key()) {
                     found.push((*id, Via::Sync, *id));
                     // Its live lanes (own_lanes.rs: Bluetooth beside a slow route) serve as holders of their own.
                     let group = self.sessions.groups.by_head.get(id).filter(|g| g.device.is_some());
@@ -367,18 +420,20 @@ impl State {
                 }
             }
         }
-        if let Some(friend) = current.origin.friend_conversation().map(str::to_owned) {
-            let ids: Vec<u64> = self.sessions.map.keys().copied().collect();
-            for id in ids {
-                if self.pulls_copies(id) && self.again_session_conversation(id).as_deref() == Some(friend.as_str()) {
-                    found.push((id, Via::Again, id));
-                    // Its group's live lanes (own_lanes.rs: one the pull asked for, or one a transfer opened) serve as
-                    // holders of their own; a released helper answers on the session instead.
-                    let group = self.sessions.groups.by_head.get(&id).filter(|g| g.device.is_none());
-                    for (lane, ..) in group.into_iter().flat_map(|g| g.lanes.live()).filter(|(lane, ..)| *lane != id) {
-                        found.push((lane, Via::Again, id));
-                    }
-                }
+        let mut friends: Vec<u64> = current.group.as_ref().map(|file| self.group_givers(file)).unwrap_or_default();
+        if let Some(friend) = current.origin.friend_conversation().filter(|_| current.group.is_none()) {
+            let gives = |id: &u64| {
+                self.pulls_copies(*id) && self.again_session_conversation(*id).as_deref() == Some(friend)
+            };
+            friends.extend(self.sessions.map.keys().copied().filter(gives));
+        }
+        for id in friends {
+            found.push((id, Via::Again, id));
+            // Its group's live lanes (own_lanes.rs: one the pull asked for, or one a transfer opened) serve as
+            // holders of their own; a released helper answers on the session instead.
+            let group = self.sessions.groups.by_head.get(&id).filter(|g| g.device.is_none());
+            for (lane, ..) in group.into_iter().flat_map(|g| g.lanes.live()).filter(|(lane, ..)| *lane != id) {
+                found.push((lane, Via::Again, id));
             }
         }
         for (id, via, head) in found {
@@ -479,6 +534,14 @@ impl State {
 }
 
 impl PullCopy {
+    /// The group's file this is, when friends give it.
+    pub(super) fn of_group(&self) -> Option<&Shared> {
+        match &self.origin {
+            Origin::Group(file) => Some(file),
+            Origin::Again(_) | Origin::Own(_) => None,
+        }
+    }
+
     fn copy_size(&self) -> u64 {
         self.origin.size_digest().0
     }

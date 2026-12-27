@@ -230,6 +230,8 @@ struct Lane {
 #[derive(Debug)]
 pub struct Scheduler {
     config: Config,
+    /// It plans what comes in (a pull): a block no copy of which was sent whole came on a lane that was not asked.
+    receives: bool,
     lanes: BTreeMap<LaneId, Lane>,
     /// In the order they were added: earlier transfers' blocks go first.
     transfers: Vec<Transfer>,
@@ -252,6 +254,7 @@ impl Scheduler {
     pub fn new(config: Config) -> Self {
         Self {
             config,
+            receives: false,
             lanes: BTreeMap::new(),
             transfers: Vec::new(),
             actions: Vec::new(),
@@ -263,6 +266,11 @@ impl Scheduler {
             groups: BTreeMap::new(),
             single: BTreeMap::new(),
         }
+    }
+
+    pub(super) fn receives(mut self) -> Self {
+        self.receives = true;
+        self
     }
 
     /// ADR 0019's boost: while `allowed`, a direct Wi-Fi lane is kept where [`Config::direct_wifi`] would close it;
@@ -559,6 +567,12 @@ impl Scheduler {
                     }
                     if Some(p.seq) != winner {
                         self.actions.push(Action::Cancel { lane: p.lane, transfer: key, block });
+                        continue;
+                    }
+                    // It says nothing of this lane: asked a moment ago, a dead slow one read 166 MB/s so, and was
+                    // asked for most of the file. Holders asked for whole blocks count as before: earlier ones answer
+                    // on the session what they are asked on a lane.
+                    if elsewhere && self.receives && !self.groups.contains_key(&p.lane) {
                         continue;
                     }
                     lane.delivered += p.bytes;

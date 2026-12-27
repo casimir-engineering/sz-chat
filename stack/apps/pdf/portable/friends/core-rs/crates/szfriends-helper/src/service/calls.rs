@@ -69,6 +69,12 @@ pub(super) struct Calls {
     #[cfg(feature = "online")]
     called: Vec<[u8; 32]>,
 }
+impl Calls {
+    /// One runs, rings or is being dialed.
+    pub(super) fn busy(&self) -> bool {
+        self.current.is_some() || self.room.is_some() || self.dial.is_some()
+    }
+}
 #[derive(PartialEq)]
 enum Phase {
     Incoming,

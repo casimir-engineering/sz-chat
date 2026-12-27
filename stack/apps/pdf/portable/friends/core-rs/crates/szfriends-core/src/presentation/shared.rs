@@ -121,7 +121,7 @@ impl SnapshotBuilder {
         sorted
     }
 
-    /// The filter of list and nearby: names and IDs, case, diacritic and width insensitive. U+2011 in the query
+    /// The filter of list and nearby: names (Chinese as spoken too) and IDs, case, diacritic and width insensitive. U+2011 in the query
     /// matches "-", and "cottage violet" finds cottage-violet.
     pub(crate) fn matches_query(&self, name: Option<&str>, friends_id: Option<&str>, query: &str) -> bool {
         let needle = trim(query);
@@ -129,7 +129,7 @@ impl SnapshotBuilder {
             return true;
         }
         let needle = needle.replace('\u{2011}', "-");
-        if name.is_some_and(|n| !n.is_empty() && contains_folded(n, &needle)) {
+        if name.is_some_and(|n| !n.is_empty() && (contains_folded(n, &needle) || super::names::find(n, &needle).is_some())) {
             return true;
         }
         let Some(id) = friends_id.filter(|id| !id.is_empty()) else { return false };

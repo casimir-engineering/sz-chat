@@ -221,5 +221,8 @@ pub const CAPABILITY_RESTS: u32 = 1 << 24;
 /// Takes a call's invitation, control and media on an iroh connection, whichever path it runs on, and media in its
 /// datagrams. Older peers ignore an invitation there and need a data channel or a LAN link.
 pub const CAPABILITY_CALLS_ANYWHERE: u32 = 1 << 25;
+/// Gives friends in a group its files, by the ID every member can work out (AGAIN's WANT BLOCKS), and asks them so.
+/// A helper without the bit has no such file and would only say so.
+pub const CAPABILITY_GROUP_FILES: u32 = 1 << 26;
 /// Keeps a running call while there is no way to the other device, and knows RESUME. Older peers end it after 7 s.
 pub const CAPABILITY_CALLS_RESUME: u32 = 1 << 27;

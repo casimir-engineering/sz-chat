@@ -9,7 +9,7 @@ use crate::service::views::{Subscription, ViewKind};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use szfriends_core::presentation::{
-    ItemFacts, ItemKind, LinkedApp, LinkedChat, LinkedItem, LinkedRequest, OutboxState, SnapshotBuilder, NOTICE,
+    names, ItemFacts, ItemKind, LinkedApp, LinkedChat, LinkedItem, LinkedRequest, OutboxState, SnapshotBuilder, NOTICE,
 };
 use szfriends_core::intents::Intent;
 use szfriends_core::store::changes::What;
@@ -624,12 +624,12 @@ pub(in crate::service) fn list(state: &State, builder: &SnapshotBuilder, shown: 
     let Ok((mut linked, more)) = rows(state, builder, shown, now) else { return };
     let query = shown.query.trim().to_lowercase();
     for request in requests(state, None).unwrap_or_default() {
-        if query.is_empty() || request.name.to_lowercase().contains(&query) {
+        if names::find(&request.name, &query).is_some() {
             linked.push((request.at, builder.linked_request_row(&request, now)));
         }
     }
     for request in adding::listed(state, builder) {
-        if query.is_empty() || request.name.to_lowercase().contains(&query) {
+        if names::find(&request.name, &query).is_some() {
             linked.push((request.at, builder.sent_request_row(&request, now)));
         }
     }
@@ -680,7 +680,7 @@ fn rows(state: &State, builder: &SnapshotBuilder, shown: &Subscription, time: f6
                 continue;
             }
             let Some((chat, _)) = reader.chat(state, &app, &thread)? else { continue };
-            if !query.is_empty() && !chat.title.to_lowercase().contains(&query) {
+            if names::find(&chat.title, &query).is_none() {
                 continue;
             }
             if listed >= limit && !query.is_empty() {

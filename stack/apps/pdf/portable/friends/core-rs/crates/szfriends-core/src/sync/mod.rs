@@ -20,7 +20,7 @@ mod revocation;
 
 pub use again::{again_state, set_again_state, AgainFile, AgainMessage};
 pub use again_request::AgainRequester;
-pub use again_serve::AgainServer;
+pub use again_serve::{AgainServer, ServeBlocks};
 pub use codec::{decode_vector, encode_vector, vector_covers, Event, Fields};
 pub use engine::SyncEngine;
 pub use exchange::{ServeBlocks as SyncServeBlocks, SyncExchange};

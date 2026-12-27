@@ -11,6 +11,7 @@ use szfriends_core::{
     intents::{FileRef, Intent, IntentError},
     presentation::{failure, ItemFacts, SnapshotBuilder, TransferState as Shown},
     store::groups::files::{Coming, Held, Media, What, Without, BY_ITSELF},
+    transfer::{tree, Geometry},
     store::{new_identifier, sync_files, unix_now, StoreError, TransferState},
 };
 
@@ -33,6 +34,15 @@ pub(super) struct Area {
     seen: Option<u64>,
     /// When what should be here was last asked for.
     asked: Option<Instant>,
+    /// Files that may come from several people at once.
+    pub(super) shared: super::group_pulls::Area,
+}
+
+impl Area {
+    /// Looked at again next, though the store did not change.
+    pub(super) fn forget_look(&mut self) {
+        self.seen = None;
+    }
 }
 
 impl State {
@@ -42,7 +52,8 @@ impl State {
         if self.group_files.seen == Some(self.store.version()) && !due || self.store.in_batch() || self.removed_computer() {
             return;
         }
-        let first = self.group_files.seen.is_none();
+        let first = self.group_files.asked.is_none();
+        self.group_pulls_pass(first);
         for (fid, moving) in self.store.gone_group_files() {
             self.drop_group_file(&fid, moving);
         }
@@ -74,6 +85,7 @@ impl State {
         }
         if let Some((_, copy)) = self.store.group_file_copy(fid) {
             self.cancel_fetch_from_device(&copy);
+            self.group_pull_stops(&copy);
         }
         let folder = self.store.group_file_folder(fid);
         for file in self.store.forget_group_file(fid).unwrap_or_default() {
@@ -101,6 +113,7 @@ impl State {
                     let _ = self.store.group_file_here(&one.fid, &path);
                     self.changed();
                 } else if waits
+                    && !self.group_pull_covers(&one.fid, &record.conversation_id)
                     && (wanted > 0.0 || wanted == 0.0 && size <= TAKEN)
                     && self.room_for(size).is_ok()
                     && self.accept_offer(&one.transfer, true)
@@ -180,6 +193,10 @@ impl State {
         let coming = self.store.group_file_transfer(fid).and_then(|(id, _)| self.store.transfer(&id).ok()?);
         let comes = coming.is_some_and(|t| matches!(t.state, TransferState::WaitingForYou | TransferState::Receiving));
         let own = !comes && self.fetch_from_device(&copy).is_ok();
+        if !comes && self.group_pull_takes(fid) {
+            self.changed();
+            return Ok(json!({}));
+        }
         let near = |s: &super::sessions::Session| {
             s.meta.live && !s.channel.is_closed() && s.channel.remote_identity().is_some_and(|key| self.is_own_device(key))
         };
@@ -202,6 +219,7 @@ impl State {
         let (_, copy) = self.store.group_file_copy(fid).ok_or_else(|| IntentError::new("not_found"))?;
         self.store.want_group_file(fid, false).map_err(groups::error)?;
         self.cancel_fetch_from_device(&copy);
+        self.group_pull_stops(&copy);
         if let Some((transfer_id, _)) = self.store.group_file_transfer(fid).filter(|_| self.group_file_receiving(fid)) {
             let _ = self.act(0, Intent::CancelTransfer { transfer_id });
         }
@@ -282,6 +300,8 @@ impl State {
             _ => IntentError::new("not_a_file"),
         })?;
         let kind = kind_of(file);
+        let root = std::fs::File::open(&copy).ok().zip(Geometry::for_size(size));
+        let root = root.and_then(|(file, geometry)| tree::hash_file(&file, &geometry, false).ok()).map(|hash| hash.root);
         let (width, height) = copy.to_str().filter(|_| kind == "photo").and_then(media::sides).unwrap_or((0, 0));
         let media = Media {
             id: fid.clone(),
@@ -289,6 +309,7 @@ impl State {
             name: szfriends_core::store::sanitized_file_name(&name),
             size,
             digest,
+            root,
             caption,
             duration_ms: None,
             album,
@@ -413,6 +434,14 @@ impl State {
                 thumbnail_from_sender: facts.thumbnail_from_sender,
                 ..ItemFacts::default()
             };
+            // It comes in parts from several people.
+            let pulled = copy.as_ref().filter(|_| state == Shown::Receiving).and_then(|copy| self.pull_progress(copy));
+            if let Some((here, rate)) = pulled {
+                (facts.bytes_done, facts.bytes_per_second, facts.waiting) = (here, rate, false);
+            } else if state == Shown::Receiving {
+                let stood = copy.as_ref().and_then(|copy| self.group_files.stood_at(copy));
+                facts.bytes_done = stood.unwrap_or(0).min(media.size);
+            }
         }
         facts.kind = szfriends_core::presentation::ItemKind::Transfer;
         facts.item_id = message["message_id"].as_str().unwrap_or("").to_owned();
