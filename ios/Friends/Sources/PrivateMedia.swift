@@ -21,6 +21,16 @@ enum PrivateMedia {
     static let outgoing = "Outgoing"
     #endif
 
+    /// Whoever sends something may lock the iPhone at once, and it has to be readable until it is on its way. For a file
+    /// in a folder of its own, before the library gets it.
+    static func keepReadable(_ file: URL) {
+        #if os(iOS)
+        for path in [file.deletingLastPathComponent().path,file.path] {
+            try? FileManager.default.setAttributes([.protectionKey:FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath:path)
+        }
+        #endif
+    }
+
     /// Folders with files of conversations. Nothing else in the app’s storage is ever shown or shared.
     static func directory(of path: String) -> URL? {
         let file = URL(fileURLWithPath:path).resolvingSymlinksInPath().path
@@ -100,7 +110,9 @@ final class PendingMedia: Identifiable, @unchecked Sendable {
         try FileManager.default.createDirectory(at:destination, withIntermediateDirectories:true)
         let folder = destination.appendingPathComponent(id.uuidString)
         try FileManager.default.moveItem(at:url.deletingLastPathComponent(), to:folder)
-        return folder.appendingPathComponent(url.lastPathComponent)
+        let file = folder.appendingPathComponent(url.lastPathComponent)
+        PrivateMedia.keepReadable(file)
+        return file
     }
 
     deinit { try? FileManager.default.removeItem(at:url.deletingLastPathComponent()) }

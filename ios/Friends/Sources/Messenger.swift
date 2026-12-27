@@ -138,7 +138,7 @@ private struct Root: View {
                     .overlay(Image(systemName: "lock.fill").shown().font(.largeTitle).foregroundStyle(.secondary).opacity(opened ? 1 : 0))
             }
         }
-        .onChange(of:core.ready && core.chatsReady, initial:true) { _,here in if here { opened = true } }
+        .onChange(of:core.ready && core.chatsReady, initial:true) { _,here in if here { opened = true; core.warmRows(core.list.rows("rows")) } }
         .task {
             try? await Task.sleep(for:.seconds(2.5))
             opened = true

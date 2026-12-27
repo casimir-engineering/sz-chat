@@ -99,7 +99,8 @@ extension Friends {
             self.appsLoaded = true
             self.appsFailed = false
             self.appRevision &+= 1
-            self.refreshConnections()
+            // At the start they were asked for together with the apps.
+            if self.connectionsLoaded { self.refreshConnections() }
             PrivateNotifications.shared.deliver()
         }
     }

@@ -57,7 +57,7 @@ enum ChannelChat {
                 let target = folder.appendingPathComponent("Photo.jpg")
                 guard let bytes = SmallPicture.fitting(old,limit:photo),
                       (try? FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)) != nil,
-                      (try? bytes.write(to:target,options:[.atomic,.completeFileProtection])) != nil else { return nil }
+                      (try? bytes.write(to:target,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])) != nil else { return nil }
                 return ["path":target.path,"display_name":target.lastPathComponent]
             }
             tidy(files,for:chat)

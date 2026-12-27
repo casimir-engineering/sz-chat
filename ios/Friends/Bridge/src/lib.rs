@@ -119,14 +119,26 @@ pub extern "C" fn friends_start() {
         std::thread::spawn(|| {
             let swift = Arc::new(Swift);
             nearby::install(swift.clone());
-            let Some(home) = private_home(Native::new(swift)) else {
-                return emit(json!({"type":"unavailable"}));
+            let mut told = false;
+            let home = loop {
+                if let Some(home) = private_home(Native::new(swift.clone())) {
+                    break home;
+                }
+                if !std::mem::replace(&mut told, true) {
+                    emit(json!({"type":"unavailable"}));
+                }
+                std::thread::sleep(Duration::from_secs(1));
             };
             let connector = CONNECTOR.get_or_init(|| home);
             loop {
                 let Ok(mut client) = connector.connect() else {
-                    return emit(json!({"type":"unavailable"}));
+                    if !std::mem::replace(&mut told, true) {
+                        emit(json!({"type":"unavailable"}));
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                    continue;
                 };
+                told = false;
                 *STREAM.lock().unwrap() = Some(client.stream());
                 emit(json!({"type":"connected"}));
                 while let Ok(Some(frame)) = client.next_frame() {

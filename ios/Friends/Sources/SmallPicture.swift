@@ -26,7 +26,7 @@ enum SmallPicture {
         let target = folder.appendingPathComponent(UUID().uuidString + ".jpg")
         guard bytes.count <= 512 * 1024,
               (try? FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)) != nil,
-              (try? bytes.write(to:target,options:[.atomic,.completeFileProtection])) != nil else { return nil }
+              (try? bytes.write(to:target,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])) != nil else { return nil }
         return target
     }
 

@@ -81,7 +81,7 @@ enum LinkedPhoto {
         let folder = copies.appendingPathComponent(UUID().uuidString,isDirectory:true)
         let target = folder.appendingPathComponent((name.deletingPathExtension.nonempty ?? "Photo") + ".jpg")
         guard (try? FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)) != nil,
-              (try? bytes.write(to:target,options:[.atomic,.completeFileProtection])) != nil else {
+              (try? bytes.write(to:target,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])) != nil else {
             try? FileManager.default.removeItem(at:folder)
             return nil
         }

@@ -338,8 +338,20 @@ final class Friends: ObservableObject {
         try? FileManager.default.removeItem(at:SmallPicture.folder)
         NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.openVault() }
-        friends_start()
+        if FirstUnlock.over { friends_start() }
+        else {
+            FirstUnlock.then { [weak self] in
+                // The settings couldn’t be read either.
+                if let kept = UserDefaults.standard.stringArray(forKey:"dismissedConnections") { self?.dismissedConnections = Set(kept) }
+                friends_start()
+                // The unlock leaves the app in the background, unless the person opens it.
+                DispatchQueue.main.async { Leaving.shared.left() }
+            }
+        }
     }
+
+    /// Never for a locked iPhone, see `FirstUnlock`. It goes if the bridge gets through after all.
+    private static let shut = "Couldn’t open your chats. Close SZ Chat and open it again."
 
     private func loadLocal(_ data: JSON) {
         let next = data.object("devices").rows("rows").first { $0.flag("this_computer") }?.text("device_id") ?? ""
@@ -348,7 +360,7 @@ final class Friends: ObservableObject {
         if vault == nil && !device.isEmpty && local != ChatState() { unsaved[device] = local }
         device = next
         resetApps()
-        if !next.isEmpty { refreshApps(now:true) }
+        if !next.isEmpty { refreshApps(now:true); refreshConnections() }
         assistant.disconnect()
         folderBook = nil
         foldersFailed = false
@@ -466,6 +478,7 @@ final class Friends: ObservableObject {
     func receive(_ frame: JSON) {
         switch frame.text("type") {
         case "connected":
+            if notice == Self.shut { notice = nil }
             let client: JSON = ["app_id": "app.shenzhen.messenger", "app_name": "SZ Chat",
                                 "app_version": "0.5.0", "toolkit": "ios", "reveal_in": "Files",
                                 "pid": ProcessInfo.processInfo.processIdentifier, "url_scheme": "szmessenger"]
@@ -498,7 +511,9 @@ final class Friends: ObservableObject {
             if supportsTranslation { Translation.shared.load() }
             watchChannels()
             SpokenNames.load()
-            for view in ["list", "profile", "join", "settings"] { call("subscribe", ["view": view]) }
+            // The library answers one after the other. First what the chat list waits for (`chatsReady`): with the profile
+            // come the apps, their connections and the folders.
+            for view in ["profile", "list", "settings", "join"] { call("subscribe", ["view": view]) }
             supportsCalls = (frame["capabilities"] as? [String] ?? []).contains("calls.direct")
             supportsGroups = (frame["capabilities"] as? [String] ?? []).contains("groups")
             supportsGroupSearch = supportsGroups && (frame["capabilities"] as? [String] ?? []).contains("groups.search")
@@ -577,7 +592,7 @@ final class Friends: ObservableObject {
             settings = [:]
             watchNearby(false)
             if frame.text("type") == "unavailable" {
-                notice = "Couldn’t open SZ Chat. Unlock this device and restart the app."
+                notice = Self.shut
             }
         case "snapshot":
             let data = frame.object("data")
@@ -591,18 +606,20 @@ final class Friends: ObservableObject {
                 listSubscription = frame.text("subscription")
                 // Older libraries have no revision, so any change may concern the apps.
                 let revision = data["plugins_revision"] as? Int
+                var foldersDue = false
                 if revision == nil || revision != pluginsRevision {
                     pluginsRevision = revision
                     if connections.contains(where:\.pending) { refreshConnections() }
                     refreshApps()
                     // A folder is in Chats while its app isn’t linked.
-                    if placesFolders { refreshFolders() }
+                    foldersDue = placesFolders
                 }
                 let folders = data["folders_revision"] as? Int
                 if folders != foldersRevision {
                     foldersRevision = folders
-                    if folders != nil { refreshFolders() }
+                    foldersDue = foldersDue || folders != nil
                 }
+                if foldersDue { refreshFolders() }
                 Stickers.shared.follow(data["stickers_revision"] as? Int)
                 warmRows(data.rows("rows"))
                 MuteTimes.shared.notice()
@@ -658,8 +675,9 @@ final class Friends: ObservableObject {
     }
 
     // Read-only subscriptions never mark anything read. Bound memory and keep room for active views.
-    private func warmRows(_ rows: [JSON]) {
-        guard canPreview else { return }
+    func warmRows(_ rows: [JSON]) {
+        // The chat list comes first, also on the screen.
+        guard canPreview, chatsReady else { return }
         let eligible = rows.filter { !$0.flag("blocked") && !$0.text("conversation_id").isEmpty }
         let keys = local.ordered(eligible.map { $0.text("conversation_id") }, archive: false)
         let top = Set(keys.prefix(6))
@@ -936,6 +954,7 @@ final class Friends: ObservableObject {
                     try fm.createDirectory(at: folder, withIntermediateDirectories: true)
                     let target = folder.appendingPathComponent(name)
                     try fm.copyItem(at: source, to: target)
+                    PrivateMedia.keepReadable(target)
                     files.append(SmallPicture.added(["path": target.path, "display_name": name]))
                 }
                 return files

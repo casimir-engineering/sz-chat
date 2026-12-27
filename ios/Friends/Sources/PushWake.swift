@@ -122,10 +122,21 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
     }
 
     func launch() {
+        guard environment != nil else { return }
+        if !FirstUnlock.over {
+            // iOS hands over a call only to an app that listens, and ends one that doesn’t show it. Nothing else can be
+            // read yet, so the call is shown and ends.
+            registerChannels(messages: false, calls: true)
+        }
+        FirstUnlock.then { self.listen() }
+    }
+
+    private func listen() {
         guard let environment, let saved = PushRegistration.load(), saved.environment == environment else { return }
         registration = saved
         messageToken = saved.messageToken
-        callToken = saved.callToken
+        // iOS may have given a new one while the iPhone was locked.
+        callToken = callToken ?? saved.callToken
         registerChannels(messages: saved.messages, calls: saved.calls && ringWhileLocked)
     }
 
@@ -403,12 +414,14 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
     }
 
     private func receiveCall(_ payload: [AnyHashable: Any], mustReport: Bool, completion: @escaping () -> Void) {
+        FirstUnlock.look()
         let verified = verify(payload, kind: .call)
         DirectCalls.shared.receivePushCall(id: verified?.0.callID, account: verified?.1, fresh: verified?.2 == true,
                                             mustReport: mustReport, completion: completion)
     }
 
     func receiveMessage(_ payload: [AnyHashable: Any], completion: @escaping (UIBackgroundFetchResult) -> Void) {
+        FirstUnlock.look()
         guard fetches.count < 4, let (hint, account, fresh) = verify(payload, kind: .message), fresh else {
             completion(.noData)
             return
