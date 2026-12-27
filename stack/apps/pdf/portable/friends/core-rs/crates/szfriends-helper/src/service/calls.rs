@@ -100,6 +100,9 @@ struct Call {
     pulse: Instant,
     /// When it last went over to another connection.
     moved: Instant,
+    /// How often it did, and the highest such number of theirs (`gap::RESUME`).
+    moves: u32,
+    their_moves: Option<u32>,
     line: gap::Line,
     /// Answered here, and nothing came yet that only a caller who knows of it sends: it is said again until then.
     unconfirmed: bool,
@@ -269,6 +272,8 @@ impl State {
             heard: now,
             pulse: now,
             moved: now,
+            moves: 0,
+            their_moves: None,
             line: gap::Line::new(session.channel.calls_resume()),
             unconfirmed: false,
             answered: None,
@@ -403,7 +408,7 @@ impl State {
             return;
         }
         if step == gap::RESUME {
-            self.resume_frame(link, id);
+            self.resume_frame(link, id, data);
             return;
         }
         if (20..=27).contains(&step) {

@@ -103,7 +103,9 @@ impl State {
 
     /// Nothing heard on its connection for a while: a network that went away says so only much later.
     fn silent(c: &Call) -> bool {
-        c.phase == super::Phase::Active && c.heard.elapsed() > SILENT && c.moved.elapsed() > SILENT
+        // Sound and pictures that come are a sign of life too, sooner after a gap than the next pulse.
+        let heard = if c.keeps() && c.line.pulse_due(c.heard) { c.line.last().max(c.heard) } else { c.heard };
+        c.phase == super::Phase::Active && heard.elapsed() > SILENT && c.moved.elapsed() > SILENT
     }
 
     pub(super) fn on_its_link(&self, c: &Call) -> bool {
@@ -114,10 +116,11 @@ impl State {
         let Some((peer, route)) = self.direct_peer(link) else { return };
         crate::log!("call: goes on over session #{link} instead of #{}", c.link);
         (c.link, c.peer, c.route, c.moved) = (link, peer, route, std::time::Instant::now());
+        c.moves += 1;
         c.datagrams = self.sessions.map.get(&link).and_then(|s| s.meta.datagrams.clone());
         if c.phase == super::Phase::Active {
             if c.keeps() {
-                self.call_send(link, &super::control(c.id, super::gap::RESUME));
+                self.call_send(link, &c.resume());
             }
             c.open_path();
             for frame in c.to_say_again() {
@@ -157,12 +160,16 @@ impl State {
             return;
         }
         if stays && step == super::gap::RESUME && self.identity.public_key() < c.device {
-            self.call_send(c.link, &super::control(c.id, super::gap::RESUME));
+            self.call_send(c.link, &c.resume());
             return;
         }
         // The caller gave up another of the connections it rang on, not the call: that END comes on this one too.
         let answered = self.calls.answered.is_some_and(|at| at.elapsed() < ANSWERED);
         if stays && step == super::END && (c.phase == super::Phase::Incoming || c.phase == super::Phase::Active && answered) {
+            return;
+        }
+        if stays && matches!(step, super::PATH | super::ACCEPT) && c.their_moves.is_some() {
+            // Their numbered word says where they go on; these may be from before the gap.
             return;
         }
         if stays && step == super::PATH && self.identity.public_key() < c.device {

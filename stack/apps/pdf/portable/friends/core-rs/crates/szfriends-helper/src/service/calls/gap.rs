@@ -5,6 +5,7 @@
 use super::*;
 
 /// "Going on with this call here." Whoever doesn't know it any more (hung up meanwhile, or started again) answers END.
+/// From 98 on with the number of the sender's move (DATA, 4 bytes): words that waited in a dead connection come late.
 pub(super) const RESUME: u8 = 32;
 /// With the END of a running call (tag REASON, after the three in `calls.rs`): the sound didn't start on this device.
 /// Older versions skip it.
@@ -20,6 +21,8 @@ const SILENT: Duration = Duration::from_secs(2);
 const DEAF_FOR: Duration = Duration::from_secs(1);
 /// How long the call waits for another. Telegram takes 20 s; a new connection of ours needs a few more.
 const WAITS: Duration = Duration::from_secs(30);
+/// How long sound and pictures stand for the pulse.
+const NO_PULSE: Duration = Duration::from_secs(6);
 /// How often the lines are asked while it waits.
 const ASKED: Duration = Duration::from_secs(3);
 
@@ -32,12 +35,13 @@ pub(super) struct Line {
     /// When they last said that they hear nothing from here.
     deaf: Option<Instant>,
     asked: Option<Instant>,
-    /// Since when a way is looked for.
+    /// Since when a way is looked for, and when the last one was found.
     seeking: Option<Instant>,
+    found: Option<Instant>,
 }
 impl Line {
     pub(super) fn new(both: bool) -> Self {
-        Self { both, alive: Instant::now(), deaf: None, asked: None, seeking: None }
+        Self { both, alive: Instant::now(), deaf: None, asked: None, seeking: None, found: None }
     }
     pub(super) fn alive(&mut self, at: Instant) {
         if self.silent() && at.elapsed() < SILENT {
@@ -57,6 +61,11 @@ impl Line {
     pub(super) fn gone(&self) -> bool {
         self.both && (self.silent() || self.seeking.is_some())
     }
+    /// Whether a pulse may still be on its way, the last one having come at `heard`. Where none comes for long, the
+    /// words of the call hang (that it ended, for one), and sound that still arrives doesn't help them.
+    pub(super) fn pulse_due(&self, heard: Instant) -> bool {
+        self.seeking.is_some() || self.found.map_or(heard, |at| at.max(heard)).elapsed() < NO_PULSE
+    }
     /// The last sign of life of a call that is given up: they talked until then.
     pub(super) fn last(&self) -> Instant {
         self.alive
@@ -70,6 +79,10 @@ impl Line {
 }
 
 impl Call {
+    /// "Going on here", after so many moves.
+    pub(super) fn resume(&self) -> Frame {
+        control(self.id, RESUME).with(tag::DATA, self.moves.to_be_bytes())
+    }
     /// Both sides keep it while there is no way between them.
     pub(super) fn keeps(&self) -> bool {
         self.line.both && self.guest.is_none() && !self.conference
@@ -104,7 +117,7 @@ impl State {
             }
             (false, Some(since)) => {
                 crate::log!("call: goes on after {:.1} s", since.elapsed().as_secs_f64());
-                c.line.seeking = None;
+                (c.line.seeking, c.line.found) = (None, Some(Instant::now()));
                 if let Some(media) = &mut c.media {
                     media.after_gap();
                 }
@@ -127,7 +140,7 @@ impl State {
             return;
         }
         c.line.asked = Some(Instant::now());
-        let (link, resume) = (c.link, control(c.id, RESUME));
+        let (link, resume) = (c.link, c.resume());
         // Where only their word that they hung up was lost, this brings the answer.
         self.call_send(link, &resume);
         self.ask_lines();
@@ -188,10 +201,17 @@ impl State {
     }
 
     /// The other side goes on with a call on `link`.
-    pub(super) fn resume_frame(&mut self, link: u64, id: [u8; 16]) {
-        if let Some(c) = self.calls.current.as_ref().filter(|c| c.id == id) {
+    pub(super) fn resume_frame(&mut self, link: u64, id: [u8; 16], data: &[u8]) {
+        if let Some(c) = self.calls.current.as_mut().filter(|c| c.id == id) {
             let theirs = self.sessions.map.get(&link).and_then(|s| s.channel.remote_identity()) == Some(&c.device);
             if theirs {
+                if let Ok(n) = data.try_into().map(u32::from_be_bytes) {
+                    if c.link != link && c.their_moves.is_some_and(|last| n < last) {
+                        // They went on elsewhere since: this word is from before the gap.
+                        return;
+                    }
+                    c.their_moves = c.their_moves.max(Some(n));
+                }
                 self.leg_frame(link, id, RESUME, &[]);
             } else if self.trusted_caller(link).is_some() {
                 // Another of their devices answered too, while it had no way here: this one runs with the first.
