@@ -188,6 +188,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QLabel[kind="day"] { color: white; font-size: $small; font-weight: 600;
 			background: rgba(36, 62, 75, 174); border-radius: 11px; padding: 3px 12px 4px 12px; }
 		QLabel[kind="dropArea"] { color: $muted; background: $wash; border: $line dashed $muted; border-radius: $curve; }
+		QWidget#belowMessage { background: $surface; border-radius: $curve; }
 		QLabel[kind="warning"] { color: $danger; font-size: $small; }
 		QMenu { border: $line solid $edge; padding: $pad; }
 		QMenu::item { color: $text; padding: $gap $inset; }

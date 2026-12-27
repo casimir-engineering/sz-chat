@@ -225,6 +225,7 @@ void ChatWindow::State::renderChats() {
 		if (!draft.text.isEmpty()) detail = tr("Draft · %1").arg(draft.text);
 		else if (!draft.paths.isEmpty()) detail = tr("Draft · %1").arg(voiceName(QFileInfo(draft.paths.first()).fileName())
 			? tr("Voice message") : QFileInfo(draft.paths.first()).fileName());
+		if (const auto call = linked ? callWords(detail) : QString(); !call.isEmpty()) detail = call;
 		detail = ChatWords::preview(detail);
 		auto view = ChatRow{
 			(isGroup ? u"group-"_q : u"chat-"_q) + key,

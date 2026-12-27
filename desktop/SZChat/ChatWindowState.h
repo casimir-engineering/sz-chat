@@ -130,6 +130,7 @@ private:
 		QString editing; // The message whose text this replaces.
 		QJsonArray mentions; // Chosen after an @.
 		bool sending = false;
+		bool original = false; // Photos for a linked chat go out as they are.
 		// While the text is a translation: what the person wrote, the language it is in now, and whether a number or link got lost.
 		QString own, ownTo;
 		bool doubtful = false;
@@ -461,6 +462,8 @@ private:
 	void sendMark(const QString &item, bool done, const QString &text);
 	void showOpenOnly(bool on);
 	using PictureFolder = std::shared_ptr<QTemporaryDir>;
+	// To a linked chat. Photos are made smaller beside the window, one message after the other.
+	void sendLinked(const QString &command, QJsonObject args, const QString &slot, bool original, std::function<void(bool)> done);
 	void channelPictures(const QStringList &paths, std::function<void(QJsonArray, PictureFolder)> done,
 		QJsonArray ready = {}, PictureFolder folder = {});
 	void cardAction(const QJsonObject &item, const QString &command);
@@ -824,6 +827,11 @@ private:
 	QHash<QString, ComingPhoto> comingPhotos; // Open as a small copy while the picture itself is on its way.
 	void openComing(const QJsonObject &item);
 	void bringPhoto(const QString &key, const QJsonObject &item);
+	// Messages that weren’t sent, in their order. None goes out twice.
+	void sendAgain(const QList<QJsonObject> &items);
+	void nextAgain();
+	QStringList goingAgain;
+	QSet<QString> wentAgain;
 	void onMessageAction(
 		const QJsonObject &item,
 		const QString &command,
@@ -999,6 +1007,7 @@ private:
 	QVBoxLayout *messages = nullptr;
 	QWidget *composerBar = nullptr;
 	QWidget *attachmentBar = nullptr;
+	QCheckBox *attachmentOriginal = nullptr;
 	ChatUi::Elided *attachmentNames = nullptr;
 	QLabel *attachmentNote = nullptr;
 	QLabel *closedNote = nullptr;

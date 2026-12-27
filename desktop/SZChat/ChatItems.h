@@ -245,6 +245,7 @@ struct Bubble {
 	QString hearing; // How that is going.
 	QString mark; // “mark_done” or “mark_open”, where that can be chosen.
 	QWidget *note = nullptr; // Below the words.
+	int unsent = 1; // How many up to this one weren’t sent. 0: the line about it stands below a later one.
 	QWidget *album = nullptr; // Photos that belong together, in place of one.
 	QSize tile; // One of those photos: only its picture, this large.
 	std::function<void(QString, QJsonObject)> action;
@@ -269,6 +270,10 @@ QJsonObject albumLead(const QList<QJsonObject> &photos);
 QStringList keysOf(const QWidget *line);
 // How far one’s own message got: “waiting” (still on this device), “sent” (it left here or arrived), “read” or “failed”.
 QString signOf(const QJsonObject &item);
+// It wasn’t sent, and trying again can help.
+bool canGoAgain(const QJsonObject &item);
+// A call as the other app writes it down. Empty for everything else.
+QString callWords(const QString &text);
 // Draws it at the right end of `area` and tells how wide it is.
 int drawSign(QPainter &p, const QString &sign, const QRect &area, QColor ink);
 
