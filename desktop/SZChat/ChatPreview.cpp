@@ -28,6 +28,7 @@
 #include <memory>
 #include <utility>
 #include <QBuffer>
+#include <QColorSpace>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDialog>
@@ -139,6 +140,15 @@ bool fits(QSize size) {
 		&& qint64(size.width()) * size.height() <= 50000000; // The largest that phones make.
 }
 
+// A phone’s photo has more colors than the usual ones. Drawn as if it had not, it would be pale.
+QImage usual(QImage image) {
+	const auto space = image.colorSpace();
+	if (space.isValid() && space.colorModel() == QColorSpace::ColorModel::Rgb && space != QColorSpace(QColorSpace::SRgb)) {
+		image.convertToColorSpace(QColorSpace::SRgb);
+	}
+	return image;
+}
+
 #ifdef Q_OS_MACOS
 // With the system’s own reader, upright and at most this wide or high. A picture that came
 // from someone else is checked: a small file can claim a huge size.
@@ -189,7 +199,7 @@ QImage native(const QByteArray &bytes, int side, bool checked = false) {
 }
 #elif defined(Q_OS_WIN)
 QImage native(const QByteArray &bytes, int side, bool checked = false) {
-	return WinFiles::decode(bytes, side, checked);
+	return usual(WinFiles::decode(bytes, side, checked));
 }
 #endif
 
@@ -226,8 +236,8 @@ QImage decode(QByteArray &bytes) {
 	if (size.width() > 1600 || size.height() > 1200) {
 		reader.setScaledSize(size.scaled(1600, 1200, Qt::KeepAspectRatio));
 	}
-	auto image = reader.read();
-	return fits(image.size()) ? image : QImage();
+	const auto image = reader.read();
+	return fits(image.size()) ? usual(image) : QImage();
 }
 
 class Canvas final : public QGraphicsView {
@@ -688,7 +698,7 @@ QImage chosen(const QString &path, int side, bool checked) {
 	if (const auto size = reader.size(); std::max(size.width(), size.height()) > side) {
 		reader.setScaledSize(size.scaled(side, side, Qt::KeepAspectRatio));
 	}
-	auto result = reader.read();
+	auto result = usual(reader.read());
 #ifdef Q_OS_WIN
 	if (result.isNull()) {
 		auto file = QFile(path);
