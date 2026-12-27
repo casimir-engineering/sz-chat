@@ -5,23 +5,25 @@ on:
     paths: [".github/workflows/windows-group.yml"]
 permissions:
   contents: read
-# One license text, from the source of the Qt version that is in the app.
+  actions: read
+# Try 135341
 jobs:
-  imlib2:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  spoken:
+    runs-on: windows-2022
+    timeout-minutes: 30
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
       - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          set -e
-          git ls-remote https://github.com/qt/qtbase.git refs/tags/v6.8.3 'refs/tags/v6.8.3^{}'
-          git clone -q --depth 1 --branch v6.8.3 --filter=blob:none --no-checkout https://github.com/qt/qtbase.git qtbase
-          cd qtbase
-          git rev-parse HEAD
-          git ls-tree --name-only HEAD LICENSES/
-          mkdir -p ../out
-          git show HEAD:LICENSES/Imlib2.txt > ../out/Imlib2.txt
-          sha256sum ../out/Imlib2.txt
-          cat ../out/Imlib2.txt
+          gh run download 52064276841 -n installer -D out/release
+          gh run download 52064276841 -n helper -D out/helper
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          python desktop/SZChat/windows/try/spoken.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with: { name: imlib2, path: out, retention-days: 3 }
+        if: always()
+        with: { name: shots-spoken, path: shots, retention-days: 3 }
