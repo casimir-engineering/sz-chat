@@ -306,7 +306,7 @@ void ChatWindow::State::renderDevices() {
 	const auto friends = str(obj(devices, "add"), "friends_id");
 	if (!friends.isEmpty()) {
 		rows->addWidget(label(tr("Link another device"), u"section"_q));
-		rows->addWidget(label(tr("On your other device, open SZ Chat and choose Use my existing profile, or Link a device on iPhone. Enter this Friends ID there, then approve the device here."),
+		rows->addWidget(label(tr("On your other device, open SZ Chat and go to Devices. On phones and tablets it is in Settings. Choose Use my existing profile, or Link a device on iPhone or iPad. Enter this Friends ID there, then approve the device here."),
 			u"meta"_q, true));
 		const auto line = new QWidget();
 		const auto place = new QHBoxLayout(line);
@@ -390,7 +390,7 @@ void ChatWindow::State::renderJoin() {
 	steps->addWidget(label(state == u"waiting" || state == u"checking" || state == u"wrong_code" || state == u"not_reached"
 		? tr("Approve this Mac") : state == u"joined" ? tr("This Mac now uses your profile")
 		: title.isEmpty() ? tr("Use your existing profile") : title, u"title"_q, true));
-	const auto message = state == u"idle" ? tr("Enter the Friends ID from your other device.")
+	const auto message = state == u"idle" ? tr("Enter the Friends ID from your other device. Android calls it your username.")
 		: state == u"waiting" || state == u"wrong_code" || state == u"not_reached"
 			? tr("Open Devices in SZ Chat on your other device and choose Approve. Then enter the code it shows.")
 		: state == u"checking" ? tr("Checking the code…")
