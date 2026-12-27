@@ -127,6 +127,23 @@ private const val SCREEN_VERTEX = """
     }
 """
 
+// Camera2 turns the texture upright and mirrors the front camera. The encoder needs the sensor's own
+// picture, as it gets it without the filter: video_rotation tells the receiver how to turn it. Keep only
+// the part of the buffer that is used, whatever turn and mirroring this device applied.
+internal fun sensorPicture(matrix: FloatArray) {
+    val left = matrix[12] + minOf(0f, matrix[0]) + minOf(0f, matrix[4])
+    val right = matrix[12] + maxOf(0f, matrix[0]) + maxOf(0f, matrix[4])
+    val top = matrix[13] + minOf(0f, matrix[1]) + minOf(0f, matrix[5])
+    val bottom = matrix[13] + maxOf(0f, matrix[1]) + maxOf(0f, matrix[5])
+    matrix.fill(0f)
+    matrix[0] = right - left
+    matrix[5] = top - bottom // OpenGL counts rows from the bottom.
+    matrix[10] = 1f
+    matrix[12] = left
+    matrix[13] = bottom
+    matrix[15] = 1f
+}
+
 // Camera2 and MediaProjection surfaces. No bitmap readback, capture storage
 // or CPU pixel copies. All callbacks and teardown run on the publisher thread.
 internal class VideoFilter(
@@ -297,6 +314,7 @@ internal class VideoFilter(
         source.updateTexImage() // Always take the most recent frame.
         if (paused) return // Drain the camera surface without feeding the encoder.
         source.getTransformMatrix(matrix)
+        if (!screen) sensorPicture(matrix)
         GL.glUniformMatrix4fv(transform, 1, false, matrix, 0)
         val now = SystemClock.elapsedRealtime()
         strength.sample(now, tier)
