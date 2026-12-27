@@ -61,6 +61,8 @@ def handle(action):
         app.finish(action, "sent")
     elif action.text.startswith("why"):
         app.finish(action, "failed")
+    else:
+        time.sleep(3600)  # Returning would say that it was sent.
 
 
 app = Connector.open(work / "demo")
@@ -84,14 +86,16 @@ WAITING = "Waiting for connection…"
 screen.chat("Weekend")
 must("members line after:", until(lambda: "8 members" in names(), 40))
 shot("group")
-for state in ("starting", "ok", "down", "ok"):
-    app.link(state)
-    if state == "ok":
-        must("back after:", until(lambda: "8 members" in names() and WAITING not in names(), 60))
-    else:
-        must(state + " after:", until(lambda: WAITING in names() and "8 members" not in names(), 60))
-    time.sleep(1)
-    shot("group-" + state)
+# For the first minute it is no news, as long as nothing of one's own waits.
+app.link("starting")
+time.sleep(20)
+must("quiet for now:", "8 members" in names() and WAITING not in names())
+must("starting after 20 s and:", until(lambda: WAITING in names() and "8 members" not in names(), 100))
+time.sleep(1)
+shot("group-starting")
+app.link("ok")
+must("back after:", until(lambda: "8 members" in names() and WAITING not in names(), 60))
+shot("group-ok")
 
 screen.chat("Max")
 find(text="Hello you", seconds=40)
@@ -101,6 +105,13 @@ for text in ("fine one", "why one", "hold one", "hold two"):
     keyboard.send_keys("{ENTER}")
     time.sleep(4)
 shot("sent")
+app.link("down")
+must("own message waits, no connection after:", until(lambda: WAITING in names(), 40))
+time.sleep(1)
+shot("max-down")
+app.link("ok")
+must("Max back after:", until(lambda: WAITING not in names(), 60))
+shot("max-ok")
 
 
 def question(name, expected, forbidden=()):
@@ -116,7 +127,9 @@ def names_all():
 
 
 def cancel():
-    [p for w in screen.windows() for p in w.descendants(control_type="Button") if p.element_info.name == "Cancel" and p.is_visible()][-1].click_input()
+    # Not the one of the bar below, while messages are selected.
+    [p for w in screen.windows() for p in w.descendants(control_type="Button") if p.element_info.name == "Cancel" and p.is_visible()
+     and not (p.element_info.automation_id or "").endswith("stopPicking")][-1].click_input()
     time.sleep(1)
 
 
