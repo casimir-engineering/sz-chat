@@ -21,6 +21,11 @@ use noq_proto::RttEstimator;
 /// the nearest relay and a public path across a city take tens).
 pub const NEAR_RTT: Duration = Duration::from_millis(10);
 
+/// A near path's window gets no smaller than this while a call runs. The call sets its own rate by what waits in the
+/// line, and files give way to it (`stream.rs`, `Beside`); CUBIC would take the packets Wi-Fi loses now and then for a
+/// full line and let pictures wait here. Enough for 8 Mbit/s over 60 ms.
+const CALL_WINDOW: u64 = 64 * 1024;
+
 /// The factory a connection's paths build their controllers with. `far`: every path is far whatever its round trip
 /// (a phone's cellular endpoint).
 #[derive(Debug)]
@@ -79,6 +84,13 @@ fn forced() -> Option<bool> {
 }
 
 impl Both {
+    fn floor(&self) -> u64 {
+        if self.near && crate::beside_call() {
+            CALL_WINDOW
+        } else {
+            0
+        }
+    }
     fn active(&self) -> &dyn Controller {
         if forced().unwrap_or(self.near) {
             self.cubic.as_ref()
@@ -151,11 +163,13 @@ impl Controller for Both {
     }
 
     fn window(&self) -> u64 {
-        self.active().window()
+        self.active().window().max(self.floor())
     }
 
     fn metrics(&self) -> ControllerMetrics {
-        self.active().metrics()
+        let mut metrics = self.active().metrics();
+        metrics.congestion_window = metrics.congestion_window.max(self.floor());
+        metrics
     }
 
     fn clone_box(&self) -> Box<dyn Controller> {

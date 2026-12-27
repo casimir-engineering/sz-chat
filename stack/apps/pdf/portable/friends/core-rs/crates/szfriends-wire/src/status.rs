@@ -41,6 +41,8 @@ pub mod inner {
     pub const GROUP_LEVEL: u8 = 16;
     /// What this device's app shows (`shows`).
     pub const SHOWS: u8 = 17;
+    /// The oldest SZ Chat release (Android) whose messages this app reads, a big-endian u32; left out when it reads all.
+    pub const SZCHAT_READS_FROM: u8 = 18;
 }
 
 /// `flags` bits.
@@ -167,6 +169,8 @@ pub struct Status {
     pub endpoint: Option<[u8; 32]>,
     pub endpoint_addrs: Vec<SocketAddr>,
     pub szchat_release: Option<[u32; 2]>,
+    /// The oldest release whose messages it reads; 0: all.
+    pub szchat_reads_from: u32,
     /// What this device's app shows ([`shows`]); an older one says nothing.
     pub shows: u32,
     pub group_devices: Option<[u8; 8]>,
@@ -271,6 +275,9 @@ impl Status {
             builds[4..].copy_from_slice(&mac.to_be_bytes());
             put(inner::SZCHAT_RELEASE, &builds);
         }
+        if self.szchat_reads_from != 0 {
+            put(inner::SZCHAT_READS_FROM, &self.szchat_reads_from.to_be_bytes());
+        }
         if let Some(devices) = &self.group_devices {
             put(inner::GROUP_DEVICES, devices);
         }
@@ -361,6 +368,9 @@ impl Status {
                 inner::GROUP_DEVICES => status.group_devices = Some(eight()?),
                 inner::GROUP_LEVEL => status.group_level = Some(<[u8; 1]>::try_from(value).map_err(|_| bad())?[0]),
                 inner::SHOWS => status.shows = u32::from_be_bytes(value.try_into().map_err(|_| bad())?),
+                inner::SZCHAT_READS_FROM => {
+                    status.szchat_reads_from = u32::from_be_bytes(value.try_into().map_err(|_| bad())?)
+                }
                 inner::ENDPOINT_ADDRS => status.endpoint_addrs = endpoint_addrs(value).ok_or_else(bad)?,
                 _ => {}
             }

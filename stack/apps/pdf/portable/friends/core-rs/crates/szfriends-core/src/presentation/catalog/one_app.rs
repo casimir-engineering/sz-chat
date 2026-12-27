@@ -37,7 +37,7 @@ pub(super) const ONE_APP: &[(&str, &str)] = &[
     ("id.confirmed.one_app", "ID confirmed"),
     ("id.unavailable.one_app", "{apps} can’t open your identity on this device, so nobody can reach you here. Reset {apps} in Settings to start again."),
     ("banner.identity_unavailable.one_app", "{apps} can’t open your identity on this device, so nobody can reach you here until you reset {apps}."),
-    ("banner.update_online.one_app", "Update {apps} to go online. Friends nearby still work."),
+    ("banner.update_online.one_app", "Update {apps} to keep writing with your friends."),
     ("banner.update_store.one_app", "A newer version of {apps} was used here. Update {apps} to go on."),
     ("notify.background.title.one_app", "{apps} is reachable"),
     ("notify.background.restart.title.one_app", "{apps} stopped when your device restarted"),

@@ -125,11 +125,15 @@ impl Room {
         let mut common = 7;
         let mut union = 0;
         let mut guests = Vec::new();
+        // No guest can show pictures, and each of them said so.
+        let (mut refused, mut legs) = (Some(true), 0);
         for (link, leg) in &mut self.legs {
             let call = &mut leg.call;
             if call.phase != Phase::Active {
                 continue;
             }
+            refused = refused.and_then(|all| Some(all && call.video.refused(stage.enc)?));
+            legs += 1;
             if let Some(mask) = call.video.conference_decoders() {
                 common &= mask;
                 union |= mask;
@@ -329,6 +333,7 @@ impl Room {
             }
         }
         out["video_ready"] = json!(encoder != 0 || receiving != 0);
+        out["video_refused"] = json!(legs > 0 && stage.enc != 0 && refused == Some(true));
         out["video_send_codec"] = json!(name(encoder));
         out["video_receive_codec"] = json!(name(receiving));
         if receiving == 0 {

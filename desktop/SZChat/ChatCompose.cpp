@@ -77,6 +77,46 @@ bool ChatUi::pictureFile(const QString &path) {
 	return known.contains(QFileInfo(path).suffix().toLower());
 }
 
+QWidget *ChatWindow::State::buildNoticeLine() {
+	noticeLine = panel(u"noticeLine"_q);
+	const auto row = new QHBoxLayout(noticeLine);
+	row->setContentsMargins(st::margin, st::gap, st::inset, st::gap);
+	row->setSpacing(st::gap);
+	noticeWords = ChatHide::personal(label({}, u"name"_q, true));
+	row->addWidget(noticeWords, 1);
+	noticeUpdate = control(u"updateFromChat"_q, tr("Update"), [this] { updateNow(); }, true);
+	row->addWidget(noticeUpdate);
+	noticeLine->hide();
+	return noticeLine;
+}
+
+void ChatWindow::State::refreshNoticeLine() {
+	const auto banner = obj(conversation, "banner");
+	const auto text = legible(str(banner, "text"));
+	noticeWords->setText(text);
+	noticeUpdate->setVisible(str(banner, "kind") == u"update_required" && w->findChild<QPushButton*>(u"appUpdate"_q));
+	noticeLine->setVisible(online && !text.isEmpty());
+}
+
+QWidget *ChatWindow::State::updateCard() {
+	const auto card = panel(u"card"_q);
+	const auto box = new QVBoxLayout(card);
+	box->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
+	box->setSpacing(st::gap);
+	box->addWidget(label(legible(str(obj(inbox, "banner"), "text")), u"name"_q, true));
+	if (w->findChild<QPushButton*>(u"appUpdate"_q)) {
+		box->addWidget(control(u"updateFromList"_q, tr("Update"), [this] { updateNow(); }, true), 0, Qt::AlignLeft);
+	}
+	return card;
+}
+
+// The page shows how far it is, and has the button that installs the version once it is there.
+void ChatWindow::State::updateNow() {
+	profile();
+	const auto button = w->findChild<QPushButton*>(u"appUpdate"_q);
+	if (button && button->isEnabled()) button->click();
+}
+
 void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 	forgetOldFiles();
 	writer = panel();
@@ -84,6 +124,7 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 	written->setContentsMargins(0, 0, 0, 0);
 	written->setSpacing(0);
 	chat->addWidget(buildCompareLine());
+	chat->addWidget(buildNoticeLine());
 	chat->addWidget(writer);
 	extraBar = panel();
 	extraBar->setObjectName(u"extraBar"_q);
@@ -281,6 +322,7 @@ void ChatWindow::State::refreshExtras() {
 void ChatWindow::State::refreshComposer() {
 	if (!draftAccount.isEmpty()) draftTimer.start();
 	refreshCompareLine();
+	refreshNoticeLine();
 	// A linked app sends the signs as they are, unless it says otherwise.
 	composer->useStyles(!linkedChat() || channelChat() || can("format"));
 	const auto entry = obj(conversation, "composer");

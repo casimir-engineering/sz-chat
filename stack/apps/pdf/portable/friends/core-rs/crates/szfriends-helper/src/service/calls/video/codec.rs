@@ -86,7 +86,7 @@ impl Format {
             && v["video_height"].as_u64() == Some(self.height.into())
     }
     pub fn validate(codec: Codec, data: &[u8], prior: Option<Self>) -> Option<Self> {
-        if data.len() < 5 || data.len() > super::MAX {
+        if data.len() < 5 || data.len() > super::BIG {
             return None;
         }
         let dimensions = match codec {

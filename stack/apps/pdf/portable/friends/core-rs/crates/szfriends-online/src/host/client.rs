@@ -769,6 +769,9 @@ impl HostClient {
         self.refusals = 0;
         (self.not_before, self.resumes) = (0.0, 0.0);
         let verified = self.verifies(message, &welcome_body(&self.pending_id, message));
+        if verified {
+            self.outcomes.push(HostOutcome::UpdateRequired(message["update_required"] == true));
+        }
         // A list carries its own signature, so it is offered whether or not the welcome verified.
         if self.offer_list(message.get("host_list")) {
             return;

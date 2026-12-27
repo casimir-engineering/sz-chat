@@ -37,6 +37,9 @@ impl State {
         let lost = std::mem::take(&mut old.in_flight);
         let _ = self.store.apply_outbox_events(&lost, szfriends_core::store::OutboxEvent::SessionLost);
         let Some(new) = self.sessions.map.get_mut(&head) else { return false };
+        if let (true, Some(h)) = (group.lanes.is_member(head), new.channel.handshake_hash().copied()) {
+            group.lanes.led_by_member(new.channel.is_initiator(), |i| lane_token(&h, i));
+        }
         new.conversation = conversation.clone();
         new.meta.adopted = adopted;
         new.other_acks.extend(other_acks);

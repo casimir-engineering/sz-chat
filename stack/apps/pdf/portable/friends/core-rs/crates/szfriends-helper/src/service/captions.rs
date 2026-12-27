@@ -18,17 +18,20 @@ pub(super) fn offered_at(frame: &Frame) -> Option<f64> {
     frame.integer(tag::SENT_AT).map(|ms| ms as f64 / 1000.0)
 }
 
-/// What came with a friend's file, once its offer is recorded.
-pub(super) fn keep(store: &mut Store, conversation: &str, wire: &str, frame: &Frame) {
+/// What came with a friend's file, once its offer is recorded. False: the store could not write it, so the offer is not
+/// confirmed and comes again with its words.
+pub(super) fn keep(store: &mut Store, conversation: &str, wire: &str, frame: &Frame) -> bool {
     let album = frame.get(tag::ALBUM).zip(frame.integer(tag::SENT_AT)).and_then(|(f, at)| Place::read(f, at));
     let file = File { caption: frame.text(tag::TEXT).map(str::to_owned), album };
     if file == File::default() {
-        return;
+        return true;
     }
     let quoted = frame.get(tag::QUOTE).map(hex::encode);
     if let Err(error) = store.set_file(conversation, wire, &file, None, quoted.as_deref()) {
         log!("what came with a file was not kept: {error}");
+        return !error.not_written();
     }
+    true
 }
 
 impl State {

@@ -43,6 +43,11 @@ final class DesktopCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             output.setSampleBufferDelegate(self, queue:queue)
             guard camera.canAddOutput(output) else { fail(); return }
             camera.addOutput(output)
+            // The others see the picture as it is. Only one's own preview is a mirror.
+            if let link = output.connection(with:.video), link.isVideoMirroringSupported {
+                link.automaticallyAdjustsVideoMirroring = false
+                link.isVideoMirrored = false
+            }
             videoOutput = output
             let metadata = AVCaptureMetadataOutput()
             if camera.canAddOutput(metadata) {
@@ -81,7 +86,7 @@ final class DesktopCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         previewTime = now
         let source = CIImage(cvPixelBuffer:image)
         let scale = min(1,320/max(source.extent.width, source.extent.height))
-        let scaled = source.transformed(by:CGAffineTransform(scaleX:scale, y:scale))
+        let scaled = source.transformed(by:CGAffineTransform(scaleX:-scale, y:scale))
         let thumbnail = previewContext.createCGImage(scaled,from:scaled.extent)
         DispatchQueue.main.async { [weak self] in
             if let thumbnail { self?.preview?(thumbnail) }

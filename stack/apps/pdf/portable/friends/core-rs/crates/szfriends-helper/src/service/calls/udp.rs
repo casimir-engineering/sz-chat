@@ -2,8 +2,8 @@
 //! datagrams of the iroh connection the session runs on, on whichever path that takes. Two independent random keys,
 //! exchanged inside IK after consent. Only the port can be proposed, never an address (0: iroh's datagrams). Require
 //! a fresh authenticated echo before sending audio. No rendezvous, TURN or DNS of its own.
-use crate::nearby::stream::Datagrams;
 use super::{media::Media, video};
+use crate::nearby::stream::Datagrams;
 use chacha20poly1305::{
     aead::{Aead, Payload},
     ChaCha20Poly1305, KeyInit, Nonce,
@@ -20,6 +20,9 @@ const AUDIO: u8 = 3;
 const VIDEO: u8 = 4;
 const VIDEO2: u8 = 5;
 const TILE: u8 = 6;
+/// What came, and what is missed (`video/repair.rs`); older versions skip it, and pictures with their time.
+const SAID: u8 = 7;
+const VIDEO3: u8 = 8;
 const MTU: usize = 1200;
 enum Carrier {
     Socket(UdpSocket),
@@ -30,6 +33,12 @@ impl Carrier {
         match self {
             Self::Socket(socket) => socket.send(packet).is_ok(),
             Self::Iroh(datagrams) => (datagrams.send)(packet),
+        }
+    }
+    fn waiting(&self) -> usize {
+        match self {
+            Self::Socket(_) => 0,
+            Self::Iroh(datagrams) => (datagrams.waiting)(),
         }
     }
     /// Which of the connection's ways is in use.
@@ -104,7 +113,12 @@ pub(super) struct Path {
     rx: Option<Zeroizing<[u8; 32]>>,
     counter: u64,
     top: u64,
-    seen: u64,
+    seen: u128,
+    /// So many packets came, and so many bytes.
+    got: u64,
+    bytes: u64,
+    /// When the other side last said what came: then lost pictures go again beside the stream.
+    said: Option<Instant>,
     /// Probes still without an echo, the oldest first: on a long line several are under way at once.
     probes: VecDeque<(Instant, u64, Option<String>)>,
     probed: Option<Instant>,
@@ -141,6 +155,9 @@ impl Path {
             counter: 0,
             top: 0,
             seen: 0,
+            got: 0,
+            bytes: 0,
+            said: None,
             probes: VecDeque::new(),
             probed: None,
             trips: Trips::default(),
@@ -189,6 +206,7 @@ impl Path {
         if reached {
             self.rx = Some(Zeroizing::new(offer[2..].try_into().unwrap()));
             (self.top, self.seen) = (0, 0);
+            (self.got, self.bytes, self.said) = (0, 0, None);
             self.confirmed = None;
             self.trips = Trips::default();
             self.again.clear();
@@ -210,7 +228,18 @@ impl Path {
     }
     /// Whether pictures go beside the stream too.
     pub fn pictures(&self) -> bool {
-        self.ready() && self.near.is_some_and(|t| t.elapsed() < Duration::from_millis(650))
+        self.ready() && (self.answers() || self.near.is_some_and(|t| t.elapsed() < Duration::from_millis(650)))
+    }
+    /// Whether so much waits here for the line that sound would wait behind more pictures.
+    pub fn waits(&self) -> bool {
+        self.carrier.waiting() > 16 * 1024
+    }
+    fn answers(&self) -> bool {
+        self.said.is_some_and(|t| t.elapsed() < Duration::from_millis(1200))
+    }
+    /// How long there and back takes now.
+    fn round(&self) -> Duration {
+        self.trips.last.iter().rev().take(3).map(|(took, _)| *took).min().unwrap_or(Duration::from_millis(80))
     }
     fn sound(&self) -> bool {
         self.ready() || matches!(self.carrier, Carrier::Iroh(_)) && self.echoed()
@@ -226,8 +255,9 @@ impl Path {
         if (2..=100).contains(&loss) {
             self.lost = Some(Instant::now());
         }
-        let stays = matches!(self.carrier, Carrier::Iroh(_)) && self.sound_alone();
-        if !(15..=100).contains(&loss) || !self.ready() || stays {
+        let iroh = matches!(self.carrier, Carrier::Iroh(_));
+        let stays = iroh && self.sound_alone();
+        if !(15..=100).contains(&loss) || !self.ready() || stays || (iroh && self.answers()) {
             return false;
         }
         let now = Instant::now();
@@ -261,20 +291,22 @@ impl Path {
         }
         let n = u64::from_be_bytes(b[..8].try_into().ok()?);
         let offset = self.top.saturating_sub(n);
-        if offset >= 64 || (n <= self.top && self.seen & (1 << offset) != 0) {
+        if offset >= 128 || (n <= self.top && self.seen & (1 << offset) != 0) {
             return None;
         }
         let nonce = u128::from(n).to_be_bytes();
         let cipher = ChaCha20Poly1305::new_from_slice(self.rx.as_ref()?.as_ref()).ok()?;
         let p = cipher.decrypt(Nonce::from_slice(&nonce[4..]), Payload { msg: &b[8..], aad: &self.id }).ok()?;
         if n > self.top {
-            self.seen <<= (n - self.top).min(63);
-            if n - self.top >= 64 {
+            self.seen <<= (n - self.top).min(127);
+            if n - self.top >= 128 {
                 self.seen = 0;
             }
             self.top = n;
         }
         self.seen |= 1 << offset;
+        self.got += 1;
+        self.bytes += b.len() as u64;
         Some((n, p))
     }
     fn send(&mut self, kind: u8, data: &[u8]) -> bool {
@@ -284,8 +316,12 @@ impl Path {
         self.sound() && self.send(AUDIO, p)
     }
     /// `small`: a low rate, which may go twice where packets are lost and the line has room.
-    pub fn video(&mut self, p: &[u8], v2: bool, small: bool) -> bool {
-        let kind = if v2 { VIDEO2 } else { VIDEO };
+    pub fn video(&mut self, p: &[u8], step: u8, small: bool) -> bool {
+        let kind = match step {
+            video::FRAME3 => return self.pictures() && self.send(VIDEO3, p),
+            video::FRAME2 => VIDEO2,
+            _ => VIDEO,
+        };
         let sent = self.pictures() && self.send(kind, p);
         let losing = self.lost.is_some_and(|at| at.elapsed() < Duration::from_secs(15));
         if sent && small && losing && self.crowded() == Some(false) && self.again.len() < 64 {
@@ -314,11 +350,11 @@ impl Path {
         // One spare byte exposes truncation. A bounded receive burst drains two video polls
         // plus voice and path control, even when the UI missed a poll.
         let mut b = [0; MTU + 1];
-        for _ in 0..36 {
+        for _ in 0..300 {
             let Some(len) = self.carrier.receive(&mut b) else { break };
             let Some((n, p)) = self.open(&b[..len]) else { continue };
             self.alive = Some(Instant::now());
-            came |= !matches!(p[0], PROBE | ECHO);
+            came |= !matches!(p[0], PROBE | ECHO | SAID);
             match p[0] {
                 PROBE if p.len() == 1 => {
                     self.send(ECHO, &n.to_be_bytes());
@@ -339,8 +375,18 @@ impl Path {
                 AUDIO => media.receive(&p[1..]),
                 TILE => pictures.receive(video::TILE, &p[1..], true),
                 VIDEO => pictures.receive(video::FRAME, &p[1..], true),
+                VIDEO3 => pictures.receive(video::FRAME3, &p[1..], true),
+                SAID => {
+                    self.said = Some(Instant::now());
+                    pictures.heard(&p[1..], self.round());
+                }
                 VIDEO2 => pictures.receive(video::FRAME2, &p[1..], true),
                 _ => {}
+            }
+        }
+        if self.echoed() {
+            if let Some(said) = pictures.say(self.top, self.got, self.bytes, self.round()) {
+                self.send(SAID, &said);
             }
         }
         if self.probed.is_none_or(|t| t.elapsed() >= Duration::from_millis(240)) {

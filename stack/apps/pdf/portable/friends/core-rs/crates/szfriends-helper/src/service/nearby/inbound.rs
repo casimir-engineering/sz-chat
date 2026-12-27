@@ -433,7 +433,9 @@ impl State {
         let conversation = person.conversation_id.clone();
         let transfer = self.store.transfer(wire).ok().flatten().filter(|t| t.conversation_id == conversation);
         if transfer.is_some() {
-            self.cancelled(&conversation, wire, reason);
+            if !self.cancelled(&conversation, wire, reason) {
+                return;
+            }
         } else if person.relation == Relation::IncomingRequest {
             // They withdrew their request; either side may ask again later. Acknowledged before their session ends.
             person.relation = Relation::Removed;

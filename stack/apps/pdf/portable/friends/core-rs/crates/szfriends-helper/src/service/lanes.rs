@@ -186,9 +186,10 @@ impl State {
         }
         let route = session.meta.race_route(channel);
         let mut lanes = LaneGroup::new(id, identity, channel.is_initiator(), route, |i| lane_token(&h, i));
-        if device.is_some() {
-            lanes.admit_crossed_lanes();
-        }
+        // Two phones open their Bluetooth lane at the same moment. Each refused the other's for its own on the way, so
+        // neither stood, and with links that take seconds to open it went on so (2026-12-27). Now both are taken and
+        // the one of `crossed_lane` closes.
+        lanes.admit_crossed_lanes();
         let group =
             Group { lanes, dialed: HashMap::new(), device, used_at: HashMap::new(), copy_lanes: Default::default() };
         self.sessions.groups.by_head.insert(id, group);
@@ -217,10 +218,15 @@ impl State {
             let route = session.meta.race_route(&session.channel);
             // A member came up on a one-lane route (Bluetooth) while this lane was dialed: the older live one stays.
             let taken = |group: &Group| {
-                szfriends_core::session::lanes::one_lane_only(route) && group.lanes.live_on(route, id).is_some()
+                szfriends_core::session::lanes::one_lane_only(route)
+                    && (group.lanes.live_on(route, id))
+                        .is_some_and(|other| group.device.is_some() || group.lanes.is_own_link(other))
             };
             match self.sessions.groups.by_head.get_mut(&head) {
-                Some(group) if fast && !taken(group) => group.lanes.lane_up(id),
+                Some(group) if fast && !taken(group) => {
+                    group.lanes.lane_up(id);
+                    self.crossed_lane(head, route);
+                }
                 Some(_) if fast => {
                     log!("lane #{id} closes: #{head}'s group already has a live {route} link");
                     self.close(id, CloseReason::Normal);
@@ -254,6 +260,7 @@ impl State {
                 if let Some(group) = self.sessions.groups.by_head.get_mut(&head) {
                     group.lanes.lane_up(id);
                 }
+                self.crossed_lane(head, route);
             }
             Err(refusal) => {
                 log!("lane refused: {refusal:?}");
@@ -261,6 +268,17 @@ impl State {
             }
         }
         true
+    }
+
+    /// Both sides opened a lane on a one-lane route at once and both are live here: the side with the higher identity
+    /// key closes its own, so both keep the same one. A peer from before refused ours already, and theirs stands.
+    fn crossed_lane(&mut self, head: u64, route: RouteMethod) {
+        let Some(group) = self.sessions.groups.by_head.get(&head).filter(|g| g.device.is_none()) else { return };
+        let Some((ours, theirs)) = group.lanes.crossed_on(route) else { return };
+        if self.identity.public_key() > *group.lanes.identity() {
+            log!("lanes #{ours} and #{theirs} on {route} were opened at once: ours closes");
+            self.close(ours, CloseReason::Normal);
+        }
     }
 
     /// A session ended: a lane or member leaves its group and its blocks go back to the others; a first session hands

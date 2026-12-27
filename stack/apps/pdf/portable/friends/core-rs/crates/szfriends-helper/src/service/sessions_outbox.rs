@@ -69,6 +69,10 @@ impl State {
             });
         }
         self.note_changes(id);
+        let behind = self.sessions.map.get(&id).and_then(|s| s.channel.remote_identity()).is_some_and(|device| {
+            let oldest = crate::service::routes::oldest_friend();
+            szfriends_core::store::releases::before(self.store.connection(), device, oldest)
+        });
         let mut needs_group_link = false;
         let mut groups_sent = 0;
         let mut more_waits = false;
@@ -86,6 +90,10 @@ impl State {
             }
             let message = matches!(entry.kind, OutboxKind::Message | OutboxKind::Group | OutboxKind::Change);
             let small = message || entry.kind == OutboxKind::Offer;
+            // Their app could not read it: it waits until they have updated (`learn_releases`).
+            if small && behind {
+                continue;
+            }
             if message && (new_room == 0 || room == 0 && imports.contains(&entry.entry_id)) {
                 more_waits = true;
                 continue;

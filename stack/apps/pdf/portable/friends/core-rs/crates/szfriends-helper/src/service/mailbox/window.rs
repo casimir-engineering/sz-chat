@@ -127,7 +127,8 @@ impl Mailbox {
                 if cursor == 0 || last {
                     // Commit cancellation eligibility BEFORE handing the final chunk to the socket thread.
                     let id = &self.outgoing.as_ref()?.entry.entry_id;
-                    state.store.mark_mailbox_write(id, last).ok()?;
+                    let marked = state.store.mark_mailbox_write(id, last);
+                    marked.inspect_err(|e| crate::log!("mailbox: a chunk was not sent, the store refused: {e}")).ok()?;
                     state.changed();
                 }
             }
@@ -153,6 +154,9 @@ impl Mailbox {
         let mut next = self.window.pending.back()?.clone();
         let put = next["type"] == "mailbox_put";
         if !put && next["type"] != "mailbox_get" || self.window.allowance() == 0 {
+            return None;
+        }
+        if put && self.message_waits() {
             return None;
         }
         // Withdrawn, or on its way over a live session: said once, when what is out is answered.

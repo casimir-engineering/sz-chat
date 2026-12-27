@@ -22,6 +22,13 @@ impl SecureChannel {
         }
     }
 
+    /// Ends the session as a broken link does, and nothing that still waited to be written goes.
+    pub fn drop_unsent(&mut self) {
+        self.transmit.clear();
+        self.terminate(Some(SessionError::StreamClosed), None);
+        self.transmit.clear();
+    }
+
     pub fn close(&mut self, now: Duration) {
         self.close_with_reason(CloseReason::Normal, now);
     }

@@ -4,7 +4,7 @@
 //! one carries a conversation is `nearby/links.rs`; what each frame does is `nearby/inbound.rs` and `transfers.rs`.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use szfriends_core::session::{monotonic_now, transfer_liveness, ChunkReceiver, Event, SecureChannel};
 use szfriends_core::store::sync_records::Picture as StoredPicture;
@@ -54,6 +54,9 @@ pub struct Sessions {
     pub groups: super::lanes::Groups,
     /// A friend's offers, by transfer id: the identity of their device that sent each (ADR 0016), this run only.
     pub offer_devices: HashMap<String, [u8; 32]>,
+    /// When small files that wait were last looked for (small_files.rs).
+    #[cfg(feature = "online")]
+    pub small_files_looked: Option<std::time::Instant>,
     /// What the receivers of our files on their way have safely stored (`blocks.rs`).
     pub(super) stored_there: HashMap<String, super::blocks::StoredThere>,
     /// Friends' files whose preview is acknowledged after the file (`thumbnails.rs`).
@@ -62,6 +65,11 @@ pub struct Sessions {
     pub(super) offer_acks: HashSet<String>,
     /// Files a device asked for in vain, and when its session was closed for it (`blocks.rs`, `asked_in_vain`).
     pub(super) in_vain: HashMap<([u8; 32], String), Instant>,
+    /// Sessions with writes that wait for the open store batch to commit (`flush_writes`).
+    flush_later: HashSet<u64>,
+    /// While the store refuses what friends bring: how often in a row, and when their sessions are heard again.
+    refused: u32,
+    refused_until: Option<Instant>,
     next: u64,
 }
 
@@ -394,7 +402,9 @@ impl State {
         // What a friend's session brings now is handled in one store batch (ADR 0018 § 9.3: offers, answers, files),
         // committed before that session sends. Joining, our own devices' sync and strangers' sessions keep one
         // transaction per write.
-        let mut batched = self.batches_files(id) && self.store.begin_batch().is_ok();
+        let friend = self.batches_files(id);
+        let waits = friend && self.store_refuses();
+        let mut batched = friend && !waits && self.store.begin_batch().is_ok();
         if let Some(s) = self.sessions.map.get_mut(&id) {
             let (keepalive, watch) = transfer_liveness(s.senders.values().map(|o| &o.sender), s.receivers.values());
             let (blocks, owed) = self.block_liveness(id);
@@ -412,7 +422,14 @@ impl State {
             while let Some(write) = (!batched).then(|| s.channel.poll_write()).flatten() {
                 s.link.write(write);
             }
-            let Some(event) = s.channel.poll_event() else { break };
+            // What a call says needs no store.
+            let event = if waits { s.channel.poll_urgent() } else { s.channel.poll_event() };
+            let Some(event) = event else {
+                if waits {
+                    return;
+                }
+                break;
+            };
             if let Event::Frame(frame) = &event {
                 super::meter::count(&self.meter, frame, s.meta.race_route(&s.channel), id, false);
                 // The pieces a HAVE names crossed this session's link: a Bluetooth link paces itself by them.
@@ -446,7 +463,9 @@ impl State {
                 Event::Closed(error) => {
                     // What it committed and queued (its CLOSE among them) leaves before the session is let go.
                     if batched {
-                        self.end_store_batch();
+                        if !self.end_store_batch() {
+                            self.not_kept(id);
+                        }
                         self.flush_writes(id);
                     }
                     self.closed(id, error);
@@ -459,8 +478,9 @@ impl State {
         self.pump(id);
         self.pump_blocks(id);
         self.pump_again(id);
-        if batched {
-            self.end_store_batch();
+        if batched && !self.end_store_batch() {
+            self.not_kept(id);
+            return self.service(id);
         }
         self.trace_transfers(id);
         let Some(s) = self.sessions.map.get_mut(&id) else { return };
@@ -485,13 +505,27 @@ impl State {
     /// Ends the store batch; each file it published is acknowledged now, to the device that offered it. False when
     /// what was written in it is not kept.
     pub(super) fn end_store_batch(&mut self) -> bool {
+        let wrote = self.store.batch_wrote();
         let published = match self.store.end_batch() {
             Ok(published) => published,
             Err(error) => {
                 log!("a store batch did not commit: {error}");
+                let wait = Duration::from_secs(1 << self.sessions.refused.min(5));
+                self.sessions.refused += 1;
+                self.sessions.refused_until = Some(Instant::now() + wait);
+                self.sessions.flush_later.clear();
+                self.changed();
                 return false;
             }
         };
+        if wrote {
+            (self.sessions.refused, self.sessions.refused_until) = (0, None);
+        }
+        if !self.store.in_batch() {
+            for id in std::mem::take(&mut self.sessions.flush_later) {
+                self.flush_writes(id);
+            }
+        }
         for file in published {
             match file.result {
                 Ok(_) => {
@@ -511,8 +545,30 @@ impl State {
         true
     }
 
-    /// Hands a session's queued writes to its link now (parts a group's first session queued on a lane).
+    /// What this session brought was not kept, but some of what it would say already takes it as here: a receipt, an
+    /// answer, what to send next. None of that goes. Every line with that device ends, as if it broke, so that they
+    /// send it all again.
+    fn not_kept(&mut self, id: u64) {
+        let device = self.sessions.map.get(&id).and_then(|s| s.channel.remote_identity().copied());
+        for (other, s) in &mut self.sessions.map {
+            if *other == id || device.is_some() && s.channel.remote_identity() == device.as_ref() {
+                s.channel.drop_unsent();
+            }
+        }
+    }
+
+    /// While the store refuses what friends bring, their sessions wait, unread, longer each time.
+    fn store_refuses(&self) -> bool {
+        self.sessions.refused_until.is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Hands a session's queued writes to its link now (parts a group's first session queued on a lane); in a store
+    /// batch once that committed.
     pub(crate) fn flush_writes(&mut self, id: u64) {
+        if self.store.in_batch() {
+            self.sessions.flush_later.insert(id);
+            return;
+        }
         let Some(s) = self.sessions.map.get_mut(&id) else { return };
         while let Some(write) = s.channel.poll_write() {
             s.link.write(write);

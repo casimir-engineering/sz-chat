@@ -100,6 +100,11 @@ impl State {
                 return None;
             }
         }
+        self.offer_of(&record)
+    }
+
+    /// The offer of one of our files, whatever became of an earlier one.
+    pub(super) fn offer_of(&mut self, record: &szfriends_core::store::TransferRecord) -> Option<(String, Frame)> {
         let mut frame = id_frame(FrameType::Offer, &unhex(&record.transfer_id)?)
             .with(tag::NAME, record.file_name.as_bytes().to_vec())
             .with(tag::SIZE, record.size.to_be_bytes())
@@ -113,15 +118,15 @@ impl State {
             frame = frame.with(tag::FILE_TYPE, kind.as_bytes().to_vec());
         }
         if let Some(id) = self.sessions.live_for(&record.conversation_id) {
-            frame = self.with_tree(id, &record, frame);
+            frame = self.with_tree(id, record, frame);
             // ADR 0029: a copy of a shared folder says which, to a helper that asked for it (bit 12) only.
             let share = self.shares.sent_field(&record.transfer_id).map(|f| f.as_bytes().to_vec());
             if let Some(share) = share.filter(|_| self.sessions.map[&id].channel.shared_folders()) {
                 frame = frame.with(tag::SHARE, share);
             }
         }
-        let frame = self.offer_with_words(&record, frame);
-        Some((record.transfer_id, frame))
+        let frame = self.offer_with_words(record, frame);
+        Some((record.transfer_id.clone(), frame))
     }
 
     /// Answers carry their verdict in the entry's payload.
@@ -190,9 +195,14 @@ impl State {
                 self.store.record_incoming_offer(&wire, conversation, name, file_type, size, &digest, sent_at)
             }
         };
+        if let Err(error) = &recorded {
+            if error.not_written() {
+                return crate::log!("an offer could not be kept, so nothing is answered: {error}");
+            }
+        }
         if recorded.is_ok() {
-            if group.is_none() {
-                captions::keep(&mut self.store, conversation, &wire, frame);
+            if group.is_none() && !captions::keep(&mut self.store, conversation, &wire, frame) {
+                return;
             }
             self.live_path(carrier, conversation, &wire);
             self.offered_tree(id, frame, conversation, &wire);
@@ -359,6 +369,11 @@ impl State {
             if let Some(conversation) = self.conversation_of(id).filter(|_| accepted) {
                 self.not_sent(id, &offer, &conversation);
             }
+            // The answer could not be kept here: without a receipt they say it again.
+            let open = |r: &TransferRecord| r.outgoing && r.state == szfriends_core::store::TransferState::Offered;
+            if self.store.transfer(&offer).map_or(true, |r| r.as_ref().is_some_and(open)) {
+                return self.changed();
+            }
         }
         if let Some(wire) = unhex(&offer) {
             self.send_ack(id, &wire);
@@ -398,6 +413,11 @@ impl State {
         let now = monotonic_now();
         let Some(session) = self.sessions.map.get_mut(&id) else { return };
         let Some(receiver) = session.receivers.get_mut(&offer) else {
+            // The host brought it meanwhile (small_files.rs): what was on its way here still comes.
+            #[cfg(feature = "online")]
+            if self.comes_by_host(&offer, conversation) {
+                return;
+            }
             // Unsolicited: no CHUNK moves before acceptance.
             return self.close(id, CloseReason::ProtocolError);
         };
@@ -440,13 +460,15 @@ impl State {
         self.changed();
     }
 
-    pub fn cancelled(&mut self, conversation: &str, offer: &str, reason: Option<u8>) {
+    /// False: the store could not write it, so it is not confirmed and comes again.
+    pub fn cancelled(&mut self, conversation: &str, offer: &str, reason: Option<u8>) -> bool {
         let failure = match reason {
             Some(CANCELLED) => None,
             Some(LOST) => Some(failure::NOT_WHOLE),
             _ => Some(failure::NOT_ARRIVED),
         };
-        if self.store.peer_cancelled_transfer(offer, conversation, failure).is_ok() {
+        let ended = self.store.peer_cancelled_transfer(offer, conversation, failure);
+        if ended.is_ok() {
             self.sessions.stored_there.remove(offer);
             self.sessions.preview_acks.remove(offer);
             self.sessions.offer_acks.remove(offer);
@@ -458,6 +480,7 @@ impl State {
             }
             self.changed();
         }
+        !ended.is_err_and(|e| e.not_written())
     }
 
     /// The ACK that says a file arrived whole, marked as such: the offer's and its preview's carry the same id.

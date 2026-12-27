@@ -74,6 +74,8 @@ impl std::fmt::Debug for OnlineConfig {
 pub enum OnlineEvent {
     Available(bool),
     Mailbox(Option<serde_json::Value>),
+    /// Whether the host says that this app is too old for it.
+    UpdateRequired(bool),
     /// The host reserved this Friends ID, with its attestation when one checked out (`host::attestation`).
     Reserved(String, Option<crate::host::attestation::Attestation>),
     /// The host would not reserve the Friends ID now, and is asked again.

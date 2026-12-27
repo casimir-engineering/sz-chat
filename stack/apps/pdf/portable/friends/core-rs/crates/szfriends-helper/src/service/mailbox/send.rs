@@ -1,6 +1,7 @@
 //! Resume exactly the same encrypted bytes after a process restart. The only
 //! persistent extra copy at the sender is ciphertext, removed after upload.
 use super::*;
+use crate::service::small_files;
 use szfriends_core::store::{apart, calls, changes, linked, OutboxState};
 use szfriends_identity::Identity;
 
@@ -28,7 +29,9 @@ impl Upload {
 
     pub(super) fn active(&self, state: &State) -> Option<()> {
         let current = state.store.outbox_entry(&self.entry.entry_id).ok()??;
-        if matches!(current.state, OutboxState::Delivered | OutboxState::Failed) {
+        // Their device confirmed the offer of a small file, and not the file.
+        let small = small_files::waits(state.store.connection(), &current);
+        if matches!(current.state, OutboxState::Delivered | OutboxState::Failed) && !small {
             return None;
         }
         let p = state.store.person_with_conversation(&current.conversation_id).ok()??;
@@ -59,7 +62,7 @@ impl Upload {
         }
         if current.kind == OutboxKind::Offer {
             let record = state.store.transfer(current.item_id.as_deref()?).ok()??;
-            if !matches!(record.state, TransferState::Queued | TransferState::Offered) {
+            if !small && !matches!(record.state, TransferState::Queued | TransferState::Offered) {
                 return None;
             }
         }
@@ -178,6 +181,9 @@ impl Mailbox {
         // so it builds its group frame without consulting an unrelated session's capabilities.
         let frame = if entry.kind == OutboxKind::Group {
             state.store.group_frame(entry).ok()?
+        } else if small_files::waits(state.store.connection(), entry) {
+            let record = state.store.transfer(entry.item_id.as_deref()?).ok()??;
+            state.offer_of(&record)?.1
         } else {
             state.frame_for_entry(0, entry, &person)?.1
         };
@@ -234,7 +240,15 @@ impl Mailbox {
         }
         match error {
             "declined" => {
-                if !state.group_refused(&up.entry.entry_id) {
+                // The offer itself was confirmed before: they declined the file, or deleted it.
+                let offered = state.store.outbox_entry(&up.entry.entry_id).ok().flatten();
+                if let Some(e) = offered.filter(|e| e.kind == OutboxKind::Offer && e.state == OutboxState::Delivered) {
+                    let file = e.item_id.as_deref().unwrap_or_default();
+                    if state.store.peer_answered_transfer(file, false, 0, &e.conversation_id).is_err() {
+                        // They had accepted it and stopped it since.
+                        state.cancelled(&e.conversation_id, file, Some(crate::service::transfers::CANCELLED));
+                    }
+                } else if !state.group_refused(&up.entry.entry_id) {
                     let _ = state.store.apply_outbox_event(&up.entry.entry_id, OutboxEvent::Refused);
                 }
                 up.clear();
@@ -270,7 +284,7 @@ impl Mailbox {
                     .apply_outbox_event_from(&entry.entry_id, OutboxEvent::Acknowledged, &entry.conversation_id)
                     .ok()?;
                 if entry.kind == OutboxKind::Offer {
-                    state.store.peer_verified_transfer(entry.item_id.as_deref()?, &entry.conversation_id).ok()?;
+                    state.file_is_there(entry.item_id.as_deref()?, &entry.conversation_id).then_some(())?;
                 }
                 self.rechecks.remove(&entry.entry_id);
                 if let Some(id) = &entry.item_id {
@@ -287,6 +301,11 @@ impl Mailbox {
         }
         if offset >= size || offset % CHUNK as u64 != 0 {
             return None;
+        }
+        if self.message_waits() {
+            let up = self.outgoing.take()?;
+            self.queue.push_back(Job::Send(up.root, up.entry));
+            return Some(());
         }
         let Some(()) = up.active(state) else {
             let cancel = json!({"type":"mailbox_cancel","recipient":begin["recipient"],"id":begin["id"]});

@@ -202,19 +202,20 @@ struct VideoTuning {
             backgroundRadius = screen ? 2.5 : (probe ? 3.8 : 3.6)
             return
         }
-        let budget = min(datagram ? 3200 : 480,max(96,kbps))
+        let budget = min(8000,max(96,kbps))
         self.kbps = budget
-        let tier = [96,160,256,360,480,720,1000,1600,2400,3200].lastIndex(where:{ $0 <= budget }) ?? 0
+        let tier = [96,160,256,360,480,720,1000,1600,2400,3200,4800].lastIndex(where:{ $0 <= budget }) ?? 0
         let edge: Int
         if screen {
-            fps = [2,3,5,6,8,15,15,15,18,24][tier]
-            edge = [960,1280,1280,1280,1440,1920,1920,1920,1920,1920][tier]
+            fps = [2,3,5,6,8,15,15,15,18,24,30][tier]
+            edge = [960,1280,1280,1280,1440,1920,1920,1920,1920,1920,1920][tier]
         } else {
-            fps = [6,8,10,12,15,24,24,24,24,30][tier]
-            edge = [320,960,960,960,1080,1280,1280,1280,1600,1920][tier]
+            fps = [6,8,10,12,15,24,24,24,24,30,30][tier]
+            edge = [320,960,960,960,1080,1280,1280,1280,1600,1920,1920][tier]
         }
-        longest = datagram ? edge : min(edge,768)
-        saturation = [0.16,0.33,0.56,0.69,0.78,0.86,0.95,1,1,1][tier]
-        backgroundRadius = [2.5,2.2,1.8,1.5,1.25,0.9,0,0,0,0][tier]
+        // Other lines carry a smaller picture per message.
+        longest = datagram ? edge : min(edge,1280)
+        saturation = [0.16,0.33,0.56,0.69,0.78,0.86,0.95,1,1,1,1][tier]
+        backgroundRadius = [2.5,2.2,1.8,1.5,1.25,0.9,0,0,0,0,0][tier]
     }
 }

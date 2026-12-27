@@ -11,6 +11,9 @@ impl World {
             HostOutcome::Mailbox(data) => {
                 let _ = self.events.send(OnlineEvent::Mailbox(data));
             }
+            HostOutcome::UpdateRequired(required) => {
+                let _ = self.events.send(OnlineEvent::UpdateRequired(required));
+            }
             HostOutcome::Available(available) => {
                 if available {
                     self.driver.host_available();

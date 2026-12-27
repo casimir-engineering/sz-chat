@@ -497,6 +497,11 @@ private:
 	void comparePage(const QString &ref);
 	QWidget *buildCompareLine();
 	void refreshCompareLine();
+	// The library's word that an update is needed, on this device or the other one.
+	QWidget *buildNoticeLine();
+	void refreshNoticeLine();
+	QWidget *updateCard();
+	void updateNow();
 	struct {
 		bool supported = false;
 		QString token, codeToken;
@@ -1018,6 +1023,9 @@ private:
 	QVBoxLayout *messages = nullptr;
 	QWidget *composerBar = nullptr;
 	QWidget *attachmentBar = nullptr;
+	QWidget *noticeLine = nullptr;
+	QLabel *noticeWords = nullptr;
+	QPushButton *noticeUpdate = nullptr;
 	QCheckBox *attachmentOriginal = nullptr;
 	ChatUi::Elided *attachmentNames = nullptr;
 	QLabel *attachmentNote = nullptr;

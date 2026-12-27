@@ -525,8 +525,19 @@ impl State {
             identity_public_key: Some(self.identity.public_key()),
             received: self.received_folder_facts(),
             notifications: Some(self.notification_facts()),
+            update_need: self.update_need(),
             ..ProfileFacts::default()
         }
+    }
+
+    /// Whether the host no longer serves an app as old as this one.
+    fn update_need(&self) -> szfriends_core::presentation::UpdateNeed {
+        use szfriends_core::presentation::UpdateNeed;
+        #[cfg(feature = "online")]
+        if self.online.as_ref().is_some_and(|online| online.update_required) {
+            return UpdateNeed::Online;
+        }
+        UpdateNeed::None
     }
 
     /// The folder received files go to, for Settings.

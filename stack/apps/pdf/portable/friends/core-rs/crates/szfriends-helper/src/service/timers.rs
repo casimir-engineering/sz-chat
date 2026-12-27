@@ -130,6 +130,8 @@ impl State {
         self.unanswered_messages();
         #[cfg(feature = "online")]
         self.late_messages();
+        #[cfg(feature = "online")]
+        self.late_small_files();
         self.nearby_tick();
         self.rest_tick();
         self.link_tick();
