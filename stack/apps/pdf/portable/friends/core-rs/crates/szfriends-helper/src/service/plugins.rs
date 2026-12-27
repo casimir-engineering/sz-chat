@@ -308,6 +308,13 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
+    // Before this, only the app's own list said whom one can write to first, not a group.
+    if !exists(&tx, "SELECT 1 FROM meta WHERE key='szp.group_start'", [])? {
+        tx.execute("INSERT INTO meta(key,value) VALUES('szp.group_start','1')", []).map_err(internal)?;
+        let again = linked::carries(&["\"start\":true"]);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
+    }
     needs::again(&tx)?;
     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM szp_pending)", [], |r| r.get::<_, bool>(0)).map_err(internal)? {
         return tx.commit().map_err(internal);

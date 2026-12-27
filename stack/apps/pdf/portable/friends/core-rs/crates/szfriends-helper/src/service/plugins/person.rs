@@ -163,6 +163,11 @@ pub(super) fn of_app(state: &mut State, client: u64, app: &App, thread: &str, ch
         }
         details = extra["person"]["details"].clone();
     }
+    // Without a chat, whoever is on the app's own list is called what they are called there.
+    let one = match &member {
+        Some(member) if two.is_none() && !about.me => contacts::find(c, id, thread, member)?,
+        _ => None,
+    };
     let builder = builder_for(state, client);
     let own = media::picture(state, id, &about.picture);
     let mut out = match &two {
@@ -171,7 +176,10 @@ pub(super) fn of_app(state: &mut State, client: u64, app: &App, thread: &str, ch
             json!({"name":chat.title,"self":false,"avatar":builder.linked_avatar(&picture, &chat.id, &chat.title),
                 "conversation_id":chat.id})
         }
-        None => json!({"name":about.name,"self":about.me,"avatar":builder.linked_avatar(&own, &about.name, &about.name)}),
+        None => {
+            let name = one.as_ref().map_or(&about.name, |one| &one.name);
+            json!({"name":name,"self":about.me,"avatar":builder.linked_avatar(&own, name, name)})
+        }
     };
     if chat.group && !about.name.is_empty() && out["name"] != about.name.as_str() {
         out["group_name"] = json!(about.name);
@@ -183,6 +191,9 @@ pub(super) fn of_app(state: &mut State, client: u64, app: &App, thread: &str, ch
     }
     if details.is_array() {
         out["details"] = details;
+    }
+    if let Some(one) = &one {
+        contacts::offer(state, client, app, one, &mut out)?;
     }
     if let Some((thread, _)) = two {
         look_at(state, id, &thread)?;

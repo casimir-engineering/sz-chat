@@ -292,7 +292,7 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
                         line(m, "username", USERNAME).unwrap_or_default(),
                         line(m, "phone", PHONE).unwrap_or_default(),
                         ident(m, "chat").unwrap_or(""),
-                        m["start"] == true && thread == contacts::CONTACTS
+                        m["start"] == true
                     ],
                 )
                 .map_err(internal)?;

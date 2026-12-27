@@ -1629,6 +1629,7 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
             Ok(answer)
         }
         "person" => person::of_app(state, client, &app, &thread, &chat, req),
+        "start_chat" if chat.group => contacts::start(state, &app, &thread, req),
         "react" => {
             can("react")?;
             let row = item_in(state, req, &app, &thread)?;
