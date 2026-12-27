@@ -131,6 +131,30 @@ private:
 
 }
 
+bool ChatWindow::State::handsOn(const QWidget *area) {
+	for (auto one = QApplication::activePopupWidget(); one; one = one->parentWidget()) {
+		if (one == area) return true;
+	}
+	if (QApplication::mouseButtons() == Qt::NoButton) return handsLost = false;
+	// A release that never arrived must not hold up new messages for long.
+	if (handsOff.isActive() && handsSince.elapsed() > 20000) handsLost = true;
+	return !handsLost;
+}
+
+void ChatWindow::State::waitForHands() {
+	if (handsOff.isActive()) return;
+	handsSince.start();
+	handsOff.setInterval(50);
+	handsOff.disconnect(this);
+	handsOff.callOnTimeout(this, [this] {
+		if (dragged || handsOn(list) || handsOn(history)) return;
+		handsOff.stop();
+		if (std::exchange(listWaits, false)) refreshList();
+		if (std::exchange(threadWaits, false) && !id.isEmpty() && !conversation.isEmpty()) refreshThread();
+	});
+	handsOff.start();
+}
+
 void ChatWindow::State::letDrag(QAbstractButton *tile, const QString &ref, const QString &among) {
 	tile->setProperty("among", among);
 	tile->setProperty("ref", ref);

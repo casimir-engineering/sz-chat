@@ -182,6 +182,11 @@ void ChatWindow::State::refreshHeaderRoutes() {
 }
 
 void ChatWindow::State::refreshThread(bool jumping) {
+	if (!jumping && messages->count() && handsOn(history)) {
+		threadWaits = true;
+		return waitForHands();
+	}
+	threadWaits = false;
 	const auto accepted = str(conversation, "open_conversation_id");
 	if (!accepted.isEmpty() && accepted != id) {
 		open(accepted, false, contact(accepted));

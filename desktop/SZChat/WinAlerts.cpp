@@ -42,6 +42,7 @@ WinAlerts::Handlers Handler;
 QHash<QString, ToastNotification> Active;
 std::unique_ptr<QTemporaryDir> Pictures;
 QString Ringing;
+QHash<QString, QJsonObject> Later;
 DWORD Registration = 0;
 
 winrt::hstring wide(const QString &text) {
@@ -203,6 +204,13 @@ void show(const QString &token, const QString &xml, bool quiet) {
 	}
 }
 
+// The person is in a notification, maybe writing an answer there.
+bool inUse() {
+	wchar_t name[64] = {};
+	const auto window = GetForegroundWindow();
+	return window && GetClassNameW(window, name, 64) && !wcscmp(name, L"Windows.UI.Core.CoreWindow");
+}
+
 bool listed(const QString &token) {
 	try {
 		for (const auto &toast : ToastNotificationManager::History().GetHistory(kApp)) {
@@ -234,6 +242,16 @@ void post(const QString &token, const QJsonObject &info) {
 	if (Active.contains(token) != update) return;
 	// One that the person already cleared does not come back.
 	if (update && !listed(token)) return;
+	// A new version takes the place of the old one, and with it what is being written there.
+	if (update && inUse()) {
+		const auto waits = Later.contains(token);
+		Later.insert(token, info);
+		if (!waits) QTimer::singleShot(1000, qApp, [token] {
+			if (Later.contains(token)) post(token, Later.take(token));
+		});
+		return;
+	}
+	Later.remove(token);
 	const auto call = info.value("kind") == "call";
 	const auto sound = info.value("sound").toBool();
 	const auto category = info.value("category").toString();
@@ -279,6 +297,7 @@ void post(const QString &token, const QJsonObject &info) {
 
 void withdraw(const QString &token) {
 	silence(token);
+	Later.remove(token);
 	if (!Active.remove(token)) return;
 	removeShown(token);
 	forgetPictures(token);

@@ -14,6 +14,7 @@ public:
 	~ChatWindow() override;
 
 	void reopen();
+	void restorePlace();
 	void notificationAction(QString token, QString action, QString text = {});
 
 Q_SIGNALS:

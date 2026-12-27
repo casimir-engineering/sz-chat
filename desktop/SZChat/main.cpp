@@ -44,6 +44,9 @@ int main(int argc, char *argv[]) {
 #endif
 #ifdef Q_OS_WIN
 	WinApp::install(&window);
+#endif
+	window.restorePlace();
+#ifdef Q_OS_WIN
 	if (!quiet)
 #endif
 	window.show();
