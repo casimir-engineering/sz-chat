@@ -95,16 +95,30 @@ def right(what, good):
 
 
 def row():
+    side("Example Chat")
     edge = screen.window().element_info.rectangle.left
-    return [w.element_info.name for w in parts(control_type="Button") if w.is_visible() and "Weekend" in (w.element_info.name or "") and 0 <= w.element_info.rectangle.left - edge < 60 and w.element_info.rectangle.width() > 200]
+    found = [w.element_info.name for w in parts(control_type="Button") if w.is_visible() and "Weekend" in (w.element_info.name or "") and 0 <= w.element_info.rectangle.left - edge < 60 and w.element_info.rectangle.width() > 200]
+    side("Chats")
+    return found
+
+
+def away():
+    """Closes a menu. Without one, Escape would close the chat."""
+    if [n for n in items() if n != "System"]:
+        keyboard.send_keys("{ESC}")
+        time.sleep(0.6)
+
+
+def side(name):
+    [w for w in parts(control_type="TabItem") if w.is_visible() and (w.element_info.name or "").startswith(name)][0].click_input()
+    time.sleep(1.5)
 
 
 def tab_menu():
     tab()[0].click_input(button="right")
     time.sleep(1)
     found = items()
-    keyboard.send_keys("{ESC}")
-    time.sleep(0.6)
+    away()
     return found
 
 
@@ -133,13 +147,11 @@ def _():
     say("out of the open menu after", gone, "s:", items())
     shot("menu-off")
     right("out of the open menu", gone is not None)
-    keyboard.send_keys("{ESC}")
-    time.sleep(1)
+    away()
     bubble("Der Hafen").click_input(button="right", coords=(12, 8))
     time.sleep(1)
     again = items()
-    keyboard.send_keys("{ESC}")
-    time.sleep(0.6)
+    away()
     found = tab_menu()
     say("opened again:", again, "tab:", found, "left on the window:", about())
     shot("off")
@@ -149,7 +161,12 @@ def _():
 @step("on again")
 def _():
     ai(True)
-    say("back after", wait(lambda: any("ranslat" in n for n in about()), 10), "s:", about())
+    back = wait(lambda: there("assistantHere"), 10)
+    bubble("Der Hafen").click_input(button="right", coords=(12, 8))
+    time.sleep(1)
+    say("back after", back, "s:", about(), items())
+    right("back again", back is not None and any("Translate" in n for n in items()))
+    away()
 
 
 def ask(text, ends, seconds=30):
@@ -171,7 +188,7 @@ def ask(text, ends, seconds=30):
 @step("the assistant")
 def _():
     stand_in()
-    tab()  # the chats of the app stay in front
+    side("Chats")
     click("assistant")
     time.sleep(1.5)
     if not there("assistantAgentName"):
