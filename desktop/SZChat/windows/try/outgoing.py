@@ -20,7 +20,9 @@ import screen
 screen.window(60)
 time.sleep(12)
 exec(compile(source[:source.index('app = Connector.open(work / "demo")')], "linked.py", "exec"))
+bridge.open_plain = lambda path, root=None: open(path, "rb")  # The connector's own way is for macOS and Linux.
 from pywinauto import mouse
+from PIL import ImageGrab
 from screen import parts
 
 began, bad, got, failing = time.monotonic(), [], [], []
@@ -104,6 +106,8 @@ def picture():
 
 send()
 shot("smaller")
+shown = screen.window().element_info.rectangle, picture()
+must("its picture is shown:", bool(shown[1]) and len(set(ImageGrab.grab(all_screens=True).crop((shown[1].left + 20, shown[1].top + 20, shown[1].right - 20, shown[1].bottom - 20)).convert("RGB").getdata())) > 500)
 must("smaller, without the place:", got[-1][1] < size * 2 / 3 and max(got[-1][2]) == 2560 and not got[-1][3])
 one = copies()
 must("one copy " + str(one) + ":", len(one) == 1)
