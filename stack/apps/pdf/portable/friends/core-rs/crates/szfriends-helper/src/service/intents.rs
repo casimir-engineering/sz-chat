@@ -884,6 +884,7 @@ impl State {
     /// As [`Self::send_text`], for the caller to deliver.
     pub(super) fn queue_text(&mut self, conversation_id: &str, text: String, client_token: String) -> Answer {
         self.friend(conversation_id)?;
+        let text = szfriends_core::store::apart::with_rule(self.store.connection(), conversation_id, text);
         let message_id = new_identifier();
         let now = unix_now();
         let item = Item {

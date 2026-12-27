@@ -1,6 +1,9 @@
 package org.telegram.friends
 
+import androidx.compose.runtime.*
 import app.shenzhen.friends.plugin.FriendsHost
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
 
@@ -144,7 +147,33 @@ private fun simpleAction(action: JSONObject) =
 fun canRunInline(action: JSONObject) = simpleAction(action) && action.string("action") in inline
 
 internal fun needsConfirmation(action: JSONObject) =
-    action.string("action") in destructive || action.string("action") in setOf("accept_offer", "retry_item")
+    action.string("action") in destructive || action.string("action") == "accept_offer"
+
+/** What a button of a message says. */
+internal fun actionLabel(item: JSONObject, action: JSONObject): String = when {
+    action.string("action") == "cancel_message" -> "Cancel sending"
+    action.string("action") == "cancel_transfer" -> "Cancel transfer"
+    action.string("action") == "retry_item" && item.string("direction") == "out" -> "Send again"
+    else -> action.string("label").asKnownLabel()
+}
+
+/** Sends what didn't go out, or gets what didn't arrive, with one tap. A second tap before it is under way does nothing. */
+@Composable
+internal fun rememberRetry(failed: (String?) -> Unit): (JSONObject, MessageCommand) -> Unit {
+    val scope = rememberCoroutineScope()
+    val under = remember { mutableSetOf<String>() }
+    val say by rememberUpdatedState(failed)
+    return { item, command ->
+        if (under.add(command.value)) scope.launch {
+            say(null)
+            try { FriendsHost.call(command.name, command.arguments()) }
+            catch (cancel: CancellationException) { throw cancel }
+            // "stale": it is under way already.
+            catch (failure: Exception) { if ((failure as? app.shenzhen.friends.plugin.FriendsException)?.code != "stale") say(if (item.string("direction") == "out") "Couldn’t send this. Try again." else "Couldn’t download this. Try again.") }
+            finally { under.remove(command.value) }
+        }
+    }
+}
 
 internal data class MessageCommand(val name: String, val field: String, val value: String) {
     fun arguments() = JSONObject().put(field, value)

@@ -278,7 +278,8 @@ internal fun MessageBubble(
         }
         if (named && place.last) SenderPicture(item, Modifier.align(Alignment.BottomStart).padding(start = 4.dp), onSender)
         Box(Modifier.padding(start = if (named) SENDER + 4.dp else 0.dp).graphicsLayer { translationX = -offset }) {
-            if (failed) FailedSign(Modifier.align(Alignment.BottomStart).offset(x = (-26).dp, y = (-4).dp))
+            if (failed) FailedSign(Modifier.align(Alignment.BottomStart).offset(x = (-26).dp, y = (-4).dp),
+                actions.firstOrNull { it.string("action") == "retry_item" && canRunInline(it) }?.takeIf { live && selected == null }?.let { { onAction(it) } })
             val touch = remember { MutableInteractionSource() }
             Bubble(bubbleShape(outgoing, place), touch = touch,
                 color = if (bare) androidx.compose.ui.graphics.Color.Transparent else if (outgoing) colors.primaryContainer else colors.surfaceVariant,
@@ -347,7 +348,7 @@ internal fun MessageBubble(
                     if (primary.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                             primary.forEach { entry ->
-                                Text(entry.string("label").asKnownLabel(), fontWeight = FontWeight.SemiBold,
+                                Text(actionLabel(item, entry), fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.clickable { onAction(entry) }.padding(vertical = 9.dp))
                             }
                             if (primary.any { it.string("action") == "accept_offer" }) {

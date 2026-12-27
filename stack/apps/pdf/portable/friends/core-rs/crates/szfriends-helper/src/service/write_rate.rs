@@ -14,6 +14,7 @@ const BUDGET_MAX: usize = 1024 * 1024;
 /// On a far way, once its rate is known: 256 KiB are a second of a 2 Mbit/s line, which a message waited for.
 const BUDGET_MIN_FAR: usize = 32 * 1024;
 /// A sample spans at least this long; the rate is the highest sample this recent.
+const PART: usize = 4 * 1024;
 const SAMPLE: Duration = Duration::from_millis(200);
 const WINDOW: Duration = Duration::from_secs(2);
 /// A writer that waited this long for its next write was idle: what follows starts a new sample.
@@ -33,6 +34,17 @@ impl WriteRate {
     /// `far`: over the Internet or a relay.
     pub fn new(far: bool) -> Self {
         Self(Mutex::default(), far)
+    }
+
+    pub fn far(&self) -> bool {
+        self.1
+    }
+
+    /// A file's part beside a call: a hundredth of a second of the line, which is what sound may have to wait for.
+    pub fn part_beside_call(&self) -> usize {
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let rate = state.samples.iter().map(|(_, r)| *r).fold(0.0, f64::max);
+        ((rate / 100.0) as usize / PART * PART).clamp(PART, 60 * 1024)
     }
 
     /// `bytes` were written now, in a write taken from the queue at `started`; `idle`: the writer had waited for it.

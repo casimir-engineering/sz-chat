@@ -64,12 +64,25 @@ impl SyncEngine {
         }
     }
 
-    /// A deletion dropped this body on the device we had it from: an item in it is deleted here too.
+    /// The device we had it from has no body: the person deleted it, which a tombstone says, or that device never had it
+    /// (`store/apart.rs`). Then it is asked for (`fill.rs`). What is here already stays.
     fn apply_bodiless(&mut self, store: &Store, event: &Event) -> Applied {
-        if event.kind != Kind::Item {
+        if !matches!(event.kind, Kind::Item | Kind::File) {
             return Applied::Done;
         }
-        let Some(conversation) = self.conversation_for_scope(store, &event.scope, None) else { return Applied::Wait };
+        let conn = &store.conn;
+        let found = self.conversation_for_scope(store, &event.scope, None);
+        if event.kind == Kind::File {
+            let here = matches!(sync_files::sync_file(conn, &event.subject), Ok(Some(_)));
+            let gone = found.is_some_and(|c| self.tombstone_covers(store, event, &c));
+            return done_if(here || gone || self.withhold(store, event));
+        }
+        let Some(conversation) = found else { return Applied::Wait };
+        if !self.tombstone_covers(store, event, &conversation) {
+            let here = matches!(sync_history::item(conn, &conversation, &event.subject), Ok(Some(_)))
+                || sync_history::is_deleted(conn, &event.subject, &conversation).unwrap_or(false);
+            return done_if(here || self.withhold(store, event));
+        }
         let ok = sync_history::mark_deleted_item(
             &store.conn,
             store.state_dir(),
@@ -330,6 +343,9 @@ impl SyncEngine {
         }
         let Some(mut item) = item_from_body(fields, &event.subject) else { return Applied::Done };
         item.conversation_id = conversation;
+        if let Some(text) = &item.text {
+            let _ = crate::store::apart::hear(conn, &item.conversation_id, text);
+        }
         if let Some(quoted) = fields.string(ITEM_QUOTED) {
             let _ = crate::store::quotes::set(conn, &item.item_id, &quoted);
         }

@@ -3,6 +3,8 @@ package org.telegram.friends
 import android.icu.lang.UCharacter
 import android.icu.lang.UProperty
 import android.icu.text.BreakIterator
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -107,7 +109,8 @@ private fun SentSign(sign: Sign, color: Color, meaning: String) {
 
 /** Beside a message that didn't arrive. */
 @Composable
-internal fun FailedSign(modifier: Modifier) = Box(modifier.size(20.dp).background(Tones.danger.now, CircleShape), Alignment.Center) {
+internal fun FailedSign(modifier: Modifier, again: (() -> Unit)? = null) = Box(modifier.size(20.dp).clip(CircleShape).background(Tones.danger.now)
+    .then(if (again == null) Modifier else Modifier.clickable(onClickLabel = "Send again", onClick = again)), Alignment.Center) {
     Text("!", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
 }
 

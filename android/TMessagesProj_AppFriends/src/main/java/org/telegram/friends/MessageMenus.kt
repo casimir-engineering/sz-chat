@@ -87,7 +87,7 @@ internal fun ActionMenu(
                 "open", "open_file" -> R.drawable.msg_view_file
                 else -> R.drawable.msg_download
             }
-            MenuEntry(actionLabel(method, entry.string("label")), icon, destructive = icon == R.drawable.msg_cancel || method == "recall_message") {
+            MenuEntry(actionLabel(item, entry), icon, destructive = icon == R.drawable.msg_cancel || method == "recall_message") {
                 close()
                 action(entry)
             }
@@ -126,12 +126,6 @@ private fun CopyIcon(color: Color) = androidx.compose.foundation.Canvas(Modifier
     drawRoundRect(color, front, sheet, corner, line)
 }
 
-private fun actionLabel(name: String, fallback: String) = when (name) {
-    "cancel_message" -> "Cancel sending"
-    "cancel_transfer" -> "Cancel transfer"
-    else -> fallback
-}
-
 @Composable
 internal fun ActionConfirmation(pending: PendingAction, cancel: () -> Unit, confirm: () -> Unit) {
     val question = pending.question
@@ -142,7 +136,6 @@ internal fun ActionConfirmation(pending: PendingAction, cancel: () -> Unit, conf
         "recall_message" -> Triple("Delete for everyone?", "This message will disappear for everyone in this chat.", "Delete")
         "decline_offer" -> Triple("Decline this file?", "The file will not be downloaded.", "Decline")
         "accept_offer" -> Triple("Accept this file?", "The file will be saved privately in this app.", "Accept")
-        "retry_item" -> Triple("Try again?", "Retry the failed message or file transfer in this chat.", "Retry")
         else -> return
     }
     val destructive = pending.command.name.startsWith("cancel") || pending.command.name in setOf("decline_offer", "recall_message")

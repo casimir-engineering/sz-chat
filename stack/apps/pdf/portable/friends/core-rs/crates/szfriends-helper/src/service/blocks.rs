@@ -601,6 +601,9 @@ impl State {
             .get(&lane)
             .and_then(|s| s.channel.part_codec())
             .filter(|&c| compress::route_compresses(route, c));
+        let beside_call = (self.sessions.map.get(&lane))
+            .filter(|s| self.calls.using_media() && s.link.far())
+            .map(|s| s.link.part_beside_call());
         let Some(send) = self.sessions.map.get_mut(&head).and_then(|s| s.block_senders.get_mut(&offer)) else { return };
         let geometry = *send.serve.geometry();
         let block = send.slices.block_of_unit(&geometry, slice);
@@ -624,7 +627,7 @@ impl State {
             send.slices.keep(block, data);
         }
         let wire = unhex(&offer).unwrap_or_default();
-        let parts = send.slices.parts(&wire, &geometry, slice, super::lanes::part_bytes(route));
+        let parts = send.slices.parts(&wire, &geometry, slice, beside_call.unwrap_or(super::lanes::part_bytes(route)));
         let codec = codec.filter(|&c| send.slices.cached(block).is_some_and(|data| compress::worth(data, c)));
         let queue = send.lanes.entry(lane).or_default();
         let parts = parts.into_iter().map(|part| match codec {

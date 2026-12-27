@@ -3,7 +3,7 @@
 //! near, BBR far) pace it. Finishing sends everything, then the stream's end, and lets the peer's last bytes arrive
 //! before the connection closes.
 
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,10 @@ use super::{gather, write_rate, Link, LinkEvent, Pace, WriteRate, WriterMessage,
 
 /// How long finishing waits for the peer to acknowledge our last bytes, and again for it to end its side.
 const LINGER: Duration = Duration::from_secs(2);
+/// What is at least this long is a file's part: sound, pictures and pulses of a call are shorter.
+const FILE_PART: usize = 2048;
+/// How often a waiting part looks whether the line has room.
+const LOOK: Duration = Duration::from_millis(3);
 
 impl Link {
     pub(super) fn start_quic<E: Send + 'static>(
@@ -40,7 +44,7 @@ impl Link {
             while let Ok(message) = inbox.recv() {
                 let started = Instant::now();
                 let WriterMessage::Write(first) = message else { break };
-                let (writes, finish) = gather(first, &inbox, &mut buffer);
+                let (mut writes, mut finish) = gather(first, &inbox, &mut buffer);
                 // A test home's emulated route: piece by piece at its rate, as over TCP.
                 let paced = pace.as_ref().is_some_and(|p| p.bytes_per_second.is_finite());
                 let piece = if paced { EMULATED_PIECE } else { buffer.len().max(1) };
@@ -52,8 +56,37 @@ impl Link {
                     }
                     Pace::carried(&mut pace, bytes.len());
                 }
+                // Beside a call a file's next part waits until the line has room for it, and what does not wait goes past.
+                let part = buffer.len() >= FILE_PART && written.as_ref().is_some_and(|w| w.far());
+                let mut sent = buffer.len();
+                let waits = part && !finish && !out.room_beside_call();
+                if waits {
+                    let _ = events.send(wrap(LinkEvent::FileWaits(id, true)));
+                    for _ in 0..std::mem::take(&mut writes) {
+                        let _ = events.send(wrap(LinkEvent::Written(id)));
+                    }
+                }
+                while waits && !finish && !out.room_beside_call() {
+                    match inbox.recv_timeout(LOOK) {
+                        Ok(WriterMessage::Write(write)) => {
+                            let bytes = write.into_bytes();
+                            if out.write_all(&bytes).is_err() {
+                                let _ = events.send(wrap(LinkEvent::Eof(id)));
+                                return;
+                            }
+                            sent += bytes.len();
+                            let _ = events.send(wrap(LinkEvent::Written(id)));
+                        }
+                        Ok(WriterMessage::Finish) => finish = true,
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => finish = true,
+                    }
+                }
+                if waits {
+                    let _ = events.send(wrap(LinkEvent::FileWaits(id, false)));
+                }
                 if let Some(written) = &written {
-                    written.wrote(buffer.len(), started, started.duration_since(waiting) >= write_rate::IDLE);
+                    written.wrote(sent, started, started.duration_since(waiting) >= write_rate::IDLE);
                 }
                 waiting = Instant::now();
                 for _ in 0..writes {

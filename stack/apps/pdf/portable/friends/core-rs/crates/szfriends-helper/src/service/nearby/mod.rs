@@ -107,6 +107,10 @@ pub struct Nearby {
     pub cannot_try: HashMap<String, f64>,
     /// Sessions in a row a friend closed as superseded while keeping one with another of our devices (dial.rs).
     pub kept_elsewhere: HashMap<String, u32>,
+    /// By a friend's device: the conversation, and the hash of our device list it closed a session over (chain.rs).
+    pub lists_refused: HashMap<[u8; 32], (String, [u8; 32])>,
+    /// Friends' devices whose own list begins anew, said once each in the log.
+    pub lists_anew: HashSet<[u8; 32]>,
     /// By device key: their dials that lost to, or doubled, a live session with them, and when the last came
     /// (monotonic seconds; repeated.rs).
     pub repeated_dials: HashMap<[u8; 32], (u32, f64)>,
@@ -169,6 +173,8 @@ impl Nearby {
             not_reached: HashSet::new(),
             cannot_try: HashMap::new(),
             kept_elsewhere: HashMap::new(),
+            lists_refused: HashMap::new(),
+            lists_anew: HashSet::new(),
             repeated_dials: HashMap::new(),
             #[cfg(feature = "online")]
             doubled: HashMap::new(),

@@ -7,6 +7,8 @@ const LEVELS: [u32; 12] = [32, 48, 96, 160, 256, 360, 480, 720, 1000, 1600, 2400
 // to interleave with speech, and raise the budget only on decoded reports.
 const RADIO: [(u32, usize); 6] = [(12, 4), (24, 6), (48, 9), (96, 14), (160, 20), (256, 28)];
 const IP_START: usize = 2;
+/// Below this a clear line's losses do not lower the rate (as WebRTC's: hold up to a tenth, lower above).
+const LOSES: u8 = 10;
 const STREAM_LIMIT: usize = 6;
 const COOLDOWN: Duration = Duration::from_millis(550);
 const NO_PROGRESS: Duration = Duration::from_millis(1800);
@@ -36,6 +38,8 @@ pub(super) struct Rate {
     shared_radio: bool,
     slow_writer: Option<Instant>,
     ip_recovery: Option<IpRecovery>,
+    /// The line has room, whatever it loses: a few packets lost are the radio's, not ours.
+    clear: bool,
 }
 
 impl Default for Rate {
@@ -57,6 +61,7 @@ impl Default for Rate {
             shared_radio: false,
             slow_writer: None,
             ip_recovery: None,
+            clear: false,
         }
     }
 }
@@ -166,7 +171,15 @@ impl Rate {
     pub(super) fn sent(&mut self, now: Instant) {
         self.awaiting.get_or_insert(now);
     }
+    /// What the way there and back says of the line. A crowded one lowers the rate, at the lowest it only waits.
+    pub(super) fn line(&mut self, now: Instant, crowded: Option<bool>) {
+        self.clear = crowded == Some(false);
+        if crowded == Some(true) && !self.radio && self.level > 0 && !self.paused() {
+            self.pressure(now, false);
+        }
+    }
     pub(super) fn voice(&mut self, now: Instant, loss: u8) {
+        let loss = if self.clear && loss < LOSES { 0 } else { loss };
         if let Some(until) = self.paused_until.filter(|_| !self.radio) {
             if loss <= 1 {
                 let first = *self.clean_voice.get_or_insert(now);
@@ -261,6 +274,10 @@ impl Rate {
             return;
         }
         self.awaiting = None;
+        if self.clear && (3..LOSES).contains(&loss) {
+            self.clean = 0;
+            return;
+        }
         if loss >= 3 {
             self.pressure(now, loss >= 15);
             return;

@@ -12,6 +12,7 @@ impl State {
             // What was asked for on it is forgotten there: whatever goes on instead asks again (`promote_lane`).
             session.meta.peer_left = true;
         }
+        self.note_list_refused(id, error.as_ref());
         self.lane_closed(id);
         self.nearby.admission.lock().unwrap_or_else(|e| e.into_inner()).release(id);
         self.nearby.policy.lock().unwrap_or_else(|e| e.into_inner()).strangers.remove(&id);

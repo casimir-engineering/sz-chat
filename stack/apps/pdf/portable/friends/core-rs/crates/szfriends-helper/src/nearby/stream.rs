@@ -63,6 +63,8 @@ impl PlatformStream {
 pub struct Datagrams {
     pub send: std::sync::Arc<dyn Fn(&[u8]) -> bool + Send + Sync>,
     pub receive: std::sync::Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>,
+    /// The name of the way they take now.
+    pub way: std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
 
 impl std::fmt::Debug for Datagrams {
@@ -181,10 +183,11 @@ impl LinkStream {
         match self {
             #[cfg(feature = "quic")]
             Self::Quic(stream) => {
-                let (out, back) = (stream.datagrams(), stream.datagrams());
+                let (out, back, ways) = (stream.datagrams(), stream.datagrams(), stream.datagrams());
                 Some(Datagrams {
                     send: std::sync::Arc::new(move |data| out.send(data)),
                     receive: std::sync::Arc::new(move || back.receive()),
+                    way: std::sync::Arc::new(move || ways.way()),
                 })
             }
             _ => None,

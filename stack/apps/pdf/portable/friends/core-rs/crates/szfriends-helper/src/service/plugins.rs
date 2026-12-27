@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 use szfriends_core::{
     intents::IntentError,
     presentation::Strings,
-    store::{linked, unix_now},
+    store::{apart, linked, unix_now},
 };
 
 type Result<T> = std::result::Result<T, IntentError>;
@@ -511,10 +511,11 @@ impl<'a> Item<'a> {
             self.keep_below(c, &app)?;
         }
         if self.kind == RESULT && !outgoing {
-            // It was handed over, and only now the app knows whether it went out.
+            // It was handed over, and only now the app knows whether it went out. Or what it said before was wrong.
             c.execute(
-                "UPDATE szp_items SET status=?4 WHERE app=?1 AND thread=?2 AND kind=2 AND outgoing=0 AND event=?3 AND status='submitted'",
-                params![app, self.thread, self.event, self.status],
+                "UPDATE szp_items SET status=?4,extra=?5,ts=?6 WHERE app=?1 AND thread=?2 AND kind=2 AND outgoing=0
+                AND event=?3 AND (status='submitted' OR (instr(?5,'\"turn\":')>0 AND ts<=?6))",
+                params![app, self.thread, self.event, self.status, self.extra, self.ts],
             )
             .map_err(internal)?;
         }
@@ -991,6 +992,7 @@ fn history(c: &Connection, app: &str, thread: &str, req: &Value, head: &Head) ->
 fn requests(state: &State, req: &Value) -> Answer {
     let c = state.store.connection();
     let peer = field(req, "peer_id", 256)?;
+    apart::gives(c, peer);
     let source = ident(req, "source")?;
     let mut q = c
         .prepare(
@@ -1073,9 +1075,19 @@ fn requests(state: &State, req: &Value) -> Answer {
         .optional()
         .map_err(internal)?
         .unwrap_or((1, String::new(), String::new()));
-    let waits_for: Value = serde_json::from_str(&waits_for).unwrap_or_else(|_| json!([]));
-    let can: Value = serde_json::from_str(&can).unwrap_or_else(|_| json!([]));
-    Ok(json!({"level":level,"can":can,"waits_for":waits_for,"typing":notes::writing(state, peer, source),"find":adding::searches(state, peer, source),"replies":items.into_iter().map(|(_, one)| one).collect::<Vec<_>>()}))
+    let all = level > 1 && apart::all_may(c, peer);
+    let waits_for: Value = serde_json::from_str(&waits_for).ok().filter(|_| !all).unwrap_or_else(|| json!([]));
+    // What one of the person's devices can is enough: each message goes only to those that may have it.
+    let mut can: Vec<String> = serde_json::from_str(&can).unwrap_or_default();
+    can.retain(|one| one != "ai" && !ends::CAN.contains(&one.as_str()));
+    let some = |rule| apart::some_may(c, peer, rule);
+    if level > 1 && some(apart::Rule { ends: true, no_ai: false }) {
+        can.extend(ends::CAN.map(str::to_owned));
+    }
+    if level > 1 && some(apart::Rule { ends: false, no_ai: true }) {
+        can.push("ai".into());
+    }
+    Ok(json!({"level":level,"can":can,"all":all,"waits_for":waits_for,"typing":notes::writing(state, peer, source),"find":adding::searches(state, peer, source),"replies":items.into_iter().map(|(_, one)| one).collect::<Vec<_>>()}))
 }
 
 /// Up to 64 messages of a source in one step.

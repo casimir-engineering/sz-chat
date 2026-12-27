@@ -33,6 +33,8 @@ pub enum LinkEvent {
     Eof(u64),
     /// One write handed to the link is on the wire.
     Written(u64),
+    /// Beside a call: a file's next part waits for room on the line (true), or has it (false).
+    FileWaits(u64, bool),
 }
 
 /// A test home's emulated route: the rate this side writes at (`SZFRIENDS_TEST_ROUTE_RATES`), the file (and route
@@ -427,6 +429,16 @@ impl Link {
     /// other link.
     pub fn write_size(&self) -> Option<usize> {
         self.written.as_ref().map(|w| w.write_size())
+    }
+
+    /// Files give way to a call here: over the Internet or a relay.
+    pub fn far(&self) -> bool {
+        self.written.as_ref().is_some_and(|w| w.far())
+    }
+
+    /// A file's part beside a call on such a link.
+    pub fn part_beside_call(&self) -> usize {
+        self.written.as_ref().map_or(4096, |w| w.part_beside_call())
     }
 
     /// A Bluetooth link's pace for a log line, `None` for any other link.

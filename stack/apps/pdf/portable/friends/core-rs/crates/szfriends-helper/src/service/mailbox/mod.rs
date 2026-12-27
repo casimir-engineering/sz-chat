@@ -23,6 +23,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use szfriends_core::store::{
+    apart,
     devices, unix_now, OutboxEntry, OutboxEvent, OutboxKind, Person, Relation, Store, TransferState,
 };
 use szfriends_mailbox_crypto as crypto;
@@ -341,10 +342,12 @@ impl Mailbox {
                 Job::Request(req) => Some(req),
                 Job::Receive(item) => self.download(state, item),
                 Job::Check(root, conv) => {
-                    if state.sessions.live_for(&conv).is_none() {
+                    // Also beside a live session: its device may be one that cannot have it (`store/apart.rs`).
+                    let live = state.sessions.live_for(&conv).is_some();
+                    if !live || apart::gives_to(state.store.connection(), &conv) {
                         for id in waited(state.store.connection(), &conv, now).unwrap_or_default() {
                             if self.rechecks.get(&id).is_none_or(|(at, _)| *at <= now) {
-                                if let Ok(Some(entry)) = state.store.outbox_entry(&id) {
+                                if let Some(entry) = state.store.outbox_entry(&id).ok().flatten().filter(|e| !live || state.target_for(e).is_none()) {
                                     self.queue.push_front(Job::Send(root, entry));
                                 }
                             }

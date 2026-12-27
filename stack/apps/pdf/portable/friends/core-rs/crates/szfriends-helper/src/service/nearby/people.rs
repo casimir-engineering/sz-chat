@@ -201,6 +201,7 @@ impl State {
         person.relation = Relation::Blocked;
         person.auto_accept = false;
         self.save(&person)?;
+        self.forget_list_refused(conversation_id);
         let _ = self.store.delete_id_request(conversation_id);
         self.refuse_pending(conversation_id);
         let _ = self.store.record_event(conversation_id, event::BLOCKED);
@@ -231,6 +232,7 @@ impl State {
         person.relation = Relation::Removed;
         person.auto_accept = false;
         self.save(&person)?;
+        self.forget_list_refused(&conversation_id);
         self.refuse_pending(&conversation_id);
         self.decline_waiting_offers(&conversation_id);
         let _ = self.store.record_event(&conversation_id, event::REMOVED);

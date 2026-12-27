@@ -168,15 +168,23 @@ struct Row {
     twin: String,
     extra: Value,
     result: String,
+    /// The app said so after it had counted as sent: that stands above the message being there.
+    failed_after: bool,
+    /// Why, in the app's words.
+    why: Option<String>,
     edited: bool,
     rev: i64,
 }
 const ROW: &str = "SELECT i.seq,i.event,i.kind,i.outgoing,i.mine,i.sender,i.body,i.ts,i.twin,i.extra,
  COALESCE((SELECT status FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event AND r.kind=2
- AND r.outgoing=0),''),i.rev FROM szp_items i";
+ AND r.outgoing=0),''),i.rev,(SELECT extra FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event
+ AND r.kind=2 AND r.outgoing=0 AND r.status='failed') FROM szp_items i";
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     let extra: Value = serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or_default();
+    let said = r.get::<_, Option<String>>(12)?.and_then(|said| serde_json::from_str::<Value>(&said).ok()).unwrap_or_default();
     Ok(Row {
+        failed_after: said["turn"].is_u64(),
+        why: said["words"].as_str().map(str::to_owned),
         seq: r.get(0)?,
         event: r.get(1)?,
         reply: r.get::<_, i32>(2)? == REPLY,
@@ -219,7 +227,8 @@ fn says_own(app: &str) -> String {
 /// The person's own message `i` went out, in SQL: the same as `item` shows. `?1` is the time now.
 pub(super) fn went() -> String {
     format!(
-        "(i.twin<>'' OR EXISTS(SELECT 1 FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event AND r.kind=2
+        "(i.twin<>'' AND NOT EXISTS(SELECT 1 FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event AND r.kind=2
+        AND r.outgoing=0 AND r.status='failed' AND instr(r.extra,'\"turn\":')>0) OR EXISTS(SELECT 1 FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event AND r.kind=2
         AND r.outgoing=0 AND (r.status='sent' OR (r.status='submitted' AND (NOT {}
         OR EXISTS(SELECT 1 FROM messages m WHERE m.seq=i.seq AND ?1-CAST(m.sent_at*1000 AS INTEGER)>{PATIENCE}))))))",
         says_own("i.app")
@@ -287,7 +296,7 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
         let unsure = row.result == "submitted"
             && !late
             && exists(state.store.connection(), &format!("SELECT 1 WHERE {}", says_own("?1")), [&app.facts.id]).unwrap_or(false);
-        let sent = !row.twin.is_empty() || matches!(row.result.as_str(), "sent" | "submitted") && !unsure;
+        let sent = !row.twin.is_empty() && !row.failed_after || matches!(row.result.as_str(), "sent" | "submitted") && !unsure;
         let failed = matches!(row.result.as_str(), "failed" | "expired" | "gone")
             || facts.outbox_state == Some(OutboxState::Failed)
             || late;
@@ -297,7 +306,7 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
             (.., Some(state @ (OutboxState::Queued | OutboxState::Connecting))) => state,
             _ => OutboxState::Sending,
         });
-        facts.failure_reason = None;
+        facts.failure_reason = row.why.as_ref().filter(|_| !sent && failed).map(|why| format!("{}{why}", szfriends_core::presentation::failure::SAID));
     }
     let (file, sent_here) = media::way(state, row.reply, &row.twin, row.rev, extra);
     if file.is_object() {
@@ -310,7 +319,6 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
                 Some(OutboxState::Failed) => Shown::Failed,
                 _ => facts.transfer_state.filter(|s| *s == Shown::Sending).unwrap_or(Shown::Queued),
             });
-            facts.failure_reason = None;
         } else if row.reply {
             use szfriends_core::presentation::TransferState as Shown;
             // Got here again, an own file is what it was before: sent, with its original to open.
@@ -992,46 +1000,73 @@ pub(super) fn greet(state: &mut State) -> Result<()> {
     let c = state.store.connection();
     // 3: what an app says for older ones about signing in is not needed here.
     let level = 2 + i64::from(state.clients.values().any(|c| c.audience.has(needs::CAPABILITY)));
-    // What this device can counts for the person, whose devices pass on to each other all they get: only what each of them
-    // can. Said again when that changes: 10 more without it, 20 with it, 30 with `ai` too, which their apps have to know.
     let me = state.identity.public_key();
-    if !linked::takes_without_ai(c, &me) && state.clients.values().any(|c| c.audience.has(super::AI)) {
+    let without = state.keeps_apart() || linked::takes_without_ai(c, &me);
+    let begins = without && !apart::takes(c, &me);
+    if begins {
         linked::note_without_ai(c, &me).map_err(internal)?;
+        apart::note(c, &me).map_err(internal)?;
     }
-    let without = match state.own_root() {
-        Some(own) => szfriends_core::store::captions::without_ai_by(c, &own),
-        None => linked::takes_without_ai(c, &me),
+    // `can`: what each of the person's devices can, for an app from before `devices`: it gives a message to any of them.
+    // `devices`: what one can, for an app that gives each message only to those that may have it (`store/apart.rs`).
+    let own = state.own_root();
+    let all = match &own {
+        Some(own) => szfriends_core::store::captions::devices(c, own).unwrap_or_default(),
+        None => vec![me],
     };
-    let all = state.own_root().is_none_or(|own| szfriends_core::store::captions::ended_by(c, &own, Some(&me)));
-    let (can, more): (Vec<&str>, i64) = match (all, without) {
-        (true, true) => ([&ends::CAN[..], &["ai"]].concat(), 30),
-        (true, false) => (ends::CAN.to_vec(), 20),
-        _ => (vec![], 10),
-    };
-    // An app that allows no AI waits for all of them, and can say on its page which ones are to be updated.
-    let old = match state.own_root() {
-        Some(own) if !without => szfriends_core::store::captions::with_ai_by(c, &own),
-        _ => vec![],
-    };
-    let waits = 10 * old.len().min(9) as i64;
-    let begun = state.connects.begun(c)?.join(" ");
-    let new: Vec<(String, String, String, bool)> = c
-        .prepare(&format!(
-            "SELECT a.app,a.peer,a.source,a.no_ai FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer
-            WHERE (a.told%10<?1 OR a.told/10<>{}+a.no_ai*{waits}) AND (a.linked=1 AND {USABLE}
-            OR instr(?2,a.app)>0 AND f.relation=2 AND f.key_change_pending=0)",
-            more / 10
-        ))
-        .and_then(|mut q| q.query_map(params![level, begun], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect())
-        .map_err(internal)?;
-    for (app, peer, source, no_ai) in new {
-        let told = level + more + if no_ai { 10 * waits } else { 0 };
-        state.store.connection().execute("UPDATE szp_apps SET told=?2 WHERE app=?1", params![app, told]).map_err(internal)?;
-        let mut meta = json!({"kind":"hello","source":source,"level":level,"can":can,"timestamp_ms":now()});
-        if no_ai && !old.is_empty() {
-            meta["waits_for"] = json!(old);
+    let ends = |d: &[u8; 32]| *d == me || linked::takes_ends(c, d);
+    let mut devices = serde_json::Map::new();
+    for device in all.iter().take(64) {
+        let can = [("expires", ends(device)), ("ai", apart::takes(c, device))];
+        let can: Vec<&str> = can.into_iter().filter_map(|(what, can)| can.then_some(what)).collect();
+        if !can.is_empty() {
+            devices.insert(hex::encode(device), json!(can));
         }
+    }
+    let can: &[&str] = if !all.is_empty() && all.iter().all(ends) { &ends::CAN } else { &[] };
+    // The names of those that don't show some of its messages yet: only for an app that has such messages.
+    let names = |ends_too: bool, no_ai: bool| -> Vec<String> {
+        let Some(Ok(Some(chain))) = own.map(|own| szfriends_core::store::devices::chain_for_root(c, &own)) else { return vec![] };
+        let old = chain.authorized_devices().filter(|d| {
+            ends_too && !ends(&d.device_key) || no_ai && !apart::takes(c, &d.device_key)
+        });
+        old.take(10).map(|d| d.name.clone()).collect()
+    };
+    let begun = state.connects.begun(c)?.join(" ");
+    let linked: Vec<(String, String, String, bool, bool, i64)> = c
+        .prepare(&format!(
+            "SELECT a.app,a.peer,a.source,a.no_ai,EXISTS(SELECT 1 FROM szp_ends e WHERE e.app=a.app),a.told
+            FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer WHERE a.linked=1 AND {USABLE}
+            OR instr(?1,a.app)>0 AND f.relation=2 AND f.key_change_pending=0",
+        ))
+        .and_then(|mut q| {
+            let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?));
+            q.query_map(params![begun], row)?.collect()
+        })
+        .map_err(internal)?;
+    let mut new = vec![];
+    for (app, peer, source, no_ai, ends_too, told) in linked {
+        let mut meta = json!({"kind":"hello","source":source,"can":can,"devices":devices});
+        let names = names(ends_too, no_ai);
+        if !names.is_empty() {
+            meta["waits_for"] = json!(names);
+        }
+        // Said again when anything of it changes.
+        let digest = szfriends_crypto::blake2b::<20>(None, &[meta.to_string().as_bytes()]);
+        let digest = digest[..6].iter().fold(0i64, |n, byte| n << 8 | i64::from(*byte));
+        if told % 10 < level || told / 10 != digest {
+            let level = level.max(told % 10);
+            meta["level"] = json!(level);
+            meta["timestamp_ms"] = json!(now());
+            new.push((app, peer, meta, digest * 10 + level));
+        }
+    }
+    for (app, peer, meta, told) in new {
+        state.store.connection().execute("UPDATE szp_apps SET told=?2 WHERE app=?1", params![app, told]).map_err(internal)?;
         state.send_text(&peer, format!("Hello{MARK}{meta}"), format!("szp2.hello.{}", media::new_id()))?;
+    }
+    if begins {
+        state.pump_sync(); // now it may ask for what it is missing
     }
     Ok(())
 }

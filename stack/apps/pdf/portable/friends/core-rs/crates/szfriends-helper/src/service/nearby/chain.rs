@@ -10,7 +10,11 @@
 //! goes first so the other side files it under the person, not under that computer. A request to the address in a
 //! connect code carries it too (by_id.rs): whoever made the code learns our computers.
 
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
 use szfriends_core::identity::chain::DeviceChain;
+use szfriends_core::session::{monotonic_now, SessionError};
 use szfriends_core::store::devices::{self, ChainMerge};
 use szfriends_core::store::{unix_now, Person, Relation};
 use szfriends_core::wire::{tag, CloseReason, Frame, FrameType, Pattern};
@@ -20,6 +24,11 @@ use crate::service::devices::{local_device_name, local_device_system};
 #[cfg(feature = "online")]
 use crate::service::mailbox::address;
 use crate::service::State;
+
+use super::short;
+
+/// How soon after our list a session closed at the other end counts as refused over it.
+const LIST_REFUSED_WITHIN: Duration = Duration::from_secs(5);
 
 impl State {
     fn carries_chains(&self, id: u64) -> bool {
@@ -61,12 +70,53 @@ impl State {
         let conn = self.store.connection();
         match devices::own_chain_creating_genesis(conn, &self.devices.identity, &name, &system) {
             Ok(chain) => {
-                if self.send_on(id, &Frame::new(FrameType::Chain).with(tag::CHAIN, chain.encoded().to_vec())) {
+                let hash: [u8; 32] = Sha256::digest(chain.encoded()).into();
+                if self.list_refused_before(id, &hash) {
                     self.sessions.map.get_mut(&id).expect("live").meta.chain_sent = true;
+                    return;
+                }
+                if self.send_on(id, &Frame::new(FrameType::Chain).with(tag::CHAIN, chain.encoded().to_vec())) {
+                    let meta = &mut self.sessions.map.get_mut(&id).expect("live").meta;
+                    meta.chain_sent = true;
+                    meta.list_sent = Some((hash, monotonic_now()));
                 }
             }
             Err(error) => log!("no device chain to send: {error}"),
         }
+    }
+
+    /// Whether the friend's device on this session closed the last one over this very list. One set up again with the
+    /// key it had begins a new list, which a friend holding the old one never takes: each session ended with it.
+    fn list_refused_before(&mut self, id: u64, hash: &[u8; 32]) -> bool {
+        let Some(session) = self.sessions.map.get(&id) else { return false };
+        let (Some(device), Some(conversation)) = (session.channel.remote_identity(), &session.conversation) else {
+            return false;
+        };
+        self.nearby.lists_refused.get(device).is_some_and(|(c, h)| c == conversation && h == hash)
+    }
+
+    /// A session with a friend ended (links_end.rs): closed at the other end for a protocol error right after our list
+    /// went, it is taken for refused, and that device gets it no more until it changes, this app starts again, or the
+    /// two become friends anew. Should something else have been the matter, they only miss this list until then.
+    pub(super) fn note_list_refused(&mut self, id: u64, error: Option<&SessionError>) {
+        if !matches!(error, Some(SessionError::PeerClosed(reason)) if *reason == CloseReason::ProtocolError as u8) {
+            return;
+        }
+        let Some(session) = self.sessions.map.get(&id) else { return };
+        let Some((hash, _)) = session.meta.list_sent.filter(|(_, at)| monotonic_now().saturating_sub(*at) < LIST_REFUSED_WITHIN) else {
+            return;
+        };
+        let (Some(device), Some(conversation)) = (session.channel.remote_identity(), &session.conversation) else {
+            return;
+        };
+        let (device, conversation) = (*device, conversation.clone());
+        log!("our device list was refused by a device of friend {}; held back from it until it changes", short(&conversation));
+        self.nearby.lists_refused.insert(device, (conversation, hash));
+    }
+
+    /// A friendship ended, or they ask again: what their devices refused of ours before says nothing about now.
+    pub(super) fn forget_list_refused(&mut self, conversation: &str) {
+        self.nearby.lists_refused.retain(|_, (of, _)| of != conversation);
     }
 
     /// Our chain to every friend connected now: a computer added, removed or renamed reaches them at once, so they
@@ -128,6 +178,14 @@ impl State {
         }
         let merged = match devices::merge_friend_chain(conn, &data, &root) {
             Ok(merged) => merged,
+            // Their first device, set up again with the key it had, begins its list anew. The one kept stays what we
+            // go by, and the session goes on: it proved that key.
+            Err(_) if device == root && devices::begins_anew(conn, &data, &root) => {
+                if self.nearby.lists_anew.insert(device) {
+                    log!("a friend's device list begins anew; the one known stays");
+                }
+                ChainMerge::Unchanged
+            }
             Err(error) => {
                 // A chain that does not verify from the root we pinned, or forks it, is never believed; the device
                 // that sent it gets no more of this session.

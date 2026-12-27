@@ -143,6 +143,9 @@ pub struct ChannelConfig {
     /// The route's efficient write size; the bytes handed to the link stay under four times it (at least 4 KiB), so
     /// a message queued now can still overtake file chunks.
     pub preferred_write_size: usize,
+    /// Beside a call: a file's next part is handed to the link only once nothing is in flight, so sound, pictures and
+    /// messages never wait behind more than one.
+    pub bulk_yields: bool,
     /// While [`SecureChannel::set_liveness`] asks for it: PING after this long without sending anything, or after
     /// `keepalive_idle` once nothing but PINGs went either way for that long and nothing is watched or queued.
     pub keepalive: Duration,
@@ -172,6 +175,7 @@ impl Default for ChannelConfig {
             handshake_timeout: Duration::from_secs(consts::HANDSHAKE_TIMEOUT_SECONDS),
             refusal_delay: Duration::from_millis(consts::REFUSAL_DELAY_MILLISECONDS),
             preferred_write_size: 65_536,
+            bulk_yields: false,
             keepalive: Duration::from_millis(consts::KEEPALIVE_MILLISECONDS),
             keepalive_idle: Duration::from_millis(consts::KEEPALIVE_IDLE_MILLISECONDS),
             silence: Duration::from_millis(consts::SILENCE_MILLISECONDS),

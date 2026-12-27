@@ -200,6 +200,9 @@ pub(super) fn insert_item(conn: &Connection, item: &Item) -> Result<bool> {
     if known == 0 {
         return Err(StoreError::NotFound);
     }
+    if let Some(text) = &item.text {
+        super::apart::hear(conn, &item.conversation_id, text)?;
+    }
     let exists: i64 = conn.query_row(
         "SELECT (SELECT count(*) FROM messages WHERE conversation_id = ?1 AND item_id = ?2) + \
          (SELECT count(*) FROM sync_deleted WHERE conversation_id = ?1 AND item_id = ?2)",

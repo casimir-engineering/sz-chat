@@ -115,6 +115,12 @@ pub fn is_deleted(conn: &Connection, item_id: &str, conversation_id: &str) -> Re
     Ok(count > 0)
 }
 
+/// It was never here, and comes now.
+pub(crate) fn unmark_deleted(conn: &Connection, item_id: &str, conversation_id: &str) -> Result<()> {
+    conn.execute("DELETE FROM sync_deleted WHERE conversation_id = ?1 AND item_id = ?2", [conversation_id, item_id])?;
+    Ok(())
+}
+
 /// Removes items with their transfers, previews and outbox entries (private files into `files`), marks them deleted
 /// for good unless `keepable`, and drops the bodies of the events that carried them.
 fn delete_items(

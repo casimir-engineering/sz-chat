@@ -126,6 +126,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
             catch (_: Exception) { error = failure }
         }
     }
+    val again = rememberRetry { error = it }
     val available = feed?.searchable == true && data?.string("state") in setOf("active", "unavailable")
     val search = rememberHistorySearch((feed as? GroupFeed)?.account.orEmpty(), HistoryScope(group = id),
         available, extended = available, query = { checkNotNull(feed).search(it) }, jump = jump)
@@ -243,6 +244,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                     else if (action.string("action") in setOf("open", "open_file")) files.open(item, messages.asReversed())
                                     // Only gets what the person tapped.
                                     else if (command?.name == "accept_offer") transfer(command, "Couldn’t download this. Try again.")
+                                    else if (command?.name == "retry_item") again(item, command)
                                     else if (command != null) pending =
                                         PendingAction(item.string("item_id"), command, action.optJSONObject("confirm"))
                                 },

@@ -195,6 +195,8 @@ pub mod failure {
     pub const NOT_FETCHED: &str = "not_fetched";
     pub const GONE: &str = "gone";
     pub const TOO_BIG: &str = "too_big";
+    /// Before the reason that a linked app gave in its own words.
+    pub const SAID: &str = "said:";
     pub const DIGEST_MISMATCH: &str = "digest_mismatch";
     /// Their device calls it delivered, or lost its copy, and this one has not got all of it.
     pub const NOT_WHOLE: &str = "not_whole";

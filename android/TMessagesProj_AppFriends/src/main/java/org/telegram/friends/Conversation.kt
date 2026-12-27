@@ -165,6 +165,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                 if (items.size == 1) "Couldn’t delete this message. Try again." else "Couldn’t delete every message. Try again.")
         }
     }
+    val again = rememberRetry { error = it }
     pending?.let { operation ->
         ActionConfirmation(operation, { pending = null }) {
             if (pending == operation) {
@@ -333,6 +334,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                             catch (failure: Exception) { error = (failure as? app.shenzhen.friends.plugin.FriendsException)?.message ?:
                                                 if (command.name == "fetch_from_device") "Couldn’t download this. Try again." else "Couldn’t get this file again. Try again." }
                                         }
+                                        command?.name == "retry_item" -> again(item, command)
                                         command != null && needsConfirmation(action) ->
                                             pending = PendingAction(item.string("item_id"), command, action.optJSONObject("confirm"))
                                         action.string("action") in setOf("open", "open_file") ->

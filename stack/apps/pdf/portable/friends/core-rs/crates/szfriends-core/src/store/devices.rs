@@ -188,6 +188,16 @@ pub fn merge_friend_chain(conn: &Connection, data: &[u8], root: &[u8; 32]) -> Re
     })
 }
 
+/// Whether `data` is a whole list of the friend with the key `root`, signed by it, that only begins anew: their first
+/// device was set up again and has its key but not the list it had. Never kept in place of ours: whoever took that
+/// device could begin one too, and it would name none of the removals ours does (ADR 0012, Consequences).
+pub fn begins_anew(conn: &Connection, data: &[u8], root: &[u8; 32]) -> bool {
+    let Ok(theirs) = DeviceChain::decode(data, Some(root)) else { return false };
+    let kept = stored_chain(conn, "WHERE root_pk = ?1 AND own = 0", Some(root)).ok().flatten();
+    let kept = kept.and_then(|(kept, _)| DeviceChain::decode(&kept, Some(root)).ok());
+    kept.is_some_and(|kept| kept.genesis_hash() != theirs.genesis_hash())
+}
+
 /// Our Add by ID answered by a device other than its person's first: the row the answer made names that device until
 /// its chain says whose it is. It moves to the root (and the first device's static key) only while it is that
 /// device's row and nobody in the list holds the root; the chain is kept with it.

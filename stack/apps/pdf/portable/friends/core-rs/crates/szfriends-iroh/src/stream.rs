@@ -194,6 +194,7 @@ impl QuicStream {
                 peer_ended: ended,
                 opening: self.opening,
                 rate: Rate::default(),
+                beside: None,
             };
         (reader, writer)
     }
@@ -208,6 +209,11 @@ impl Datagrams {
     pub fn send(&self, data: &[u8]) -> bool {
         self.0.max_datagram_size().is_some_and(|max| data.len() <= max)
             && self.0.send_datagram(data.to_vec().into()).is_ok()
+    }
+
+    /// The name of the path they take now.
+    pub fn way(&self) -> Option<String> {
+        self.0.paths().iter().find(|path| path.is_selected()).map(|path| path.id().to_string())
     }
 
     /// The next one that has arrived.
@@ -270,6 +276,7 @@ pub struct QuicWriter {
     peer_ended: Arc<AtomicBool>,
     opening: Option<u8>,
     rate: Rate,
+    beside: Option<Beside>,
 }
 
 impl std::fmt::Debug for QuicWriter {
@@ -389,7 +396,157 @@ impl Rate {
     }
 }
 
+/// Whether a call runs on this device: then files give way to it on every connection.
+static BESIDE_CALL: AtomicBool = AtomicBool::new(false);
+
+/// A call began or ended.
+pub fn set_beside_call(call: bool) {
+    BESIDE_CALL.store(call, Ordering::Relaxed);
+}
+
+/// A call runs.
+pub fn beside_call() -> bool {
+    BESIDE_CALL.load(Ordering::Relaxed)
+}
+
+/// How much of a file may be under way beside a call. The round trip grows as soon as more is sent than the line
+/// carries, by whomever: the file then gives way, and takes what is left once it is short again (as LEDBAT, RFC 6817,
+/// does for downloads in the background). Sound and pictures do not ask.
+#[derive(Debug)]
+struct Beside {
+    ahead: f64,
+    /// Nothing waited yet: twice as much every round trip.
+    rising: bool,
+    trips: Vec<Trips>,
+    span: Instant,
+    turn: Instant,
+    /// The longest round trip of the paths that carry.
+    trip: Duration,
+    /// All that was allowed was under way since the last turn.
+    full: bool,
+}
+
+/// One path's round trips.
+#[derive(Debug)]
+struct Trips {
+    on: PathId,
+    /// The shortest of this span and the one before.
+    shortest: (Duration, Duration),
+    /// What had gone over it at the last turn, and whether anything did in the turn before: only then is its round trip
+    /// today's.
+    sent: u64,
+    carries: bool,
+}
+
+impl Beside {
+    const LEAST: f64 = 4096.0;
+    const FIRST: f64 = 16_384.0;
+    const MOST: f64 = 4_194_304.0;
+    const SPAN: Duration = Duration::from_secs(10);
+
+    fn new(now: Instant) -> Self {
+        let trip = Duration::from_millis(100);
+        Self { ahead: Self::FIRST, rising: true, trips: Vec::new(), span: now, turn: now, trip, full: false }
+    }
+
+    /// Whether the file's next part may go. `paths`: each one's round trip and what went over it so far.
+    fn room(&mut self, now: Instant, paths: &[(PathId, Duration, u64)], under_way: u64) -> bool {
+        // Every span begins with a rest: with the file always under way, its own wait would pass for the line's.
+        if now.duration_since(self.span) < self.trip * 3 / 2 && !self.rising {
+            for (on, trip, _) in paths {
+                if let Some(known) = self.trips.iter_mut().find(|known| known.on == *on && known.carries) {
+                    known.shortest.1 = known.shortest.1.min(*trip);
+                }
+            }
+            return false;
+        }
+        // Rising takes two: what it changed must be heard before it goes on.
+        if now.duration_since(self.turn) >= if self.rising { self.trip * 2 } else { self.trip } {
+            self.turn(now, paths);
+        }
+        let room = under_way as f64 <= self.ahead;
+        self.full |= !room;
+        room
+    }
+
+    fn turn(&mut self, now: Instant, paths: &[(PathId, Duration, u64)]) {
+        self.trips.retain(|known| paths.iter().any(|(on, _, _)| *on == known.on));
+        let anew = now.duration_since(self.span) >= Self::SPAN;
+        let before = self.trips.iter().any(|known| known.carries);
+        let (mut stays, mut holds, mut longest) = (false, 1.0_f64, Duration::ZERO);
+        let mut waits_little = true;
+        for (on, trip, sent) in paths {
+            let at = self.trips.iter().position(|known| known.on == *on).unwrap_or_else(|| {
+                self.trips.push(Trips { on: *on, shortest: (*trip, *trip), sent: *sent, carries: false });
+                self.trips.len() - 1
+            });
+            let known = &mut self.trips[at];
+            let carries = sent.saturating_sub(known.sent) >= 1200;
+            stays |= carries && known.carries;
+            (known.sent, known.carries) = (*sent, carries);
+            if !carries {
+                continue;
+            }
+            if anew {
+                known.shortest = (known.shortest.1, *trip);
+            }
+            known.shortest.1 = known.shortest.1.min(*trip);
+            let shortest = known.shortest.0.min(known.shortest.1);
+            let (waits, bearable) = (*trip - shortest, Duration::from_millis(20) + shortest / 5);
+            if waits > bearable {
+                // What the line holds is what was under way less what waited; a little may wait, so it never runs dry.
+                holds = holds.min((shortest + bearable / 2).as_secs_f64() / trip.as_secs_f64());
+            }
+            waits_little &= waits < bearable / 2;
+            longest = longest.max(*trip);
+        }
+        if longest > Duration::ZERO {
+            self.trip = longest;
+        }
+        if before && !stays && longest > Duration::ZERO {
+            // Everything goes another way now, which may be far slower.
+            (self.ahead, self.rising) = (self.ahead.min(Self::FIRST), true);
+        } else if holds < 1.0 {
+            self.ahead *= holds.clamp(0.5, 0.9);
+            self.rising = false;
+        } else if self.full {
+            self.ahead *= match self.rising {
+                true => 2.0,
+                false if waits_little => 1.25,
+                false => 1.05,
+            };
+        }
+        self.ahead = self.ahead.clamp(Self::LEAST, Self::MOST);
+        if anew {
+            self.span = now;
+        }
+        (self.turn, self.full) = (now, false);
+    }
+}
+
 impl QuicWriter {
+    /// Whether a file's next part may go: at once without a call, beside one while the line has room for it.
+    pub fn room_beside_call(&mut self) -> bool {
+        if !beside_call() || self.connection.close_reason().is_some() {
+            self.beside = None;
+            return true;
+        }
+        let now = Instant::now();
+        let (mut paths, mut windows, mut under_way) = (Vec::with_capacity(8), Vec::with_capacity(8), 0);
+        for path in self.connection.paths().iter() {
+            let stats = path.stats();
+            paths.push((path.id(), stats.rtt, stats.udp_tx.bytes));
+            windows.push((path.id(), stats.cwnd));
+            under_way = stats.szf_unacked;
+        }
+        let beside = self.beside.get_or_insert_with(|| Beside::new(now));
+        // What waits for QUIC's own window keeps sound and pictures waiting there too.
+        let room = beside.room(now, &paths, under_way);
+        let carries = |on: &PathId| beside.trips.iter().any(|known| known.on == *on && known.carries);
+        let window = windows.iter().filter(|(on, _)| carries(on)).map(|(_, window)| *window).max();
+        room && window.is_none_or(|window| under_way <= window * 3 / 4)
+    }
+
     /// Waits until the connection holds little more than its paths carry, and says how much was written so far. QUIC
     /// would take megabytes at once, and what it took goes out in order: a message, a call's sign of life or its
     /// picture written after a photo waited for all of that, many seconds on a slow line. What waits in the session's

@@ -56,6 +56,8 @@ struct Reach {
 /// Loaded once, so the pass after every input costs nothing while no code is waiting.
 #[derive(Default)]
 pub(crate) struct Connects {
+    /// What is known of the devices of those that get an app's messages from here.
+    known: Option<[u8; 20]>,
     all: Vec<Connect>,
     seen: Option<u64>,
     /// The store as `adopt` last read it.
@@ -390,6 +392,16 @@ pub(in crate::service) fn pass(state: &mut State) {
     }
     advance(state);
     super::ends::pass(state);
+    // Another of a person's devices can have what waits for them.
+    let given = szfriends_core::store::apart::given(state.store.connection());
+    if !given.is_empty() {
+        let known = szfriends_core::store::apart::known(state.store.connection());
+        if state.connects.known.replace(known).is_some_and(|before| before != known) {
+            for conversation in given {
+                state.deliver_to(&conversation);
+            }
+        }
+    }
     if state.connects.due.borrow().is_some_and(|at| now() > at) {
         *state.connects.due.borrow_mut() = None;
         state.changed();

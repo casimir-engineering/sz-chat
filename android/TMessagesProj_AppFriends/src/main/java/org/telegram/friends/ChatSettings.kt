@@ -75,7 +75,7 @@ internal suspend fun watchNativeView(view: String, account: String, params: JSON
 @Composable
 internal fun ChatSettings(back: (() -> Unit)?, profile: () -> Unit, appearance: () -> Unit, updates: () -> Unit,
                           devices: () -> Unit, notifications: () -> Unit, storage: () -> Unit, mesh: () -> Unit, folders: () -> Unit, apps: () -> Unit, assistant: () -> Unit,
-                          phoneAssistant: () -> Unit, translation: () -> Unit, privacy: () -> Unit, lock: () -> Unit, calls: () -> Unit) {
+                          phoneAssistant: () -> Unit, translation: () -> Unit, privacy: () -> Unit, lock: () -> Unit, calls: () -> Unit, licenses: () -> Unit) {
     val context = LocalContext.current
     val list by FriendsHost.list.collectAsState()
     val footer = list?.optJSONObject("footer")
@@ -127,6 +127,7 @@ internal fun ChatSettings(back: (() -> Unit)?, profile: () -> Unit, appearance: 
             }
             if (BuildConfig.UPDATE_ENABLED) UpdateLink(updates)
         }
+        SettingsCard { SettingsRow("Open-source licenses", R.drawable.msg_info, Tile.GRAY, open = licenses) }
     }
     LaunchedEffect(given) { if (!given) qr = false }
     if (qr && given) MyCode { qr = false }

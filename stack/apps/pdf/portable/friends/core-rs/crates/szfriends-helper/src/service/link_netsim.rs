@@ -137,7 +137,7 @@ fn receive_side<E: Send + 'static>(
     std::thread::spawn(move || {
         for event in from_link {
             let sent = match event {
-                LinkEvent::Written(_) => direct.send(wrap(event)).is_ok(),
+                LinkEvent::Written(_) | LinkEvent::FileWaits(..) => direct.send(wrap(event)).is_ok(),
                 _ => to_pacer.send(event).is_ok(),
             };
             if !sent {

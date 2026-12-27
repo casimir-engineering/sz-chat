@@ -157,6 +157,8 @@ private sealed interface Page {
     data object Lock : Page
     data object Calls : Page
     data object Mesh : Page
+    data object Licenses : Page
+    data class LicenseOf(val license: License) : Page
     data object PhoneAssistant : Page
     data object AddFriends : Page
     data object Contacts : Page
@@ -193,6 +195,7 @@ private sealed interface Page {
         Lock -> "App lock"
         Calls -> "Calls"
         Mesh -> "Help people nearby"
+        Licenses, is LicenseOf -> "Open-source licenses"
         PhoneAssistant -> "Phone assistant"
         AddFriends -> "Add friends"
         Contacts -> "Contacts"
@@ -560,7 +563,8 @@ private fun MessengerScreens() {
             is Page.Translation -> { dismissInput(); page = current.from }
             is Page.Folders -> { dismissInput(); page = current.from }
             is Page.LinkedApps -> { dismissInput(); page = current.from }
-            Page.Appearance, Page.Updates, Page.Notifications, Page.Storage, Page.Privacy, Page.Lock, Page.Calls, Page.Mesh, Page.PhoneAssistant -> page = Page.Settings
+            Page.Appearance, Page.Updates, Page.Notifications, Page.Storage, Page.Privacy, Page.Lock, Page.Calls, Page.Mesh, Page.PhoneAssistant, Page.Licenses -> page = Page.Settings
+            is Page.LicenseOf -> page = Page.Licenses
             Page.Cities, Page.ChatBackground -> page = Page.Appearance
             Page.AddFriends, is Page.NewGroup -> leave()
             else -> home()
@@ -681,7 +685,7 @@ private fun MessengerScreens() {
                             { page = Page.Updates }, { page = Page.Devices(current) }, { page = Page.Notifications },
                             { page = Page.Storage }, { page = Page.Mesh },
                             { page = Page.Folders(account, current) }, { page = Page.LinkedApps(current) }, { launchAssistant(current, emptySet()) },
-                            { page = Page.PhoneAssistant }, { page = Page.Translation(current) }, { page = Page.Privacy }, { page = Page.Lock }, { page = Page.Calls })
+                            { page = Page.PhoneAssistant }, { page = Page.Translation(current) }, { page = Page.Privacy }, { page = Page.Lock }, { page = Page.Calls }, { page = Page.Licenses })
                     }
                     Page.Privacy -> key(account) { PrivacySettings(settingsData, { page = Page.FriendsSee(current) }, back) }
                     is Page.FriendsSee -> key(account) { PresenceSettings(settingsData, page == current, back) }
@@ -691,6 +695,8 @@ private fun MessengerScreens() {
                     Page.Profile -> key(account) { NativeProfile(profileData, null) { page = Page.Devices(current) } }
                     is Page.Devices -> NativeDevices(profileData, settingsData, back)
                     Page.Notifications -> key(account) { AlertSettings(settingsData, back) }
+                    Page.Licenses -> LicenseList(back) { page = Page.LicenseOf(it) }
+                    is Page.LicenseOf -> LicenseText(current.license, back)
                     Page.Mesh -> key(account) { MeshSettings(settingsData, back) }
                     Page.PhoneAssistant -> key(account) { PhoneAssistantSettings(account, back) }
                     Page.Storage -> key(account) { StorageSettings(settingsData, back) }

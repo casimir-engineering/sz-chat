@@ -226,6 +226,11 @@ impl State {
         channel.set_config(szfriends_core::session::ChannelConfig {
             capabilities,
             preferred_write_size,
+            bulk_yields: self.calls.using_media()
+                && matches!(
+                    meta.dialed_route,
+                    szfriends_core::wire::RouteMethod::Internet | szfriends_core::wire::RouteMethod::Relay
+                ),
             ..Default::default()
         });
         let route = meta.dialed_route;
@@ -326,6 +331,11 @@ impl State {
             LinkEvent::Eof(id) => {
                 if let Some(s) = self.sessions.map.get_mut(&id) {
                     s.channel.link_closed_by_peer();
+                }
+            }
+            LinkEvent::FileWaits(id, waits) => {
+                if let Some(s) = self.sessions.map.get_mut(&id) {
+                    s.channel.file_waits(waits, now);
                 }
             }
             LinkEvent::Written(id) => {

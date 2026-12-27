@@ -223,8 +223,11 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
         if let Some(row) = item_row(&state.store, &app.peer, id) {
             let sent = state.item_facts(row);
             let (item_id, sent_at, outbox) = (facts.item_id.clone(), facts.sent_at, facts.outbox_state);
+            // Why the linked app did not take it: that file's own row knows nothing of it.
+            let said = facts.failure_reason.take().filter(|why| why.starts_with(failure::SAID));
             *facts = sent;
             (facts.item_id, facts.sent_at, facts.outbox_state) = (item_id, sent_at, outbox);
+            facts.failure_reason = said.or(facts.failure_reason.take());
         }
     } else {
         found = held(c, &app.facts.id, id, "original");

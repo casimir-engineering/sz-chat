@@ -3,7 +3,7 @@
 //! The host stores nothing for this. The woken device fetches the message, and what was read, from this one.
 use super::*;
 use std::time::{Duration, Instant};
-use szfriends_core::{store::linked, store::sync_history, sync::vector_covers};
+use szfriends_core::{store::{apart, linked, sync_history}, sync::vector_covers};
 
 /// Long enough for a connected device to say it has the message, and for the person to have read it here.
 const SETTLE: Duration = Duration::from_millis(1500);
@@ -232,7 +232,13 @@ fn lacking(state: &State, arrived: &Arrived, held: &[(&Key, Option<szfriends_cor
     } else {
         sync_history::origins_of_item(state.store.connection(), &arrived.item, &arrived.conversation).unwrap_or_default()
     };
+    // One that may not have it would find nothing.
+    let rule = match arrived.conversation.starts_with(GROUP) {
+        true => apart::Rule::default(),
+        false => apart::of_item(state.store.connection(), &arrived.conversation, &arrived.item),
+    };
     held.iter()
+        .filter(|(device, _)| !rule.any() || apart::may(state.store.connection(), rule, device))
         .filter(|(_, v)| !v.as_ref().is_some_and(|v| origins.iter().any(|(a, seq)| vector_covers(v, a, *seq))))
         .map(|(device, _)| **device)
         .collect()

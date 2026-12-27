@@ -146,6 +146,11 @@ fn active(s: &State, e: &OutboxEntry, root: Key, device: Key) -> Option<HashSet<
     if current.kind == OutboxKind::Group && !takes_group_event(&s.store, &current, &root) {
         return None;
     }
+    if apart::of_entry(s.store.connection(), &current)
+        .is_some_and(|rule| !apart::friend_may(s.store.connection(), &e.conversation_id, rule, &device))
+    {
+        return None;
+    }
     let members = roster(&s.store, &root)?;
     members.contains(&device).then_some(members)
 }
@@ -278,7 +283,7 @@ impl Network {
                 self.cursor = Some((stamp, token.clone()))
             }
             let Some(e) = s.store.outbox_entry(&token).ok().flatten() else { continue };
-            if s.sessions.live_for(&e.conversation_id).is_some() {
+            if s.target_for(&e).is_some() {
                 continue;
             }
             let Some(root) = s
@@ -292,8 +297,10 @@ impl Network {
                 continue;
             };
             let Some(devices) = roster(&s.store, &root) else { continue };
+            let rule = apart::of_entry(s.store.connection(), &e);
             let Some(device) = devices.into_iter().find(|d| {
-                !self.retries.get(d).is_some_and(|(_, t)| *t > now)
+                rule.is_none_or(|rule| apart::friend_may(s.store.connection(), &e.conversation_id, rule, d))
+                    && !self.retries.get(d).is_some_and(|(_, t)| *t > now)
                     && !self.delivered.get(&token).is_some_and(|set| set.contains(d))
                     && !self
                         .paths
@@ -476,7 +483,7 @@ impl Route {
             return None;
         }
         if let Role::Source { entry, root, device: wanted } = &self.kind {
-            if device != *wanted || s.sessions.live_for(&entry.conversation_id).is_some() {
+            if device != *wanted || s.target_for(entry).is_some() {
                 return None;
             }
             active(s, entry, *root, device)?;
@@ -520,7 +527,7 @@ impl Route {
         }
         let Role::Source { entry, root, device } = &self.kind else { return None };
         active(s, entry, *root, *device)?;
-        if s.sessions.live_for(&entry.conversation_id).is_some() {
+        if s.target_for(entry).is_some() {
             return None;
         }
         if entry.kind == OutboxKind::Group {
