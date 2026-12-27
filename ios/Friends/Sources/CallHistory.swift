@@ -122,6 +122,9 @@ final class CallHistory: ObservableObject {
         returned(call.conference ? "group:" + call.group : call.conversation)
     }
 
+    /// The person opened the chat, where the call has its line.
+    func looked(at chat: String) { returned(chat) }
+
     private func returned(_ chat: String) {
         MissedCalls.withdraw(calls.filter { $0.missed && $0.chat == chat }.map(\.id))
     }

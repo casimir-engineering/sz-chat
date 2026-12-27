@@ -49,6 +49,8 @@ final class DirectCalls: ObservableObject {
     var idleForRelay: Bool { current.state == .idle && !busy && pushInvite == nil }
     private var pushPolling = false
     private var refreshingPush = false
+    /// The person left the app, and what they sent is still going out.
+    var leaving = false { didSet { updateReachability() } }
     /// The connection is interrupted and nothing has been heard since: the tone runs, also after the sound had to start anew.
     private var toneDue = false
     private var interrupted = false
@@ -123,7 +125,7 @@ final class DirectCalls: ObservableObject {
     }
 
     private func updateReachability() {
-        let awake = !background || current.state != .idle || pushInvite != nil || refreshingPush
+        let awake = !background || current.state != .idle || pushInvite != nil || refreshingPush || leaving
         guard helperAwake != awake else { return }
         helperAwake = awake
         friends_foreground(awake)
@@ -173,8 +175,11 @@ final class DirectCalls: ObservableObject {
         updateReachability()
     }
 
-    private func finishTask() {
+    /// - Parameter expired: iOS gives no more time, so nothing new begins.
+    private func finishTask(expired: Bool = false) {
         guard callTask != .invalid else { return }
+        // It goes on from there, during the call and after it.
+        if !expired { Leaving.shared.left() }
         UIApplication.shared.endBackgroundTask(callTask)
         callTask = .invalid
     }
@@ -182,7 +187,7 @@ final class DirectCalls: ObservableObject {
     private func beginRingingTask() {
         guard callTask == .invalid else { return }
         callTask = UIApplication.shared.beginBackgroundTask(withName:"Answer call") { [weak self] in
-            self?.finishTask()
+            self?.finishTask(expired: true)
         }
     }
 

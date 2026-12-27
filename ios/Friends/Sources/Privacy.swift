@@ -13,6 +13,8 @@ final class PrivacyDelegate: NSObject, UIApplicationDelegate {
         AppPlace.watch()
         PrivateNotifications.shared.install()
         PushWake.shared.launch()
+        Leaving.shared.install()
+        IconNumber.shared.install()
         return true
     }
 
@@ -70,6 +72,8 @@ final class PrivateNotifications {
         let reply: [String:String]?
         let silent: Bool?
         let history_id: String?
+        /// `missed_call`: not a message.
+        let event: String?
         // Of a linked app that needs the person.
         let title: String?
         let body: String?
@@ -98,8 +102,9 @@ final class PrivateNotifications {
     }
 
     private func tag(_ thread: String) -> String? {
-        guard let vault = Friends.shared.vault else { return nil }
-        return vault.alertID(thread: thread)
+        // The saved state can’t be opened while the phone is locked. A name of its own each time would leave several
+        // notices of one chat.
+        NoticeNames.name(thread, account: Friends.shared.folderAccount) ?? Friends.shared.vault?.alertID(thread: thread)
     }
 
     func post(_ invoke: Invoke) throws {
@@ -188,6 +193,7 @@ final class PrivateNotifications {
     }
 
     private static func summary(_ post: Post) -> String {
+        if post.event == "missed_call" { return "Missed call" }
         switch post.kind {
         case "message": return "New message"
         case "group": return "New group message"
@@ -199,7 +205,9 @@ final class PrivateNotifications {
     }
 
     func clear(_ thread: String) {
-        let ids = [tag(thread),transient.removeValue(forKey: thread)].compactMap { $0 }
+        // Also what a version before this one posted.
+        let ids = [tag(thread),Friends.shared.vault?.alertID(thread: thread),transient.removeValue(forKey: thread)].compactMap { $0 }
+        MissedCalls.looked(at: thread)
         center.removePendingNotificationRequests(withIdentifiers: ids)
         center.removeDeliveredNotifications(withIdentifiers: ids)
     }
@@ -258,7 +266,7 @@ final class PrivateNotifications {
             return
         }
         let handler = Completion(completion)
-        pending.append(Response(id: request.identifier, action: action,
+        pending.append(Response(id: MissedCalls.chat(request) ?? request.identifier, action: action,
                                 cursor: request.content.targetContentIdentifier, text: text, completion: handler,
                                 thread: transient.first { $0.value == request.identifier }?.key))
         DispatchQueue.main.asyncAfter(deadline: .now()+15) { [weak self] in
@@ -315,7 +323,7 @@ final class PrivateNotifications {
         for item in batch where !item.completion.finished || item.action == "reply" {
             guard let row = rows.first(where: {
                 let id = $0.text("conversation_id")
-                return !id.isEmpty && (storage.alertID(thread: id) == item.id || item.thread == id)
+                return !id.isEmpty && (tag(id) == item.id || storage.alertID(thread: id) == item.id || item.thread == id)
             }) else { pending.append(item); continue }
             let id = row.text("conversation_id")
             let group = GroupChat.rawID(id)

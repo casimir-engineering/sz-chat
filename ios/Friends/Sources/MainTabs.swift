@@ -63,19 +63,8 @@ struct MainBar: View {
     @Environment(\.colorScheme) private var scheme
     @State private var typing = false
 
-    /// Friend requests count, muted and archived chats don’t.
-    private var unread: Int {
-        let state = core.local
-        return (core.groupRows + core.chatRows + core.linkedRows).reduce(0) { sum,row in
-            let id = row.text("conversation_id")
-            guard !row.flag("muted"), !row.flag("chat_deleted"), !state.archived.contains(id) else { return sum }
-            let count = row["unread_count"] as? Int ?? 0
-            return sum + (count > 0 ? count : row.flag("unread") || state.markedUnread(id) || row.text("request_direction") == "incoming" ? 1 : 0)
-        }
-    }
-
     var body: some View {
-        let unread = unread
+        let unread = core.unreadNumber
         Group {
             // The keyboard needs the room.
             if !typing {

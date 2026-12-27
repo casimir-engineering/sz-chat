@@ -42,3 +42,15 @@ extension Friends {
         },marks:false)
     }
 }
+
+extension Friends {
+    /// For Chats and the app’s icon. Friend requests count, muted and archived chats don’t.
+    var unreadNumber: Int {
+        (groupRows + chatRows + linkedRows).reduce(0) { sum,row in
+            let id = row.text("conversation_id")
+            guard !row.flag("muted"), !row.flag("chat_deleted"), !local.archived.contains(id) else { return sum }
+            let count = row["unread_count"] as? Int ?? 0
+            return sum + (count > 0 ? count : row.flag("unread") || local.markedUnread(id) || row.text("request_direction") == "incoming" ? 1 : 0)
+        }
+    }
+}

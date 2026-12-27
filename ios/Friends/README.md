@@ -33,6 +33,11 @@ python3 -B device.py
 - Settings includes profile photo cropping, display name, device linking, notification sounds and background ringing. Alerts display **SZ Chat** and a generic line such as “New message”. Open an alert to resolve its opaque identifier to the current account’s chat after unlock. **Reply** and **Mark as read** require system authentication. A reply that can’t be sent moves to that chat’s draft. Activating a device-link alert opens the chat list with its request.
 - Press and hold a private chat in the list to mute it or mark it as read. **Delete** in a message’s menu removes the message from this device only. Reactions, editing and deleting for everyone appear in any chat or group whose `features` and message actions offer them.
 
+## Leaving the app
+
+- For up to 25 seconds after the app was left, or did in the background what a push woke it for, it stays awake until everything written is sent (`Leaving.swift`). Then the library lets its connections go (`push_rest`), so that friends’ apps use the mailbox at once and a push comes. Back in front, `push_refresh` makes a new connection to the host. `ends` lets them go although something still waits; libraries that don’t know it wait.
+- The number on the icon is the one at **Chats** (`unreadNumber`). A call that rang here and wasn’t taken leaves a silent notice (`MissedCalls.swift`). Notices are named by a key that can be read while the phone is locked (`NoticeNames`).
+
 ## Contacts
 
 - **New chat → Contacts** lists friends and, in a tab for each linked app, the people one has a chat with there (`plugin_threads`, 100 at a time, read again when `plugins_revision` changes while the page is open). Chinese names stand under the letter they are spoken with. The strip of letters shows from 20 people and 4 letters. A tap opens the person's page; from **Message** there, Back leads to the chats.

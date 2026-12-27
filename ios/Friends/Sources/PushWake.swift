@@ -87,6 +87,8 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
     private var finishing = UIBackgroundTaskIdentifier.invalid
     private var mayRegister: Bool { presenting || finishing != .invalid }
     private var fetches: [Fetch] = []
+    /// Something a push announced is being fetched.
+    var fetching: Bool { !fetches.isEmpty }
 
     private struct TokenSet: Equatable {
         let target: String
@@ -441,6 +443,8 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
         fetches.remove(at: index)
         PrivateNotifications.shared.settled(work.hint)
         keepAwake()
+        // Whoever writes next must find this phone at rest, or no push comes.
+        if fetches.isEmpty { Leaving.shared.left() }
         work.completion(result)
         if index == 0, !fetches.isEmpty { advanceFetch(Friends.shared) }
     }
