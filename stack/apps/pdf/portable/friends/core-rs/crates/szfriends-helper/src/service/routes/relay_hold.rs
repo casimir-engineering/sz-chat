@@ -210,6 +210,7 @@ impl State {
         if due && since >= ELSEWHERE_AFTER && !self.carried_by(RouteMethod::Internet) {
             self.routes.hold.elsewhere = Some(Instant::now());
             crate::nearby::quic::try_elsewhere();
+            crate::service::path_log::other_port();
         }
     }
 

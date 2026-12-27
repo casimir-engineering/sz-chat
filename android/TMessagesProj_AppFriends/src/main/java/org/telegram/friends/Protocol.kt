@@ -40,6 +40,8 @@ class Draft(
     private val plain: Boolean = false,
     // What the person wrote themselves, while the body is its translation.
     internal val own: OwnText? = null,
+    // Its photos go out as they are, also where they would be made smaller.
+    internal val original: Boolean = false,
 ) {
     // Persist the exact wire text including the quote, so a restored retry never
     // changes either its payload or its idempotency token.
@@ -69,9 +71,10 @@ class Draft(
     internal fun untranslated(): Draft = if (own == null) this else
         Draft(replyText(reply?.quote, own.text), files, pending = pending, quoted = quoted, mentions = own.mentions)
 
-    internal fun submit(): Draft {
+    internal fun submit(original: Boolean = this.original): Draft {
         if (empty) return this
-        val message = if (pending.isEmpty()) this else Draft(text, files, token, quoted = quoted, mentions = mentions, own = own)
+        val message = if (pending.isEmpty() && original == this.original) this else
+            Draft(text, files, token, quoted = quoted, mentions = mentions, own = own, original = original)
         return Draft(pending = pending + message)
     }
 
@@ -105,7 +108,10 @@ class Draft(
         check(SZFriends.role() == "standalone") { "Sending requires the local Friends account." }
         val kind = if (text.isBlank()) "send_files" else "send_message"
         if (isChannelRef(id)) withChannelPhotos(files) { FriendsHost.call(kind, fields(id, files = it)) }
-        else withPreviews(files) { previews -> FriendsHost.call(kind, fields(id, previews)) }
+        else {
+            val given = if (!isAppRef(id) || original) files else withContext(Dispatchers.IO) { files.map(SmallPhotos::of) }
+            withPreviews(given) { previews -> FriendsHost.call(kind, fields(id, previews, given)) }
+        }
     }
 }
 

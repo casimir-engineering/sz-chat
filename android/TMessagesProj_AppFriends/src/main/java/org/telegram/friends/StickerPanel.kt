@@ -59,6 +59,7 @@ import kotlinx.coroutines.withContext
 
 private val cell = 76.dp
 private val corner = RoundedCornerShape(10.dp)
+private const val NEW = "New"
 // In kilobytes. An ID stands for one picture, so nothing here is ever out of date.
 private val small = object : LruCache<String, ImageBitmap>(12 * 1024) {
     override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4 / 1024 + 1
@@ -95,6 +96,8 @@ internal fun StickerGrid(modifier: Modifier, ready: Boolean, report: (String?) -
     val lately = remember(fresh) { MyStickers.recent }
     var held by remember { mutableStateOf<Pair<OwnSticker, Boolean>?>(null) }
     var ordering by remember { mutableStateOf(false) }
+    val sources = rememberStickerSources({ report(it) }, actions::make)
+    val more: StickerSources? = sources.takeIf { MyStickers.on && MyStickers.fromFiles }
     Box(modifier) {
         val all = MyStickers.all
         when {
@@ -102,8 +105,10 @@ internal fun StickerGrid(modifier: Modifier, ready: Boolean, report: (String?) -
                 Hint("Couldn’t load your stickers.")
                 TextButton({ tries++ }) { Text("Try again") }
             }
-            all.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) {
-                Hint("Hold a sticker in a chat and choose “Add to my stickers”. You’ll have it here on all your devices.")
+            all.isEmpty() -> Column(Modifier.fillMaxSize(), Arrangement.spacedBy(10.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+                if (more != null) Box(Modifier.size(cell)) { NewSticker(more) }
+                Hint(if (more != null) "Make stickers from your photos and GIFs, or hold a picture in a chat and choose “Add to stickers”. You’ll have them here on all your devices."
+                    else "Hold a sticker in a chat and choose “Add to stickers”. You’ll have it here on all your devices.")
             }
             ordering -> StickerOrder(all, actions) { ordering = false }
             else -> {
@@ -120,6 +125,8 @@ internal fun StickerGrid(modifier: Modifier, ready: Boolean, report: (String?) -
                 LazyVerticalGrid(GridCells.Adaptive(cell), Modifier.weight(1f).fillMaxWidth().alpha(if (ready) 1f else .5f), grid, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
                     fun part(name: String, stickers: List<OwnSticker>, own: Boolean) {
                         item(name, span = { GridItemSpan(maxLineSpan) }) { Heading(name) }
+                        // The first of all in the panel.
+                        if (more != null && own == recent.isEmpty()) item(NEW) { NewSticker(more) }
                         itemsIndexed(stickers, key = { _, it -> "$name/${it.id}" }) { index, sticker ->
                             StickerCell(sticker, "Sticker ${index + 1} of ${stickers.size}" + notHere(sticker), { send(sticker) }, { held = sticker to own },
                                 if (own && stickers.size > 1) ({ ordering = true }) else null) { actions.remove(sticker.id) }
@@ -161,12 +168,31 @@ private fun shownIn(grid: LazyGridState): List<String> {
                 snapshotFlow {
                     // Headings have no picture.
                     if (grid.isScrollInProgress) null else grid.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
-                        .filter { it != "Recent" && it != "My stickers" }.map { it.substringAfterLast('/') }.distinct()
+                        .filter { '/' in it }.map { it.substringAfterLast('/') }.distinct()
                 }.filterNotNull().distinctUntilChanged().collect { shown = it; MyStickers.show(it) }
             } finally { MyStickers.show(emptyList()) }
         }
     }
     return shown
+}
+
+/** The first place in the panel: makes new stickers. */
+@Composable
+private fun NewSticker(sources: StickerSources) {
+    val colors = MaterialTheme.colorScheme
+    var open by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth().aspectRatio(1f).padding(6.dp).clip(corner).background(colors.onSurface.copy(alpha = .06f))
+        .clickable(role = Role.Button) { open = true }.semantics { contentDescription = "New sticker" }, Alignment.Center) {
+        Canvas(Modifier.size(26.dp)) {
+            val line = 2.5.dp.toPx()
+            for (way in listOf(Offset(size.width / 2, 0f), Offset(0f, size.height / 2)))
+                drawLine(colors.onSurfaceVariant, center - way, center + way, line, androidx.compose.ui.graphics.StrokeCap.Round)
+        }
+        DropdownMenu(open, { open = false }) {
+            DropdownMenuItem({ Text("Photos") }, { open = false; sources.photos() }, leadingIcon = { Icon(painterResource(R.drawable.msg_photos), null, Modifier.size(23.dp)) })
+            DropdownMenuItem({ Text("Files") }, { open = false; sources.files() }, leadingIcon = { Icon(painterResource(R.drawable.msg_sendfile), null, Modifier.size(23.dp)) })
+        }
+    }
 }
 
 private fun notHere(sticker: OwnSticker) = if (sticker.path.isEmpty()) ", not here yet" else ""

@@ -1,5 +1,7 @@
 package org.telegram.friends
 
+import android.content.Context
+import android.net.Uri
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -34,6 +36,8 @@ internal object MyStickers {
     private val turn = Mutex()
 
     val on get() = FriendsHost.agreed("stickers")
+    /** Whether any picture can become one, not only a sticker in a chat. */
+    val fromFiles get() = "stickers.file" in FriendsHost.helperCapabilities()
 
     suspend fun read(account: String) {
         if (owner != account) { all = null; recent = emptyList(); owner = account }
@@ -77,7 +81,7 @@ private fun reason(error: Exception, otherwise: String) = (error as? FriendsExce
 
 /** What is done with the person's stickers from a chat, or from the panel below it. */
 @Stable
-internal class StickerActions(private val scope: CoroutineScope, private val failed: (String?) -> Unit) {
+internal class StickerActions(private val scope: CoroutineScope, private val maker: StickerMaker, private val failed: (String?) -> Unit) {
     private class Said(val text: String, val undo: (suspend () -> Unit)?)
     private var said by mutableStateOf<Said?>(null)
 
@@ -95,15 +99,28 @@ internal class StickerActions(private val scope: CoroutineScope, private val fai
     /** For the menu of a message. */
     fun choices(item: JSONObject): List<MenuChoice> {
         val id = item.string("sticker_id")
+        making(item)?.let { return listOf(MenuChoice("Add to stickers", R.drawable.menu_sticker_add, it)) }
         if (!MyStickers.on || id.isEmpty() || !item.has("my_sticker")) return emptyList()
-        return listOf(if (item.optBoolean("my_sticker")) MenuChoice("Remove from my stickers", R.drawable.msg_unfave) { remove(id) }
-            else MenuChoice("Add to my stickers", R.drawable.menu_sticker_add) {
+        return listOf(if (item.optBoolean("my_sticker")) MenuChoice("Remove from stickers", R.drawable.msg_unfave) { remove(id) }
+            else MenuChoice("Add to stickers", R.drawable.menu_sticker_add) {
                 act("Couldn’t add the sticker. Try again.") {
                     MyStickers.ask("sticker_add", JSONObject().put("sticker_id", id))
                     said = Said("Added to your stickers", null)
                 }
             })
     }
+
+    /** For any other picture of a message. Null: it can't be one, or is one of the person's already. [viewed]: on the whole screen. */
+    fun making(item: JSONObject, viewed: Context? = null): (() -> Unit)? {
+        if (item.string("sticker_id").isNotEmpty() || !canBeSticker(item)) return null
+        return {
+            failed(null)
+            if (viewed == null) maker.make(item, { said = Said(it, null) }, { failed(it) })
+            else maker.make(item, { sayShortly(viewed, it) }, { sayShortly(viewed, it) })
+        }
+    }
+
+    fun make(uris: List<Uri>) { failed(null); maker.make(uris, { said = Said(it, null) }, { failed(it) }) }
 
     fun remove(id: String) = act("Couldn’t remove the sticker. Try again.") {
         // Another device may have moved it since.
@@ -138,7 +155,8 @@ internal class StickerActions(private val scope: CoroutineScope, private val fai
 internal fun rememberStickerActions(key: String, failed: (String?) -> Unit): StickerActions {
     val scope = rememberCoroutineScope()
     val tell by rememberUpdatedState(failed)
-    return remember(key) { StickerActions(scope) { tell(it) } }
+    val maker = rememberStickerMaker()
+    return remember(key) { StickerActions(scope, maker) { tell(it) } }
 }
 
 /** Sends a sticker into the chat by itself: what is being written stays as it is. Null where the chat takes none; while not [enabled] nothing goes. */

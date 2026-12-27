@@ -176,7 +176,7 @@ internal fun PersonScreen(person: PersonRef, ready: Boolean, back: () -> Unit, b
                             finally { busy = false }
                         }
                     }
-                    person.chat.startsWith("group:") -> Text("You can write to them once you’re friends. Ask them for their username or QR code.",
+                    person.chat.startsWith("group:") -> Text("You can write to them once you’re friends. Ask them for their Friends ID or QR code.",
                         Modifier.fillMaxWidth(), color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
                 }
             }, {

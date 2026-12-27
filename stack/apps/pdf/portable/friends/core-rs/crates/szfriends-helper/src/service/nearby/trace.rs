@@ -249,6 +249,13 @@ impl State {
         conversation: Option<&str>,
         error: Option<&SessionError>,
     ) {
+        let (how, theirs) = match error {
+            None => ("closed-here", None),
+            Some(SessionError::PeerClosed(code)) => ("closed-there", Some(*code)),
+            Some(SessionError::StreamClosed) => ("dropped", None),
+            Some(_) => ("failed", None),
+        };
+        crate::service::path_log::down(id, how, theirs, meta.our_close);
         let head = self.head_conversation(id);
         let who = who(meta.purpose, conversation.or(meta.race_name.as_deref()).or(head.as_deref()));
         let live = match meta.live_at {

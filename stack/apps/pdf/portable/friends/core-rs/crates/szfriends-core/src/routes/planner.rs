@@ -98,6 +98,16 @@ impl PlannerInput {
     pub fn tries_of(&self, route: RouteMethod) -> Option<&TryState> {
         self.tries.get(&(route as u8))
     }
+
+    /// How long a route rests after its last try ended, in milliseconds. While the relay carries and the conversation
+    /// is in use, once a second (ADR 0032).
+    pub fn retry_gap_ms(&self, route: RouteMethod) -> i64 {
+        let work = match self.work {
+            Work::Open if self.live.route == Some(RouteMethod::Relay) => Work::Moving,
+            work => work,
+        };
+        work.retry_gap_ms(route, self.tries_of(route).map_or(0, |t| t.failures))
+    }
 }
 
 /// Why a candidate route cannot work now.
@@ -297,12 +307,7 @@ pub fn evaluate(input: &PlannerInput) -> Plan {
             Some(t) => match t.ended_ms {
                 _ if t.changed => true,
                 Some(ended) => {
-                    // While the relay carries and the conversation is in use, once a second (ADR 0032).
-                    let work = match input.work {
-                        Work::Open if live_route == Some(RouteMethod::Relay) => Work::Moving,
-                        work => work,
-                    };
-                    let at = ended + work.retry_gap_ms(route, t.failures);
+                    let at = ended + input.retry_gap_ms(route);
                     if at > input.now_ms {
                         retry_at = Some(retry_at.map_or(at, |r: i64| r.min(at)));
                     }

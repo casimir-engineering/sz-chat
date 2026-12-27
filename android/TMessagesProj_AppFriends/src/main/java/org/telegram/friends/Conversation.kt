@@ -147,6 +147,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     val tapCard = rememberCardTaps(id) { error = it }
     val files = rememberFileActions({ forward = listOf(it) }) { error = it }
     val stickers = rememberStickerActions(id) { error = it }
+    files.sticker = { stickers.making(it, context) }
     VoiceStops(id) { data?.entries("items").orEmpty() }
     fun can(feature: String) = feature in features || !linked && feature == "quote"
     val chosen = remember(picked, data) { data?.entries("items").orEmpty().filter { it.string("item_id") in picked } }
@@ -257,6 +258,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     val list = androidx.compose.foundation.lazy.rememberLazyListState()
                     val target = display.string("highlight_item_id")
                     val places = remember(history) { placesOf(history) }
+                    val unsent = remember(history) { notSentRuns(history) }
                     val quotes = remember(data) { data?.let {
                         QuotedMessages(HistoryScope(direct = id), it.entries("items").asReversed(), more, if (it.optBoolean("group")) "" else header?.string("title").orEmpty(),
                             "groups.search" in FriendsHost.helperCapabilities()) { query -> FriendsHost.call("search_messages", query) }
@@ -278,13 +280,14 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                         contentPadding = over.padding(4.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom)) {
                         items(history, key = { it.string("item_id") }) { row ->
                             if (isNewLine(row)) { NewMessagesLine(); return@items }
+                            val under: (@Composable () -> Unit)? = unsent[row.string("item_id")]?.let { { NotSentLine(it, again, chosen.isEmpty()) } }
                             AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE,
                             Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
-                            if (isAppRef(id)) ({ showPerson(PersonRef(id, it.string("sender_id"), it.string("sender"), it.optJSONObject("sender_avatar"))) }) else null, jump, quotes?.let { it::find }) { item, inAlbum ->
+                            if (isAppRef(id)) ({ showPerson(PersonRef(id, it.string("sender_id"), it.string("sender"), it.optJSONObject("sender_avatar"))) }) else null, jump, quotes?.let { it::find }, under) { item, inAlbum ->
                             MessageBubble(
                                 item, { advancedItem = item.string("item_id") }, data != null, change == null && composer?.optBoolean("enabled") == true && can("quote"),
                                 modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
-                                inAlbum = inAlbum,
+                                inAlbum = inAlbum, under = under,
                                 onInfo = if (data != null && !linked) messageInfoAction(HistoryScope(direct = id), item) else null,
                                 onReply = { draft.value = draft.value.replyingTo(it, item.string("item_id")) },
                                 onForward = { forward = listOf(it) },
@@ -335,7 +338,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                             catch (failure: Exception) { error = (failure as? app.shenzhen.friends.plugin.FriendsException)?.message ?:
                                                 if (command.name == "fetch_from_device") "Couldn’t download this. Try again." else "Couldn’t get this file again. Try again." }
                                         }
-                                        command?.name == "retry_item" -> again(item, command)
+                                        command?.name == "retry_item" -> again.send(listOf(item))
                                         command != null && needsConfirmation(action) ->
                                             pending = PendingAction(item.string("item_id"), command, action.optJSONObject("confirm"))
                                         action.string("action") in setOf("open", "open_file") ->

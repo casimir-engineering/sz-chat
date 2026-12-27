@@ -16,6 +16,8 @@ use super::intents::Answer;
 use super::State;
 
 pub(super) const CAPABILITY: &str = "stickers";
+/// `sticker_add` takes a picture's `path` too, and photos in chats say when they are among the stickers.
+pub(super) const FROM_FILE: &str = "stickers.file";
 pub(super) const CALLS: [&str; 5] = ["stickers", "stickers_shown", "sticker_add", "sticker_remove", "sticker_place"];
 /// While many come one after the other.
 const AGAIN: Duration = Duration::from_secs(1);
@@ -44,6 +46,9 @@ pub(super) struct Stickers {
     known: Vec<u8>,
     /// Pictures of stickers in open chats. By their ID one can be added.
     read: RefCell<HashMap<PathBuf, Read>>,
+    /// How large the photos in open chats are, looked up once: a chat is drawn again and again, and a file may lie on a
+    /// slow disk or on one that is gone.
+    sizes: RefCell<HashMap<PathBuf, Option<u64>>>,
     /// What each app has on the screen in its open panel.
     shown: BTreeMap<u64, Vec<String>>,
     /// Pictures came that the other devices do not know of yet.
@@ -100,6 +105,11 @@ impl Stickers {
         let hash = hex::encode(stickers::digest_of(path)?);
         read.insert(path.to_owned(), Read { changed: about.modified().ok(), size: about.len(), hash: hash.clone() });
         Some(hash)
+    }
+
+    fn size(&self, path: &str) -> Option<u64> {
+        let about = || std::fs::metadata(path).ok().map(|m| m.len());
+        *self.sizes.borrow_mut().entry(PathBuf::from(path)).or_insert_with(about)
     }
 
     fn path_of(&self, id: &str) -> Option<PathBuf> {
@@ -226,16 +236,24 @@ pub(super) fn answer(state: &mut State, client: u64, kind: &str, req: &Value) ->
         copies(state);
         return Ok(json!({}));
     }
-    let id = req["sticker_id"].as_str().filter(|id| id.len() == 32).ok_or_else(unknown)?.to_owned();
+    // A picture that is in no chat as a sticker: one the app made or that the person chose.
+    let file = match &req["path"] {
+        Value::String(path) if kind == "sticker_add" => Some(PathBuf::from(path)),
+        _ => None,
+    };
+    let id = match &file {
+        Some(path) => id_of(path).ok_or_else(|| IntentError::field("invalid_field", "path"))?,
+        None => req["sticker_id"].as_str().filter(|id| id.len() == 32).ok_or_else(unknown)?.to_owned(),
+    };
     let index = req["index"].as_u64().map(|n| usize::try_from(n).unwrap_or(usize::MAX));
     let conn = state.store.connection();
     match kind {
-        "sticker_add" => add(state, &id, index)?,
+        "sticker_add" => add(state, &id, index, file)?,
         "sticker_remove" => {
             let one = stickers::get(conn, &id).ok_or_else(unknown)?;
             let sent = stickers::sent_at(conn, &id);
             stickers::remove(conn, &id).map_err(internal)?;
-            state.stickers.removed.insert(id, (one, sent));
+            state.stickers.removed.insert(id.clone(), (one, sent));
         }
         _ => {
             let index = index.ok_or_else(|| IntentError::field("invalid_field", "index"))?;
@@ -247,10 +265,23 @@ pub(super) fn answer(state: &mut State, client: u64, kind: &str, req: &Value) ->
     let _ = stickers::tell(&state.store, &state.devices.engine.device_key());
     state.schedule_sync_capture();
     look(state);
-    snapshot(state)
+    let mut answer = snapshot(state)?;
+    if kind == "sticker_add" {
+        answer["added"] = json!(id);
+    }
+    Ok(answer)
 }
 
-fn add(state: &mut State, id: &str, index: Option<usize>) -> Result<(), IntentError> {
+/// Of a picture that can be a sticker.
+fn id_of(path: &Path) -> Option<String> {
+    let about = std::fs::metadata(path).ok().filter(|m| m.is_file() && (1..=SIZE_MAX).contains(&m.len()))?;
+    path.is_absolute().then_some(about)?;
+    facts(&std::fs::read(path).ok()?, path)?;
+    Some(hex::encode(stickers::digest_of(path)?)[..32].to_owned())
+}
+
+/// `file`: the picture, where no chat has it.
+fn add(state: &mut State, id: &str, index: Option<usize>, file: Option<PathBuf>) -> Result<(), IntentError> {
     let conn = state.store.connection();
     let list = stickers::all(conn).map_err(internal)?;
     let here = list.iter().any(|one| one.id() == id);
@@ -260,7 +291,7 @@ fn add(state: &mut State, id: &str, index: Option<usize>) -> Result<(), IntentEr
         let (mut one, sent, from) = match removed {
             Some((one, sent)) => (one, sent, None),
             None => {
-                let path = state.stickers.path_of(id).ok_or_else(unknown)?;
+                let path = file.clone().or_else(|| state.stickers.path_of(id)).ok_or_else(unknown)?;
                 let bytes = std::fs::read(&path).map_err(|_| unknown())?;
                 let hash = hex::encode(stickers::digest_of(&path).ok_or_else(unknown)?);
                 let (ending, width, height, moving) = facts(&bytes, &path).filter(|_| hash.starts_with(id)).ok_or_else(unknown)?;
@@ -286,6 +317,14 @@ fn add(state: &mut State, id: &str, index: Option<usize>) -> Result<(), IntentEr
     if here || index.is_some() {
         stickers::place(conn, id, index.unwrap_or(0)).map_err(internal)?;
     }
+    // One whose picture was still on another device.
+    if let Some((from, one)) = file.zip(stickers::get(conn, id)) {
+        if stickers::picture(state.store.state_dir(), &one).is_none() {
+            stickers::keep(state.store.state_dir(), &one, &from, false).map_err(|_| IntentError::new("disk_full"))?;
+            state.stickers.revision += 1;
+            state.changed();
+        }
+    }
     state.stickers.removed.remove(id);
     Ok(())
 }
@@ -304,12 +343,16 @@ pub(super) fn to_send(state: &mut State, req: &Value) -> Answer {
 
 impl State {
     /// Friends' stickers are known by their name, those of linked apps by what the app said. Both say whether they are
-    /// among the person's own.
+    /// among the person's own. A photo says so only when it is.
     pub(super) fn mark_stickers(&self, data: &mut Value) {
+        let mut own: Option<BTreeSet<u64>> = None;
         for key in ["items", "messages"] {
             for item in data[key].as_array_mut().into_iter().flatten().filter(|item| item["kind"] == "transfer") {
                 if item["sticker"] != true {
-                    let Some((width, height)) = item["file"]["name"].as_str().and_then(stickers::sides) else { continue };
+                    let Some((width, height)) = item["file"]["name"].as_str().and_then(stickers::sides) else {
+                        self.mark_photo(item, &mut own);
+                        continue;
+                    };
                     item["sticker"] = json!(true);
                     (item["width"], item["height"]) = (json!(width), json!(height));
                 } else if item["width"].is_null() {
@@ -323,6 +366,23 @@ impl State {
                     item["my_sticker"] = json!(stickers::get(self.store.connection(), id).is_some());
                     item["sticker_id"] = json!(id);
                 }
+            }
+        }
+    }
+
+    /// Only one as large as a sticker, to the byte, is read. `own`: how large they are.
+    fn mark_photo(&self, item: &mut Value, own: &mut Option<BTreeSet<u64>>) {
+        let file = &item["file"];
+        let Some(path) = file["name"].as_str().and_then(stickers::ending).and(file["path"].as_str()) else { return };
+        let conn = self.store.connection();
+        let own = own.get_or_insert_with(|| stickers::all(conn).unwrap_or_default().iter().map(|s| s.size).collect());
+        if own.is_empty() || !self.stickers.size(path).is_some_and(|size| own.contains(&size)) {
+            return;
+        }
+        if let Some(id) = self.stickers.hash(path).map(|hash| hash[..32].to_owned()) {
+            if stickers::get(conn, &id).is_some() {
+                item["my_sticker"] = json!(true);
+                item["sticker_id"] = json!(id);
             }
         }
     }

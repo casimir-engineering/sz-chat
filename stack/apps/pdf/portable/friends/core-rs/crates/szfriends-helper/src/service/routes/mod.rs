@@ -204,6 +204,7 @@ impl RoutesArea {
     /// The network changed: this device's status is read again at once, and every route's inputs changed.
     pub(crate) fn network_changed(&mut self) {
         self.system_network_at = Some(Instant::now());
+        super::path_log::network_changed();
         self.network_dirty = true;
         self.network_generation += 1;
         self.hold.restart();
@@ -388,9 +389,43 @@ impl State {
             }
         }
         self.say_plan(key, &plan);
+        self.log_plan(key, &context, &input, &plan);
         if let Some(pair) = self.routes.pairs.get_mut(key) {
             pair.plan = Some(plan);
         }
+    }
+
+    /// Why the direct routes aren't tried now and when they are next, and the VPNs, for the log of connections.
+    fn log_plan(
+        &self,
+        key: &str,
+        context: &inputs::Context,
+        input: &szfriends_core::routes::PlannerInput,
+        plan: &Plan,
+    ) {
+        use super::path_log;
+        use szfriends_core::routes::Path;
+        if !path_log::on() {
+            return;
+        }
+        path_log::keep_pairs(|pair| self.routes.pairs.contains_key(pair));
+        for route in [RouteMethod::Lan, RouteMethod::Internet] {
+            let tries = input.tries_of(route).copied().unwrap_or_default();
+            if plan.try_now.contains(&route) || tries.trying {
+                continue; // a line of its own
+            }
+            let (rest, why) = match plan.blocked_reason(route) {
+                _ if plan.carried.contains(&route) => (None, "carries"),
+                Some(why) => (None, why.name()),
+                None if route == RouteMethod::Lan && !input.sightings.contains(&route) => (None, "not-seen"),
+                None if tries.ended_ms.is_some() => (Some(input.retry_gap_ms(route)), "resting"),
+                None => (None, "nothing-waiting"),
+            };
+            path_log::next_try(key, context.head, route, rest, why);
+        }
+        let there = input.peer.as_ref().map(|peer| peer.vpn().active());
+        let here = self.routes.platform.vpn.is_some_and(|vpn| vpn.active());
+        path_log::vpn(context.head, here, there, plan.path.map(|path| path == Path::Around));
     }
 
     /// iroh's hole punching toward the pair's devices while its relay alone carries them (`relay_hold.rs`).
@@ -411,6 +446,11 @@ impl State {
     #[cfg_attr(not(feature = "online"), allow(dead_code))]
     pub(crate) fn routes_direct_try(&mut self, device: [u8; 32], trying: bool, direct: bool) {
         self.routes.online_trying.insert(device, trying);
+        if trying {
+            super::path_log::try_begins(&device, RouteMethod::Internet);
+        } else {
+            super::path_log::try_ends(&device, if direct { "ok" } else { "no-answer" });
+        }
         self.routes.events += 1;
         if direct {
             let key = if self.is_own_device(&device) {

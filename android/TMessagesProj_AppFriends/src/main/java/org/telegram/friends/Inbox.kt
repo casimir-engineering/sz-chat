@@ -46,7 +46,7 @@ import org.json.JSONObject
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
-    addFriends: () -> Unit, accountRequests: () -> Unit,
+    addFriends: () -> Unit, accountRequests: () -> Unit, linkDevice: () -> Unit,
     store: FolderStore, folders: (Set<String>?) -> Unit, assistant: (Set<String>) -> Unit,
     groups: GroupFeed?, plugins: PluginStore,
     newGroup: () -> Unit, openGroup: (String, String?) -> Unit,
@@ -494,6 +494,10 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 Text(empty?.string("body").orEmpty().asLabel(), color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 12.dp))
                                 Button(onClick = addFriends) { Text("Add friends") }
+                                if (data.optJSONObject("join")?.optJSONObject("action")?.string("action") == "open_join") {
+                                    Text("Already use SZ Chat on another device?", Modifier.padding(top = 28.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                                    TextButton(linkDevice) { Text("Link it") }
+                                }
                             }
                         }
                     } else places.SaveableStateProvider(app?.let { appTab(it.id) } ?: folder?.id ?: "chats") {

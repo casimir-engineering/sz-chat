@@ -56,12 +56,22 @@ internal fun photoWithin(photo: File, target: File, limit: Long): File {
 
 internal fun jpeg(photo: File, target: File, side: Int) {
     val picture = if (photo.extension.lowercase() in videoForms) frame(photo) else ImageDecoder.decodeBitmap(ImageDecoder.createSource(photo)) { decoder, info, _ ->
-        val longest = maxOf(info.size.width, info.size.height)
-        require(longest in 1..32768)
-        if (longest > side) decoder.setTargetSize((info.size.width * side / longest).coerceAtLeast(1),
-            (info.size.height * side / longest).coerceAtLeast(1))
-        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        fit(decoder, info, side)
     }
+    asJpeg(picture, target)
+}
+
+/** Has a picture read at most [side] wide and high. */
+internal fun fit(decoder: ImageDecoder, info: ImageDecoder.ImageInfo, side: Int) {
+    val longest = maxOf(info.size.width, info.size.height)
+    require(longest in 1..32768)
+    if (longest > side) decoder.setTargetSize((info.size.width * side / longest).coerceAtLeast(1),
+        (info.size.height * side / longest).coerceAtLeast(1))
+    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+}
+
+/** Writes a picture without any notes, in the colors that every screen shows alike. */
+internal fun asJpeg(picture: Bitmap, target: File) {
     // JPEG has no transparency, which would turn black.
     val flat = Bitmap.createBitmap(picture.width, picture.height, Bitmap.Config.ARGB_8888)
     Canvas(flat).apply { drawColor(Color.WHITE); drawBitmap(picture, 0f, 0f, null) }

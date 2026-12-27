@@ -69,7 +69,7 @@ internal fun deviceIntent(action: JSONObject, owner: String = ""): DeviceIntent?
 private data class DeviceConfirmation(val words: JSONObject, val intent: DeviceIntent, val openJoin: Boolean = false)
 
 @Composable
-internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, back: () -> Unit) {
+internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, link: Boolean = false, back: () -> Unit) {
     val join = nativeView("join")
     val list by FriendsHost.list.collectAsState()
     val ready by FriendsHost.ready.collectAsState()
@@ -80,7 +80,7 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, back: ()
     val requests = list?.entries("join_requests").orEmpty()
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    var linking by remember { mutableStateOf(false) }
+    var linking by remember { mutableStateOf(link) }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     var confirmation by remember(account) { mutableStateOf<DeviceConfirmation?>(null) }
@@ -125,7 +125,8 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, back: ()
 
     fun closeJoin() {
         failure = null
-        linking = false
+        // Whoever came for this alone goes back to where they were.
+        if (link) back() else linking = false
     }
 
     var query by remember { mutableStateOf("") }
@@ -178,10 +179,10 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, back: ()
                         devices.optJSONObject("only_here")?.string("label")?.takeIf { it.isNotBlank() }?.let {
                             Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        val username = account.orEmpty().removePrefix("@")
-                        if (devices.optJSONObject("add") != null && username.isNotBlank()) {
+                        val own = account.orEmpty().removePrefix("@")
+                        if (devices.optJSONObject("add") != null && own.isNotBlank()) {
                             DeviceHeading("Link another device")
-                            Text("On your other device, choose Use my existing profile and enter \u2066@$username\u2069." +
+                            Text("On your other device, choose Use my existing profile and enter your Friends ID, \u2066@$own\u2069." +
                                 if (inactive) " Your ID isn’t active yet, so keep both devices next to each other." else "",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -346,7 +347,7 @@ private fun DeviceJoin(
     })
 
     val message = when (state) {
-        "idle" -> "Enter the username from your other device."
+        "idle" -> "Enter the Friends ID from your other device."
         "waiting" -> "Approve on your other device, then enter the code it shows."
         "checking" -> "Checking the code…"
         "joined" -> "Your friends and chats appear here while both devices are on."

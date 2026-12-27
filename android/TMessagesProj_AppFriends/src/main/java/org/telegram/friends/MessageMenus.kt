@@ -100,7 +100,7 @@ internal fun ActionMenu(
 }
 
 @Composable
-private fun MenuEntry(title: String, icon: Int?, destructive: Boolean = false, enabled: Boolean = true, run: () -> Unit) {
+internal fun MenuEntry(title: String, icon: Int?, destructive: Boolean = false, enabled: Boolean = true, run: () -> Unit) {
     val color = if (!enabled) MaterialTheme.colorScheme.onSurfaceVariant else if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     DropdownMenuItem(
         text = { Text(title, color = color) },

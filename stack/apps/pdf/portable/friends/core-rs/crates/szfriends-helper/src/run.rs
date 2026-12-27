@@ -125,6 +125,7 @@ fn serve_with_listener(
     #[cfg(target_os = "macos")]
     let own_executable = crate::macos::step_aside::OwnExecutable::at_launch();
     log::open(&state.path);
+    crate::service::path_log::open(&state.path);
     #[cfg(target_os = "macos")]
     if !crate::macos::signing::dropped().is_empty() {
         log!("signed build: ignoring {}", crate::macos::signing::dropped().join(", "));

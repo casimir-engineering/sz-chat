@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -25,6 +26,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -64,10 +66,10 @@ internal class Edits {
 
 /**
  * The photos and videos of the draft, large, with the words that go with them. Back keeps them in the draft.
- * [send] is null while they can't be sent.
+ * [send] is null while they can't be sent. It gets whether the photos go out as they are, which is asked only where they would be made [smaller].
  */
 @Composable
-internal fun SendPreview(draftState: MutableState<Draft>, first: File?, edits: Edits, tooLong: Boolean, formats: Boolean, close: () -> Unit, send: (() -> Unit)?) {
+internal fun SendPreview(draftState: MutableState<Draft>, first: File?, edits: Edits, tooLong: Boolean, formats: Boolean, close: () -> Unit, smaller: Boolean = false, send: ((Boolean) -> Unit)?) {
     var draft by draftState
     val shown = draft.files.filter(::isSeen)
     if (shown.isEmpty()) { LaunchedEffect(Unit) { close() }; return }
@@ -77,6 +79,7 @@ internal fun SendPreview(draftState: MutableState<Draft>, first: File?, edits: E
     var editing by remember { mutableStateOf<Editing?>(null) }
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    var original by remember { mutableStateOf(draft.original) }
 
     fun replace(old: File, new: File) { draft = draft.withFiles(draft.files.map { if (it == old) new else it }) }
     fun edit(file: File, drawing: Boolean) {
@@ -156,12 +159,17 @@ internal fun SendPreview(draftState: MutableState<Draft>, first: File?, edits: E
                             }
                         }
                     }
+                    if (smaller && shown.any(::mayShrink)) Row(Modifier.align(Alignment.End).toggleable(original, enabled = !busy, role = Role.Switch) { original = it }
+                        .heightIn(min = 48.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                        Text("Original", fontSize = 15.sp)
+                        Switch(original, null)
+                    }
                     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(start = 14.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         MessageEditor(draftState, "Add a message", !busy, ink = MaterialTheme.colorScheme.onSurface, pale = MaterialTheme.colorScheme.onSurfaceVariant, formats = formats)
                         val ready = send != null && !busy && !tooLong
                         Box(Modifier.padding(start = 6.dp).size(44.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = if (ready) 1f else .4f), CircleShape), Alignment.Center) {
-                            TelegramButton(R.drawable.send_plane_24, "Send", Color.White, ready, sendOnRelease = true) { send?.invoke() }
+                            TelegramButton(R.drawable.send_plane_24, "Send", Color.White, ready, sendOnRelease = true) { send?.invoke(original) }
                         }
                     }
                 }

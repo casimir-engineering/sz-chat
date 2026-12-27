@@ -6,8 +6,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,7 +46,7 @@ internal fun EmptyPlace(name: String, moving: Boolean, label: String, again: Str
         Column(Modifier.padding(8.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
             if (video) Icon(painterResource(R.drawable.ic_play), null, Modifier.size(28.dp), color.copy(alpha = .6f))
             if (label.isNotBlank()) Text(label, fontSize = 14.sp, color = color.copy(alpha = .8f))
-            if (again.isNotBlank()) Text(again, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = color)
+            if (again.isNotBlank()) AgainButton(again, color, Modifier.background(color.copy(alpha = .1f), CircleShape).padding(horizontal = 4.dp))
         }
     }
 }

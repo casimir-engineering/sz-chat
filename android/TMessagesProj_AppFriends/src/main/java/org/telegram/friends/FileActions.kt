@@ -64,6 +64,8 @@ internal class FileActions(private val context: Context, private val scope: Coro
     var failed: (String) -> Unit = {}
     var forward: ((Forwarded) -> Unit)? = null
     var pick: (Intent) -> Unit = {}
+    /** Makes a sticker of the picture of a message, where it can be one. */
+    var sticker: (JSONObject) -> (() -> Unit)? = { null }
     private var shown by mutableStateOf<ChatFile?>(null)
     /** Photos and videos over the whole screen, each with its message, and the first one to show. */
     private var viewing by mutableStateOf<Pair<List<Pair<JSONObject, ViewerPage>>, Int>?>(null)
@@ -217,7 +219,8 @@ internal class FileActions(private val context: Context, private val scope: Coro
         viewing?.let { (pages, first) ->
             MediaViewer(pages.map { it.second }, first, forward = forward?.takeIf { pages.all { (item, _) -> hasFile(item) } }?.let { send -> { at ->
                 forwarded(pages[at].first)?.let { viewing = null; send(it) }
-            } }, elsewhere = { at -> pages[at].second.let { elsewhere(ChatFile(it.file, it.name)) } }) { viewing = null }
+            } }, elsewhere = { at -> pages[at].second.let { elsewhere(ChatFile(it.file, it.name)) } },
+                sticker = { at -> pages[at].first.let(sticker) }) { viewing = null }
         }
         homeless?.let { found ->
             AlertDialog(onDismissRequest = { homeless = null },

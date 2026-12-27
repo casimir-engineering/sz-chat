@@ -121,11 +121,12 @@ internal class Photo(val image: Bitmap) {
         canvas.restore()
     }
 
-    fun result(edit: PhotoEdit): Bitmap {
+    /** [ground]: what shows where the photo is clear. */
+    fun result(edit: PhotoEdit, ground: Int = android.graphics.Color.WHITE): Bitmap {
         val from = size(edit)
         val out = Bitmap.createBitmap((from.width * edit.crop.width).toInt().coerceAtLeast(1), (from.height * edit.crop.height).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
-        canvas.drawColor(android.graphics.Color.WHITE)
+        canvas.drawColor(ground)
         draw(canvas, edit, Matrix().apply { setTranslate(-edit.crop.left * from.width, -edit.crop.top * from.height) })
         return out
     }
@@ -262,11 +263,13 @@ private fun DrawArea(photo: Photo, edit: PhotoEdit, brush: Brush, ink: Color, th
     }
 }
 
+/** [square]: all sides stay equal. [ground]: behind what is clear in the photo. */
 @Composable
-private fun CropArea(photo: Photo, edit: PhotoEdit, change: (Rect) -> Unit) {
+internal fun CropArea(photo: Photo, edit: PhotoEdit, square: Boolean = false, ground: Color = Color.Transparent, change: (Rect) -> Unit) {
     var room by remember { mutableStateOf(Size.Zero) }
     val now by rememberUpdatedState(edit)
     val set by rememberUpdatedState(change)
+    val equal by rememberUpdatedState(square)
     val margin = with(LocalDensity.current) { 24.dp.toPx() }
     val reach = with(LocalDensity.current) { 32.dp.toPx() }
     val least = with(LocalDensity.current) { 56.dp.toPx() }
@@ -298,6 +301,7 @@ private fun CropArea(photo: Photo, edit: PhotoEdit, change: (Rect) -> Unit) {
                     val by = finger.position - at
                     val next = if (whole) start.translate(by.x.coerceIn(area.left - start.left, area.right - start.right),
                         by.y.coerceIn(area.top - start.top, area.bottom - start.bottom))
+                    else if (equal) squareFrame(start, area, by, left, right, top, bottom, minOf(leastX, leastY))
                     else Rect(if (left) (start.left + by.x).coerceIn(area.left, maxOf(area.left, start.right - leastX)) else start.left,
                         if (top) (start.top + by.y).coerceIn(area.top, maxOf(area.top, start.bottom - leastY)) else start.top,
                         if (right) (start.right + by.x).coerceIn(minOf(area.right, start.left + leastX), area.right) else start.right,
@@ -310,6 +314,7 @@ private fun CropArea(photo: Photo, edit: PhotoEdit, change: (Rect) -> Unit) {
         }) {
         val place = PhotoPlace(photo.size(edit), Rect(0f, 0f, 1f, 1f), inner(size))
         val area = place.area.translate(margin, margin)
+        drawRect(ground, area.topLeft, area.size)
         photo.draw(drawContext.canvas.nativeCanvas, edit, Matrix(place.matrix).apply { postTranslate(margin, margin) })
         val cut = frame(area, edit.crop)
         val shade = Color.Black.copy(alpha = .6f)
@@ -332,4 +337,15 @@ private fun CropArea(photo: Photo, edit: PhotoEdit, change: (Rect) -> Unit) {
             drawLine(Color.White, from - Offset(0f, way.y * bold / 2), from + Offset(0f, way.y * arm), bold)
         }
     }
+}
+
+/** The equal-sided frame after a side or corner of [start] was moved [by]. The corner across from it, or the upper left one, stays. */
+private fun squareFrame(start: Rect, area: Rect, by: Offset, left: Boolean, right: Boolean, top: Boolean, bottom: Boolean, least: Float): Rect {
+    val wider = if (left) -by.x else if (right) by.x else null
+    val higher = if (top) -by.y else if (bottom) by.y else null
+    val room = minOf(if (left) start.right - area.left else area.right - start.left, if (top) start.bottom - area.top else area.bottom - start.top)
+    val side = (start.width + listOfNotNull(wider, higher).maxBy(::abs)).coerceIn(minOf(least, room), room)
+    val x = if (left) start.right - side else start.left
+    val y = if (top) start.bottom - side else start.top
+    return Rect(x, y, x + side, y + side)
 }

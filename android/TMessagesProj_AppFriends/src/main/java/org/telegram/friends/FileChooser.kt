@@ -19,7 +19,7 @@ import java.io.InputStream
 
 private const val SZ_FILES = "com.intuition.szfiles"
 
-private fun chooser(several: Boolean) = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+private fun chooser(several: Boolean, kinds: String = "*/*") = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(kinds)
     .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, several)
 
 /** Whether SZ Files is on this phone, in a version that other apps can choose files with. */
@@ -33,7 +33,7 @@ internal class FileChooser(val open: () -> Unit, val elsewhere: () -> Unit)
  * also has Drive and the like. It has to stay in the composition, because the answer comes later.
  */
 @Composable
-internal fun rememberFileChooser(several: Boolean, failed: () -> Unit, take: (List<Uri>) -> Unit): FileChooser {
+internal fun rememberFileChooser(several: Boolean, failed: () -> Unit, kinds: String = "*/*", take: (List<Uri>) -> Unit): FileChooser {
     val context = LocalContext.current
     // When SZ Files was opened, or 0 for the phone's own chooser.
     var since by rememberSaveable { mutableLongStateOf(0) }
@@ -49,13 +49,13 @@ internal fun rememberFileChooser(several: Boolean, failed: () -> Unit, take: (Li
     }
     fun elsewhere() {
         since = 0
-        try { launcher.launch(chooser(several)) } catch (_: Exception) { failed() }
+        try { launcher.launch(chooser(several, kinds)) } catch (_: Exception) { failed() }
     }
     LaunchedEffect(again) { if (again) { again = false; elsewhere() } }
     return FileChooser({
         if (hasSzFiles(context)) {
             since = SystemClock.elapsedRealtime()
-            try { launcher.launch(chooser(several).setPackage(SZ_FILES)) } catch (_: Exception) { elsewhere() }
+            try { launcher.launch(chooser(several, kinds).setPackage(SZ_FILES)) } catch (_: Exception) { elsewhere() }
         } else elsewhere()
     }, ::elsewhere)
 }
@@ -89,7 +89,7 @@ internal fun openGiven(context: Context, uri: Uri): InputStream {
  * Throws [NoRoom] if the phone is full. */
 internal fun keepFiles(context: Context, uris: List<Uri>, folder: File = FriendsHost.newOutgoingFolder()): List<File> {
     val files = uris.mapIndexedNotNull { index, uri ->
-        val place = File(folder, index.toString()).apply { mkdirs() }
+        val place = placeOfFile(folder, index).apply { mkdirs() }
         try {
             File(place, givenName(context, uri)).also { copy ->
                 openGiven(context, uri).use { input -> copy.outputStream().use { input.copyTo(it, 64 * 1024) } }

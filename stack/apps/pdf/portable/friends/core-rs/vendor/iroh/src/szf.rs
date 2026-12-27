@@ -110,6 +110,9 @@
 //!    stays in use: whichever speaks first is kept. A relay's word drops the dial, a dial that comes up takes over, and
 //!    QUIC sends again what was lost. One question and one dial at a time, and none unless the application asks. A dial
 //!    or a pause between dials does not make the person wait either.
+//! 21. **What a hole punching came to** ([`on_holepunch`], `socket/remote_map/remote_state.rs`): while the relay carries a
+//!    connection alone, the application may hear of every round: how many addresses each side had, or why none went out.
+//!    Never the addresses. Without a listener nothing is counted.
 
 use std::{
     net::{IpAddr, SocketAddr},
@@ -175,6 +178,35 @@ pub fn set_holepunch_pace(remote: crate::EndpointId, every: Option<std::time::Du
     if before != every {
         punch_pace_news().send_modify(|n| *n += 1);
     }
+}
+
+/// One round of holepunching while the relay alone carries (change 21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Punch {
+    /// It went out.
+    Sent {
+        /// How many addresses this side had.
+        ours: usize,
+        /// How many of the other side's it went to.
+        theirs: usize,
+    },
+    /// One side has told no address yet.
+    NotEnoughAddresses,
+    /// Only the side that dialled the connection may, and that is the other one.
+    TheirTurn,
+    /// Anything else, such as a connection that closes.
+    Other,
+}
+
+static ON_PUNCH: OnceLock<fn(crate::EndpointId, Punch)> = OnceLock::new();
+
+/// `hears` is told of every round from now on. It is called on the connection's own task, so it must return at once.
+pub fn on_holepunch(hears: fn(crate::EndpointId, Punch)) {
+    let _ = ON_PUNCH.set(hears);
+}
+
+pub(crate) fn hears_holepunch() -> Option<fn(crate::EndpointId, Punch)> {
+    ON_PUNCH.get().copied()
 }
 
 pub(crate) fn holepunch_pace(remote: &crate::EndpointId) -> Option<std::time::Duration> {

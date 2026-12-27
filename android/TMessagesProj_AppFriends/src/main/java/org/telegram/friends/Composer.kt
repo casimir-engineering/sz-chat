@@ -98,10 +98,10 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
             }
         }
     }
-    fun submit() {
+    fun submit(original: Boolean = draft.original) {
         if (!enabled || reading > 0 || draft.empty || (!sending && draft.pending.isNotEmpty()) ||
             tooLong(draft)) return
-        draft = draft.submit()
+        draft = draft.submit(original)
         // Clear synchronously: text typed before the next composition belongs
         // to the next message, even on a slow send.
         if (change == null) editor?.replaceBody("")
@@ -127,6 +127,8 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
                 val files = withContext(Dispatchers.IO) { keepPictures(context.applicationContext, given) }
                 draft = draft.withFiles(draft.files + files)
                 if (look) looking = files.first()
+                // Ready by the time it is sent.
+                if (isAppRef(id)) launch(Dispatchers.IO) { files.forEach(SmallPhotos::of) }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { report("Couldn’t read this photo or video.") }
             finally { reading-- }
@@ -147,10 +149,10 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     }
     if (attaches) AttachSheet(attaching, (most - draft.files.size).coerceAtLeast(1), { attaching = false },
         if (features == null || "file" in features) ::takeFiles else null, report, state.string("files_note")) { take(GivenPictures(it, Unit), look = true) }
-    if (looking != null) SendPreview(draftState, looking, edits, overLimit, formats, { looking = null },
-        if (enabled && reading == 0 && !paused) ({ looking = null; submit() }) else null)
+    if (looking != null) SendPreview(draftState, looking, edits, overLimit, formats, { looking = null }, smaller = isAppRef(id),
+        if (enabled && reading == 0 && !paused) ({ original -> looking = null; submit(original) }) else null)
     val voice = rememberVoiceInput(id, draftState, change == null && (features == null || "voice" in features), change == null && enabled && reading == 0 && !paused,
-        report, ::submit)
+        report, { submit() })
     // One thing at a time: a recording ends, and waits like the draft.
     LaunchedEffect(change) { if (change != null) voice.keep() }
     if (group == null && features == null && deliver == null) TellTyping(id, draftState, voice)

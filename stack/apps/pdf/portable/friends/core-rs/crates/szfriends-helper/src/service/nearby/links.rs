@@ -111,6 +111,8 @@ pub struct LinkMeta {
     pub iroh_path: Option<crate::nearby::stream::PathWatch>,
     /// Every path of its iroh connection and the bytes each carried (`path_meter.rs`).
     pub iroh_paths: Option<crate::nearby::stream::PathsWatch>,
+    /// How good each of them is (`path_log.rs`).
+    pub iroh_quality: Option<crate::nearby::stream::QualityWatch>,
     /// What counts the datagrams its iroh connection received (`repeated.rs`, probing a session the peer lost).
     pub iroh_rx: Option<crate::nearby::stream::RxWatch>,
     /// What ends its iroh connection at once (`repeated.rs`).
@@ -199,6 +201,7 @@ impl State {
     /// A dial's stream arrived (or did not).
     pub(crate) fn dialed(&mut self, dial: u64, stream: Option<LinkStream>) {
         let Some(mut plan) = self.nearby.dials.remove(&dial) else { return };
+        crate::service::path_log::try_ends(&dial.to_be_bytes(), if stream.is_some() { "ok" } else { "no-answer" });
         let known = plan.endpoint == super::last_known::ENDPOINT;
         if known && !self.last_known_dialed(&mut plan, stream.as_ref()) {
             self.nearby.dialing.remove(&plan.dial_key);
@@ -273,6 +276,8 @@ impl State {
         if let Some(key) = session.meta.dial_key.take() {
             self.nearby.dialing.remove(&key);
         }
+        let route = session.meta.race_route(&session.channel);
+        crate::service::path_log::up(id, route);
         self.trace_up(id);
         if self.direct_wifi_refuses(id) {
             return self.close_under_rule(id); // the owner's rule (direct_wifi.rs)

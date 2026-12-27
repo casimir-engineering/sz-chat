@@ -49,7 +49,7 @@ internal data class ChatIndex(
         fun named(mentions: List<Mention>) = mentions.takeIf { it.isNotEmpty() }?.let { all ->
             JSONArray(all.map { JSONObject().put("id", it.id).put("name", it.name).put("at", it.at) }) }
         fun row(draft: Draft) = JSONObject().put("text", draft.text).put("token", draft.token)
-            .put("files", JSONArray(draft.files.map { it.absolutePath })).putOpt("quoted", draft.quoted)
+            .put("files", JSONArray(draft.files.map { it.absolutePath })).putOpt("quoted", draft.quoted).apply { if (draft.original) put("original", true) }
             .putOpt("mentions", named(draft.mentions))
             .putOpt("own", draft.own?.let { JSONObject().put("text", it.text).put("to", it.to).put("uncertain", it.uncertain).putOpt("mentions", named(it.mentions)) })
         for ((id, draft) in drafts) {
@@ -79,7 +79,8 @@ internal data class ChatIndex(
                 val files = paths.map { File(it).canonicalFile }.filter { it.isFile && it.toPath().startsWith(root) }
                 val token = if (files.size == paths.size) row.getString("token") else UUID.randomUUID().toString()
                 return Draft(row.getString("text"), files, token, pending, row.string("quoted").ifEmpty { null },
-                    named(row), own = row.optJSONObject("own")?.let { OwnText(it.string("text"), named(it), it.string("to"), it.optBoolean("uncertain")) })
+                    named(row), own = row.optJSONObject("own")?.let { OwnText(it.string("text"), named(it), it.string("to"), it.optBoolean("uncertain")) },
+                    original = row.optBoolean("original"))
             }
             for (row in json.entries("drafts")) {
                 val pending = row.entries("pending").map { read(it) }.filterNot { it.empty }

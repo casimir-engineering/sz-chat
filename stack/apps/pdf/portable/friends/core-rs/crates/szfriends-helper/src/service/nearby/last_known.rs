@@ -347,6 +347,7 @@ impl State {
         let dial = self.nearby.next_dial_id();
         self.nearby.dialing.insert(plan.dial_key.clone());
         self.trace_dial(&plan, Some(dial), &format!("opening: {} address(es) it was last known at", addresses.len()));
+        crate::service::path_log::try_begins(&dial.to_be_bytes(), plan.route);
         self.nearby.dials.insert(dial, plan);
         let input = self.input.clone();
         std::thread::spawn(move || {

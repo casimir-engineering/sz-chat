@@ -284,6 +284,8 @@ Lowercase dotted strings. Unknown ones are ignored on both sides.
 | `devices` | One profile on several computers (§ Devices, § Joining): the profile's `devices`, the list's `state`, `removed`, `join_requests` and rows' `kind`, the list's and Settings' `join`, the `join` view and the profile devices' `add`, the You conversation, files on another computer, and the intents `revoke_device`, `rename_device`, `fetch_from_device` and the five join intents. Without it those fields are absent, the intents fail with `unknown_intent`, and hosts show none of it |
 | `files.again` | `fetch_from_friend` is implemented, and this helper serves the files it sent to a friend who asks for them again (§ Getting a file again). Without it the intent fails with `unknown_intent` and no item carries Get again |
 | `compare` | § Comparing is implemented: the views `my_code` and `compare`, `scan_contact`, `scan_answer`, `compare_answer` and `compare_again`. Without it those fail with `unknown_intent` or `invalid_field`, and a host draws the QR code itself and offers the 40 digits |
+| `stickers` | § Stickers is implemented. The host announces it too: only then do items carry `my_sticker` and `sticker_id` |
+| `stickers.file` | `sticker_add` takes a picture's `path`, and a photo in a chat says when it is among the stickers (§ Stickers). Without it `sticker_add` with a `path` fails with `not_found`: look for it first and offer nothing of this without it |
 | `received.folder` | Received files are published to a folder the person can choose (§ Views, `settings` and `received`): `data.received`'s `value`, `path` and `change`, the intent `set_received_folder` and the `received` view. Without it the intent fails with `unknown_intent`, `subscribe` to `received` with `invalid_field`, and hosts offer no Change… |
 | `online` | Online friends (M2): the helper reaches friends over the Internet, and its words say so (§ Shared objects, Route, online). Absent in M1: no snapshot shows an Online or Connecting state or Internet wording |
 | `conversation.preview` | The `conversation_preview` view is implemented (§ Views): a host can show a conversation the moment the person opens it, from a snapshot taken before, without marking anything read |
@@ -1585,6 +1587,28 @@ whose history was deleted; `not_allowed` when the file is on this computer alrea
 holds it (Download here applies), it is not a file a friend sent this person, that person is not a friend now, or this
 computer was removed from the profile; `disk_full` when the file does not fit. A friend's helper without `files.again`
 never answers: the item stays `fetching` with the waiting words.
+
+## Stickers
+
+With the capability `stickers` on both sides. The person's stickers belong to their profile and are the same on all their devices, up to
+200 of them, 2,000,000 bytes each and 100,000,000 together. SZ Chat's own hosts only; any other gets `not_allowed`.
+
+- `stickers {}` → `{revision, stickers: [{id, path, width, height, moving, size}], recent: [id], max}`, in the person's order. `path` is
+  `null` while the picture is still on another device. Ask again when `stickers_revision` in the `list` view changes.
+- `sticker_add {sticker_id, index?}` with the `sticker_id` of an item in a chat, or, with `stickers.file`, `sticker_add {path, index?}` with
+  the absolute path of a WebP, GIF, PNG or JPEG on this device. The content decides, not the name. The picture is copied, so the file may
+  go afterwards. It is kept unchanged: where a photo was taken and with what stays in it and goes to whoever gets the sticker, so a host
+  gives a still picture only after making it anew. A sticker comes to the front, or to `index`; the same picture is never there twice, it moves. The result is that of
+  `stickers` with `added`, the sticker's ID. `invalid_field` `path`: not an absolute path, no such file, no such picture, more than
+  2,000,000 bytes or more than 8192 pixels on a side. `limit`: there is no room for another; its message is shown as it is.
+- `sticker_remove {sticker_id}` and `sticker_place {sticker_id, index}` answer like `stickers`. After a removal `sticker_add` with its
+  `sticker_id` and `index` brings it back until the helper starts again.
+- `stickers_shown {sticker_ids}`: those on the screen now, up to 60, whose pictures come first. `[]` when the panel closes.
+- `send_sticker {conversation_id, sticker_id, client_token}` → `{transfer_ids}`, in every kind of chat that takes pictures.
+
+An item that is a sticker has `sticker: true` and, once its picture is here, `sticker_id` and `my_sticker`, whether it is among the
+person's own. With `stickers.file` any other photo that is among them, byte for byte, has `sticker_id` and `my_sticker: true`; one that
+isn't has neither, and is added by its `file.path`.
 
 ## Files of groups from several friends
 

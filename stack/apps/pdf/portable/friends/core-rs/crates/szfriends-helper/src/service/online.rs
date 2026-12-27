@@ -790,6 +790,15 @@ impl State {
             }
             OnlineEvent::AttemptEnded { friend, entry } => {
                 self.trace_online_attempt(&friend, &entry);
+                super::path_log::try_ends(&friend, "given-up");
+                super::path_log::techniques(
+                    entry.first_technique as u8,
+                    entry.final_technique as u8,
+                    entry.techniques_tried,
+                    entry.direct_retries,
+                    entry.relay_needed,
+                    entry.end_reason as u8,
+                );
                 self.note_doubled(&friend, &entry);
                 // One that never carried a stream, unless a nearby session took its place.
                 let failed = entry.seconds_to_first_stream < 0.0 && entry.end_reason != EndReason::Superseded;

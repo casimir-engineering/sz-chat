@@ -108,6 +108,9 @@ impl State {
         }
         if status != self.routes.local || network_moved {
             if network_moved {
+                if !first {
+                    crate::service::path_log::network_changed();
+                }
                 self.routes.network_generation += 1;
                 crate::nearby::around::forget_around_failures();
                 crate::nearby::quic::network_changed();

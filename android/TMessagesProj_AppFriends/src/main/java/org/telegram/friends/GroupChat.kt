@@ -94,6 +94,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     val chosen = remember(picked, messages) { messages.asReversed().filter { it.string("kind") in setOf("message", "transfer") && it.string("item_id") in picked } }
     val files = rememberFileActions({ forward = listOf(it) }) { error = it }
     val stickers = rememberStickerActions(id) { error = it }
+    files.sticker = { stickers.making(it, context) }
     VoiceStops(id) { messages }
     BackHandler(picked.isNotEmpty()) { picked = emptySet() }
     val note = data?.string("files_note").orEmpty()
@@ -135,6 +136,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     pins.Follow(list, history, data?.string("highlight_item_id").orEmpty())
     mark.Follow(list, history, data?.string("highlight_item_id").orEmpty())
     val places = remember(history) { placesOf(history) }
+    val unsent = remember(history) { notSentRuns(history) }
     val quotes = remember(messages, available) {
         if (!available) null else QuotedMessages(HistoryScope(group = id), messages, more, "", extended = true) { checkNotNull(feed).search(it) }
     }
@@ -213,9 +215,10 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                         contentPadding = over.padding(4.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom)) {
                         items(history, key = { it.string("item_id") }) { row ->
                             if (isNewLine(row)) { NewMessagesLine(); return@items }
+                            val under: (@Composable () -> Unit)? = unsent[row.string("item_id")]?.let { { NotSentLine(it, again, chosen.isEmpty()) } }
                             AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE, Modifier.animateItem(null, tween(160), null),
-                                { showPerson(PersonRef("group:$id", it.string("sender_id"), it.string("sender"), null)) }, jump, quotes?.let { it::find }) { item, inAlbum ->
-                            MessageBubble(item, info, true, send && change == null, inAlbum = inAlbum,
+                                { showPerson(PersonRef("group:$id", it.string("sender_id"), it.string("sender"), null)) }, jump, quotes?.let { it::find }, under) { item, inAlbum ->
+                            MessageBubble(item, info, true, send && change == null, inAlbum = inAlbum, under = under,
                                 onFile = files.tap(item) { messages.asReversed() },
                                 onQuote = jump,
                                 findQuote = quotes?.let { it::find },
@@ -244,7 +247,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                     else if (action.string("action") in setOf("open", "open_file")) files.open(item, messages.asReversed())
                                     // Only gets what the person tapped.
                                     else if (command?.name == "accept_offer") transfer(command, "Couldn’t download this. Try again.")
-                                    else if (command?.name == "retry_item") again(item, command)
+                                    else if (command?.name == "retry_item") again.send(listOf(item))
                                     else if (command != null) pending =
                                         PendingAction(item.string("item_id"), command, action.optJSONObject("confirm"))
                                 },

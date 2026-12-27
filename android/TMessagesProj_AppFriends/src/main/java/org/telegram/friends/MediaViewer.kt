@@ -93,7 +93,8 @@ internal fun PrivateImageViewer(file: File, title: String? = null, name: String 
  *  [place]: where a picture that is [ViewerPage.ready] grows out of. A tap lets it go back. [change] is a button for it. */
 @Composable
 internal fun MediaViewer(pages: List<ViewerPage>, start: Int, title: String? = null, forward: ((Int) -> Unit)? = null,
-                         elsewhere: ((Int) -> Unit)? = null, place: PicturePlace? = null, change: (() -> Unit)? = null, close: () -> Unit) {
+                         elsewhere: ((Int) -> Unit)? = null, place: PicturePlace? = null, change: (() -> Unit)? = null,
+                         sticker: (Int) -> (() -> Unit)? = { null }, close: () -> Unit) {
     val context = LocalContext.current
     val pager = rememberPagerState(start) { pages.size }
     val photos = remember { List(pages.size) { PhotoState() } }
@@ -230,6 +231,7 @@ internal fun MediaViewer(pages: List<ViewerPage>, start: Int, title: String? = n
                             hand("Couldn’t share it. Try again.") { shareFile(context, page.file, page.name) }
                         }
                         if (forward != null) ViewerButton("Forward") { forward(pager.settledPage) }
+                        if (!page.video) sticker(pager.settledPage)?.let { ViewerButton("Add to stickers", run = it) }
                         if (change != null) ViewerButton("Change picture") { leave(change) }
                         if (!page.video && place == null) ViewerButton("Text & QR") { reading = true }
                     }

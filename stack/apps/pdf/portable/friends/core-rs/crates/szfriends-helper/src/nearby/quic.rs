@@ -429,6 +429,12 @@ pub fn try_elsewhere() {
     szfriends_iroh::try_elsewhere();
 }
 
+/// Tells the log of connections (`path_log.rs`) of every hole punching while the relay alone carries.
+pub fn log_holepunches() {
+    #[cfg(feature = "quic")]
+    szfriends_iroh::on_holepunch(crate::service::path_log::punched);
+}
+
 /// How often iroh hole punches toward `peer` while its relay alone carries their connection (`None`: iroh's own
 /// pace, a minute).
 pub fn set_holepunch_pace(peer: &EndpointId, every: Option<Duration>) {

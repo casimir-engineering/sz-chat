@@ -121,13 +121,6 @@ private fun SentSign(sign: Sign, color: Color, meaning: String) {
     }
 }
 
-/** Beside a message that didn't arrive. */
-@Composable
-internal fun FailedSign(modifier: Modifier, again: (() -> Unit)? = null) = Box(modifier.size(20.dp).clip(CircleShape).background(Tones.danger.now)
-    .then(if (again == null) Modifier else Modifier.clickable(onClickLabel = "Send again", onClick = again)), Alignment.Center) {
-    Text("!", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-}
-
 /** How far the last line of a message goes. Known once it was measured. */
 internal class LastLine {
     var end = Float.MAX_VALUE

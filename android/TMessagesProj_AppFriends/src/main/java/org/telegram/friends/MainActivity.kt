@@ -151,7 +151,7 @@ private sealed interface Page {
     data class Assistant(val from: Page) : Page
     data class Translation(val from: Page) : Page
     data object Profile : Page
-    data class Devices(val from: Page) : Page
+    data class Devices(val from: Page, val link: Boolean = false) : Page
     data object Notifications : Page
     data object Storage : Page
     data object Privacy : Page
@@ -656,7 +656,7 @@ private fun MessengerScreens() {
                     MainTab.PROFILE -> Page.Profile
                 }) {
                     Page.Chats -> holder.SaveableStateProvider(place.over?.let { "inbox/$it" } ?: "inbox") {
-                        Inbox(visibleList, ready, library, { page = Page.AddFriends }, { page = Page.Devices(current) },
+                        Inbox(visibleList, ready, library, { page = Page.AddFriends }, { page = Page.Devices(current) }, { page = Page.Devices(current, link = true) },
                             folders, { page = Page.Folders(account, current, it) }, { launchAssistant(current, it) },
                             groupList, plugins, { page = Page.NewGroup(account) },
                             { id, target -> page = Page.Group(account, id, target) },
@@ -703,7 +703,7 @@ private fun MessengerScreens() {
                     Page.Calls -> CallList(back) { past -> page = if (past.group) Page.Group(account, past.peer) else Page.Chat(past.peer) }
                     is Page.Translation -> key(account) { TranslationSettings(back) }
                     Page.Profile -> key(account) { NativeProfile(profileData, null) { page = Page.Devices(current) } }
-                    is Page.Devices -> NativeDevices(profileData, settingsData, back)
+                    is Page.Devices -> NativeDevices(profileData, settingsData, current.link, back)
                     Page.Notifications -> key(account) { AlertSettings(settingsData, back) }
                     Page.Licenses -> LicenseList(back) { page = Page.LicenseOf(it) }
                     is Page.LicenseOf -> LicenseText(current.license, back)

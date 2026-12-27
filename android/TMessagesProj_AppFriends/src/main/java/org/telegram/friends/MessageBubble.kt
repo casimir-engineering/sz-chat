@@ -77,7 +77,9 @@ private fun FileContent(item: JSONObject, pictured: Boolean, voice: Boolean) {
         val line = item.string(key)
         if (line.isBlank() || key == "meta_label" && (pictured || name.isNotEmpty()) ||
             // The button of a voice message shows that it is coming.
-            key == "status_label" && voice && item.string("state") == "receiving" ||
+            key == "status_label" && (voice && item.string("state") == "receiving" || notSent(item) ||
+                // The clock beside the time says so.
+                item.string("direction") == "out" && line == "Sending…") ||
             key == "status_label" && here && (pictured || name.isNotEmpty() || item.string("direction") == "out")) continue
         Text(line, fontSize = 13.sp)
     }
@@ -98,7 +100,8 @@ internal fun messageDetail(item: JSONObject, told: Boolean = true): String {
     // A sent photo or voice note says so beside its time, like a sent text.
     val sent = if (item.string("direction") == "out" && item.string("kind") == "transfer" && item.string("state") == "delivered" &&
         (picture != null && isPhotoOrVideo(item) || mediaName(item).isNotEmpty())) item.string("status_label") else ""
-    val status = if (told) item.optJSONObject("status")?.string("label").orEmpty().ifBlank { sent } else ""
+    // What didn't go out has a line of its own under the message.
+    val status = if (told && !notSent(item)) item.optJSONObject("status")?.string("label").orEmpty().ifBlank { sent } else ""
     return listOf(if (item.optBoolean("edited")) "Edited" else "", status, timeOf(item)).filter { it.isNotBlank() }.joinToString("  ")
         .let { if (status.isBlank() || status in interfaceWords) it.asLabel() else it }
 }
@@ -149,6 +152,8 @@ internal fun MessageBubble(
     found: Found? = null,
     // The whole chat is translated: the bar at the top says so, not every message.
     chatTranslated: Boolean = false,
+    // What stands below it, outside of its bubble.
+    under: (@Composable () -> Unit)? = null,
 ) {
     val outgoing = item.string("direction") == "out"
     val file = item.string("kind") == "transfer"
@@ -234,10 +239,14 @@ internal fun MessageBubble(
     // A picture opens, or comes first. Its menu is for a long press.
     val seen = pictured || sticker
     val tap: (() -> Unit)? = if (voice || sticker) null else if (picture == null) onFile else opening?.let { { onAction(it) } } ?: onFile
+    val resend = if (!notSent(item)) null else actions.firstOrNull { it.string("action") == "retry_item" && canRunInline(it) }?.takeIf { live && selected == null }
+        ?.let { { onAction(it) } }
+    val remove = onDelete?.takeIf { selected == null }
     if (inAlbum) {
         val asked = LocalAlbumMenu.current
         Box {
             AlbumPhoto(item, selected, onSelect, tap) { menu = hasMenu }
+            if (notSent(item)) FailedMark(Modifier.align(Alignment.TopEnd).padding(6.dp), resend, remove)
             ActionMenu(menu || hasMenu && asked?.value == key, { menu = false; asked?.value = null }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect, extra, choices)
         }
         return
@@ -253,6 +262,7 @@ internal fun MessageBubble(
         "fetch_from_friend", "fetch_from_device" -> voice
         "cancel_transfer" -> voice && !outgoing // Still in its menu.
         "open", "open_file" -> voice
+        "retry_item" -> notSent(item) // Under it.
         else -> false
     }
     val primary = actions.filter { canRunInline(it) && !waits && !byTap(it) &&
@@ -261,7 +271,8 @@ internal fun MessageBubble(
     val offers = supportedActions(item).count { it.string("action") !in setOf("recall_message", "edit_message") && !byTap(it) } +
         transferOptions(item).size > primary.size && !pictured
     // The time stands on the last line of the words where nothing follows them.
-    val ending = read.isNotBlank() && !(both && inYours.isNotEmpty()) && (translation == null || quiet) && !(voice && chat.isNotEmpty()) && card == null &&
+    val call = remember(item, oneTap) { if (oneTap) writtenCall(item) else null }
+    val ending = read.isNotBlank() && call == null && !(both && inYours.isNotEmpty()) && (translation == null || quiet) && !(voice && chat.isNotEmpty()) && card == null &&
         primary.isEmpty() && reactions.isEmpty() && footer == null && !offers && item.optJSONObject("partial") == null
     // Or beside the reactions, where those come last.
     val reacted = reactions.isNotEmpty() && footer == null && !offers
@@ -269,7 +280,8 @@ internal fun MessageBubble(
     val bare = sticker || large != null && quoted == null && quote == null
     val failed = notSent(item)
     val named = !outgoing && item.string("sender").isNotBlank()
-    Box(modifier.fillMaxWidth().then(highlight).padding(top = if (place.first) 5.dp else 0.dp).then(if (selected == null) gesture else Modifier),
+    WithUnder(modifier, under) {
+    Box(Modifier.fillMaxWidth().then(highlight).padding(top = if (place.first) 5.dp else 0.dp).then(if (selected == null) gesture else Modifier),
         contentAlignment = if (outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
         if (offset > 0) {
             Icon(painterResource(R.drawable.msg_reply_small), null, Modifier.align(Alignment.CenterEnd)
@@ -278,8 +290,7 @@ internal fun MessageBubble(
         }
         if (named && place.last) SenderPicture(item, Modifier.align(Alignment.BottomStart).padding(start = 4.dp), onSender)
         Box(Modifier.padding(start = if (named) SENDER + 4.dp else 0.dp).graphicsLayer { translationX = -offset }) {
-            if (failed) FailedSign(Modifier.align(Alignment.BottomStart).offset(x = (-26).dp, y = (-4).dp),
-                actions.firstOrNull { it.string("action") == "retry_item" && canRunInline(it) }?.takeIf { live && selected == null }?.let { { onAction(it) } })
+            if (failed) FailedMark(Modifier.align(Alignment.BottomStart).offset(x = (-26).dp, y = (-4).dp), resend, remove)
             val touch = remember { MutableInteractionSource() }
             Bubble(bubbleShape(outgoing, place), touch = touch,
                 color = if (bare) androidx.compose.ui.graphics.Color.Transparent else if (outgoing) colors.primaryContainer else colors.surfaceVariant,
@@ -301,7 +312,8 @@ internal fun MessageBubble(
                     val last = remember(read, ending, reacted) { LastLine() }
                     val timed = (ending || reacted) && !bare && large == null
                     val said = @Composable { Box(Modifier.arriving(arriving, messageSize)) {
-                        if (large != null) Text(large.text, fontSize = large.size.sp)
+                        if (call != null) WrittenCallLine(call, outgoing)
+                        else if (large != null) Text(large.text, fontSize = large.size.sp)
                         else MessageWords(read, key, messageSize, outgoing, if (ending) last else null, found?.takeIf { it.within(read) }) { menu = hasMenu }
                     } }
                     WithTime(if (timed) last else null, { MessageEnd(item, outgoing) }) {
@@ -385,5 +397,6 @@ internal fun MessageBubble(
         }
         // Over everything, so that no link or picture opens meanwhile.
         if (selected != null) Box(Modifier.matchParentSize().semantics { contentDescription = excerpt }.toggleable(selected) { onSelect?.invoke() })
+    }
     }
 }

@@ -558,6 +558,24 @@ pub fn set_holepunch_pace(peer: &EndpointId, every: Option<Duration>) {
     }
 }
 
+/// What a hole punching while the relay alone carries came to: its word, and how many addresses this side and the other
+/// had. `hears` must return at once (iroh `szf.rs`, change 21).
+pub fn on_holepunch(hears: fn(EndpointId, &'static str, Option<(usize, usize)>)) {
+    use iroh::szf::Punch;
+    static HEARS: std::sync::OnceLock<fn(EndpointId, &'static str, Option<(usize, usize)>)> = std::sync::OnceLock::new();
+    let _ = HEARS.set(hears);
+    iroh::szf::on_holepunch(|peer, punch| {
+        let Some(hears) = HEARS.get() else { return };
+        let (word, addresses) = match punch {
+            Punch::Sent { ours, theirs } => ("sent", Some((ours, theirs))),
+            Punch::NotEnoughAddresses => ("not-enough-addresses", None),
+            Punch::TheirTurn => ("wrong-side", None),
+            Punch::Other => ("other", None),
+        };
+        hears(*peer.as_bytes(), word, addresses);
+    });
+}
+
 /// Connections from `peer` go to `claim` from now on (until [`release`]), not to the endpoint's [`OnStream`].
 /// `speaks`: that peer starts the session's handshake on it. Otherwise one on which it speaks first is a dial of its
 /// own, and goes to [`OnStream`].

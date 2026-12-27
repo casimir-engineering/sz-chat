@@ -73,6 +73,7 @@ mod online;
 #[path = "online_off.rs"]
 mod online;
 mod own_lanes;
+pub(crate) mod path_log;
 mod path_meter;
 #[cfg_attr(not(feature = "feedback"), allow(dead_code))]
 #[path = "feedback/picture.rs"]
@@ -158,6 +159,7 @@ const CAPABILITIES: &[&str] = &[
     folders::MUTE,
     folders::ALWAYS,
     stickers::CAPABILITY,
+    stickers::FROM_FILE,
     "chat.plugins",
     "chat.plugins2",
     "chats.linked",

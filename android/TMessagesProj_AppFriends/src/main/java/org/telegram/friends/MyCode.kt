@@ -32,7 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** The person's own QR code, from Settings and from Profile. It holds their username alone, so whoever scans it still has to ask. */
+/** The person's own QR code, from Settings and from Profile. It holds their Friends ID alone, so whoever scans it still has to ask. */
 @Composable
 internal fun MyCode(close: () -> Unit) {
     val context = LocalContext.current
@@ -70,9 +70,9 @@ internal fun MyCode(close: () -> Unit) {
     }, confirmButton = {
         if (given) {
             TextButton({
-                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Username", id))
+                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Friends ID", id))
                 if (Build.VERSION.SDK_INT < 33) notice("Copied")
-            }) { Text("Copy username") }
+            }) { Text("Copy Friends ID") }
             TextButton({
                 scope.launch {
                     try { shareCode(context, "SZ Chat", "To add me in SZ Chat, scan this code or enter @$id.", checkNotNull(code)) }

@@ -110,7 +110,7 @@ internal fun mosaic(ratios: List<Float>, gap: Float): List<Rect> {
 /** Lets [bubble] draw a message, or several in one frame. It draws only the picture where it is told that it is in an album. */
 @Composable
 internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender: ((JSONObject) -> Unit)?, onQuote: (String) -> Unit,
-                     findQuote: (suspend (JSONObject) -> String?)? = null, bubble: @Composable (JSONObject, Boolean) -> Unit) {
+                     findQuote: (suspend (JSONObject) -> String?)? = null, under: (@Composable () -> Unit)? = null, bubble: @Composable (JSONObject, Boolean) -> Unit) {
     if (row.string("kind") != "album") return bubble(row, false)
     val photos = remember(row) { row.entries("items") }
     val outgoing = row.string("direction") == "out"
@@ -118,7 +118,8 @@ internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender
     val named = !outgoing && row.string("sender").isNotBlank()
     val person = onSender?.takeIf { row.string("sender_id").isNotBlank() }?.let { { it(row) } }
     val spots = remember(row) { mosaic(photos.map { photo -> messagePicture(photo)?.let { it.width.coerceAtLeast(1).toFloat() / it.height.coerceAtLeast(1) } ?: 1f }, .008f) }
-    Box(modifier.fillMaxWidth().padding(top = if (place.first) 5.dp else 0.dp), if (outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
+    WithUnder(modifier, under) {
+    Box(Modifier.fillMaxWidth().padding(top = if (place.first) 5.dp else 0.dp), if (outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
         if (named && place.last) SenderPicture(row, Modifier.align(Alignment.BottomStart).padding(start = 4.dp), person)
         Bubble(bubbleShape(outgoing, place), modifier = Modifier.padding(start = if (named) SENDER + 4.dp else 0.dp),
             color = if (outgoing) colors.primaryContainer else colors.surfaceVariant, ink = if (outgoing) colors.onPrimaryContainer else colors.onSurface) {
@@ -153,6 +154,7 @@ internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender
                 MessageEnd(last, outgoing, Modifier.align(Alignment.End).padding(end = 8.dp, top = 2.dp))
             }
         }
+    }
     }
 }
 
@@ -189,6 +191,8 @@ internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Uni
         val progress = item.optJSONObject("progress")
         val sign = when {
             waiting -> R.drawable.msg_download
+            // Those have a mark of their own.
+            notSent(item) -> if (video) R.drawable.ic_play else null
             state == "failed" -> if (item.string("direction") != "out" && item.entries("actions").isEmpty()) R.drawable.msg_cancel else R.drawable.msg_retry
             video -> R.drawable.ic_play
             else -> null
@@ -196,7 +200,7 @@ internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Uni
         if (progress != null || sign != null) Surface(shape = RoundedCornerShape(20.dp), color = Color.Black.copy(alpha = .5f), contentColor = Color.White) {
             if (progress != null) CircularProgressIndicator(Modifier.padding(8.dp).size(24.dp), color = Color.White, strokeWidth = 2.dp)
             else Row(Modifier.padding(8.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
-                Icon(painterResource(sign!!), when { waiting -> "Not here yet"; state == "failed" -> if (item.string("direction") == "out") "Not sent" else "Didn’t arrive"; else -> null }, Modifier.size(24.dp))
+                Icon(painterResource(sign!!), when { waiting -> "Not here yet"; state == "failed" && !notSent(item) -> "Didn’t arrive"; else -> null }, Modifier.size(24.dp))
                 if (size.isNotEmpty()) Text(size, Modifier.padding(end = 3.dp), fontSize = 13.sp)
             }
         }
