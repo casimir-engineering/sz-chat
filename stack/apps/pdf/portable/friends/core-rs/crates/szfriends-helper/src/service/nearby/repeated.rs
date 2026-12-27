@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use szfriends_core::session::monotonic_now;
-use szfriends_core::wire::{CloseReason, Frame, FrameType, RouteMethod};
+use szfriends_core::wire::{tag, CloseReason, Frame, FrameType, RouteMethod};
 
 use crate::service::State;
 
@@ -21,11 +21,34 @@ const PROBE_ANSWER: Duration = Duration::from_millis(1500);
 /// The same on the relay, one TCP connection each way: what it lost on a bad line holds up everything behind it, and a
 /// file fills it. Living sessions were closed there again and again, each time to be built up for ten seconds.
 const PROBE_ANSWER_RELAY: Duration = Duration::from_secs(6);
+/// The same over Bluetooth, where the app itself answers ([`question`]) and a file's parts go first.
+const PROBE_ANSWER_BLUETOOTH: Duration = Duration::from_secs(3);
+/// So long such a line waits for another one that is asked too, before it goes on as if nobody had asked.
+const PROBE_OTHERS: Duration = Duration::from_secs(10);
 
 fn answer_within(session: &crate::service::sessions::Session) -> Duration {
     match session.meta.race_route(&session.channel) {
         RouteMethod::Relay => PROBE_ANSWER_RELAY,
+        RouteMethod::Bluetooth => PROBE_ANSWER_BLUETOOTH,
         _ => PROBE_ANSWER,
+    }
+}
+
+/// What every version answers and none keeps, for a line without a sign of life of its own (Bluetooth, a platform's own
+/// connections): a change of a kind nobody knows, which is acknowledged on the line it came on (`receive_change`).
+fn question() -> Frame {
+    let mut id = [0u8; 16];
+    szfriends_core::crypto::random_bytes(&mut id);
+    let head = [&[u8::MAX][..], &id, &0i64.to_be_bytes()].concat();
+    Frame::new(FrameType::Message).with(tag::ID, id).with(tag::SENT_AT, 0u64.to_be_bytes()).with(tag::CHANGE, head)
+        .with(tag::TEXT, Vec::new())
+}
+
+/// What grows when something arrives: the datagrams of an iroh connection, else when the session last heard anything.
+fn heard(session: &crate::service::sessions::Session) -> u64 {
+    match &session.meta.iroh_rx {
+        Some(rx) => (rx.0)(),
+        None => session.channel.last_heard().as_micros() as u64,
     }
 }
 
@@ -66,13 +89,18 @@ impl State {
     /// when nothing at all arrives on its connection within [`answer_within`], `probes_tick` closes it and the next dial
     /// carries.
     pub(crate) fn probe_beside(&mut self, current: u64) {
-        let Some(s) = self.sessions.map.get_mut(&current) else { return };
-        let Some(rx) = s.meta.iroh_rx.clone() else { return };
-        if s.meta.liveness_probe.is_some() || !s.channel.is_established() {
+        let friends = self.carrier_conversation(current).is_some();
+        if self.only_line(current, true) {
             return;
         }
-        s.meta.liveness_probe = Some((Instant::now(), (rx.0)()));
-        self.send_on(current, &Frame::new(FrameType::Ping));
+        let Some(s) = self.sessions.map.get_mut(&current) else { return };
+        let iroh = s.meta.iroh_rx.is_some();
+        // Without iroh only a friend's app that knows changes answers.
+        if s.meta.liveness_probe.is_some() || !s.channel.is_established() || !(iroh || friends && s.channel.changes()) {
+            return;
+        }
+        s.meta.liveness_probe = Some((Instant::now(), heard(s)));
+        self.send_on(current, &if iroh { Frame::new(FrameType::Ping) } else { question() });
     }
 
     /// Something for `device` stays without an answer, or it just came with a new connection (`new`): every other one
@@ -87,13 +115,31 @@ impl State {
         old.into_iter().for_each(|id| self.probe_beside(id));
     }
 
+    /// Whether `id` shows no sign of life by itself and is the only line to that device; `doubtful`: those asked too, and
+    /// without an answer so far, count as lines. The only one is never closed for a question: a phone whose screen is off
+    /// may answer late, and closing gains nothing but a new line to the same phone.
+    fn only_line(&self, id: u64, doubtful: bool) -> bool {
+        let Some(s) = self.sessions.map.get(&id).filter(|s| s.meta.iroh_rx.is_none()) else { return false };
+        let device = s.channel.remote_identity();
+        !self.sessions.map.iter().any(|(other, o)| {
+            *other != id && o.channel.remote_identity() == device && (doubtful || o.meta.liveness_probe.is_none())
+                && !o.meta.superseded && o.channel.is_established() && !o.channel.is_closed()
+        })
+    }
+
     /// Settles the probes under way (every tick): an answer clears one, silence past [`answer_within`] closes its session.
     pub(crate) fn probes_tick(&mut self) {
         let mut silent = Vec::new();
+        let asked = self.sessions.map.iter().filter(|(_, s)| s.meta.liveness_probe.is_some()).map(|(id, _)| *id);
+        let only: Vec<u64> = asked.filter(|id| self.only_line(*id, false)).collect();
         for (id, s) in self.sessions.map.iter_mut() {
-            let (Some((at, before)), Some(rx)) = (s.meta.liveness_probe, s.meta.iroh_rx.as_ref()) else { continue };
-            if (rx.0)() > before {
+            let Some((at, before)) = s.meta.liveness_probe else { continue };
+            if heard(s) > before {
                 s.meta.liveness_probe = None;
+            } else if only.contains(id) {
+                if at.elapsed() >= PROBE_OTHERS {
+                    s.meta.liveness_probe = None;
+                }
             } else if at.elapsed() >= answer_within(s) {
                 s.meta.liveness_probe = None;
                 silent.push(*id);

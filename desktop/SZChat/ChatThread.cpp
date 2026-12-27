@@ -593,7 +593,10 @@ void ChatWindow::State::onMessageAction(
 		return;
 	}
 	if (command == u"delete_item") return removeItems({ handle });
-	if (command == u"edit_message") return startEdit(item);
+	if (command == u"edit_message") {
+		if (tooLate(handle, command)) return notify(tr("It’s too late to change this message."));
+		return startEdit(item);
+	}
 	if (command == u"recall_message") return recall(item, offer);
 	if (command == u"open_card" || command == u"open_card_app" || command == u"resolve_card") return cardAction(item, command);
 	if (command == u"react") return react(item, str(offer, "emoji"));

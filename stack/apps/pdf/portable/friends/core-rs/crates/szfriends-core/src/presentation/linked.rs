@@ -31,6 +31,9 @@ pub struct LinkedApp {
     pub no_ai: bool,
 }
 
+/// Among an item's actions: `edit_message` with a question first.
+pub const RESEND: &str = "edit_message.resend";
+
 #[derive(Clone, Debug, Default)]
 pub struct LinkedChat {
     /// What the ordinary calls name it by.
@@ -57,6 +60,8 @@ pub struct LinkedChat {
     pub reaction_choices: Value,
     /// How many seconds a message stays that is written here, or 0 for good.
     pub expires_s: i64,
+    /// How long after its time an own message can be taken back there, or 0 without a limit.
+    pub recall_ms: i64,
     /// Who writes there now, and whether they record a voice message.
     pub writes: Option<(String, bool)>,
     /// A picture that didn't come can be asked for again.
@@ -283,6 +288,13 @@ impl SnapshotBuilder {
         action.insert("confirm".into(), confirm);
         Value::Object(action)
     }
+    /// Edit where that is taking back and sending anew, with what to ask first.
+    fn resend_action(&self) -> Value {
+        let mut action = self.action("edit_message", self.linked_edit_label(), "link");
+        let confirm = self.confirm("resend.confirm.title", "resend.confirm.body", "resend.confirm.button", &[], false);
+        action.insert("confirm".into(), confirm);
+        Value::Object(action)
+    }
     pub fn linked_edit_label(&self) -> String {
         self.strings.text("linked.edit")
     }
@@ -493,6 +505,7 @@ impl SnapshotBuilder {
                 actions.extend(
                     item.actions.iter().map(|(name, label)| match *name {
                         "recall_message" => self.recall_action(item.facts.kind == ItemKind::Transfer),
+                        RESEND => self.resend_action(),
                         name => Value::Object(self.action(name, label.clone(), "link")),
                     }),
                 );

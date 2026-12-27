@@ -7,7 +7,7 @@ use std::time::Duration;
 use szfriends_core::{
     nearby::rank,
     store::{apart, OutboxState},
-    wire::Pattern,
+    wire::{Pattern, RouteMethod},
 };
 
 /// A message not confirmed within this is sent again, on another path when there is one.
@@ -24,13 +24,21 @@ const ASKED: Duration = Duration::from_secs(1);
 /// A session that answers and confirms nothing at all for this long is still renewed once.
 const STUCK: Duration = Duration::from_secs(60);
 
-/// An offer of a file that waits for its confirmation.
+/// An offer of a file, or an answer to one, that waits for its confirmation.
 pub(in crate::service) struct Offered {
     pub wire: String,
-    pub path: u64,
-    pub at: Instant,
-    /// The connection was asked for a sign of life because of it.
-    pub asked: bool,
+    /// The lines it went over, the last one last.
+    paths: Vec<u64>,
+    at: Instant,
+    /// When it is looked at again, and how often it was.
+    next: Instant,
+    looks: u32,
+}
+
+impl Offered {
+    pub(super) fn new(wire: String, path: u64) -> Self {
+        Self { wire, paths: vec![path], at: Instant::now(), next: Instant::now() + CONFIRMED, looks: 0 }
+    }
 }
 
 pub(in crate::service) struct Receipt {
@@ -90,27 +98,70 @@ impl State {
         self.send_on(path, frame)
     }
 
-    /// An offered file not confirmed within [`CONFIRMED`], and nothing heard since on the connection it went over: that
-    /// one is asked whether it is still there, as for a message sent twice. It closes if not, and the file goes another
-    /// way, or to the host. An app that ended without a goodbye held the file for up to 30 s.
+    /// An offered file, or the answer to one, not confirmed within [`CONFIRMED`]: every line to that device is asked
+    /// whether it is still there, and closes if not; what went over it goes another way then, or to the host. The offer
+    /// itself goes over another line at once. It used to be looked at once, and never over Bluetooth: a picture then
+    /// waited for as long as a silent line stayed open, half a minute (27 December 2026). It is looked at again until it
+    /// is confirmed, less and less often.
     pub(in crate::service) fn unanswered_offers(&mut self) {
+        let now = Instant::now();
         let mut due = Vec::new();
-        for offer in self.sessions.map.values_mut().flat_map(|s| s.offered.iter_mut()) {
-            if !offer.asked && offer.at.elapsed() >= CONFIRMED {
-                offer.asked = true;
-                due.push(offer.path);
-            }
+        for (&head, s) in self.sessions.map.iter_mut() {
+            let expecting = &s.expecting;
+            s.offered.retain(|offer| expecting.contains_key(&offer.wire));
+            due.extend(s.offered.iter().enumerate().filter(|(_, o)| o.next <= now).map(|(at, _)| (head, at)));
         }
-        due.sort_unstable();
-        due.dedup();
-        for path in due {
-            if self.reached(path) != Some(false) || self.answers(path) {
+        for (head, at) in due {
+            let Some(s) = self.sessions.map.get(&head).filter(|s| s.channel.is_established()) else { continue };
+            let Some(offer) = s.offered.get(at) else { continue };
+            let (wire, paths, sent, looks) = (offer.wire.clone(), offer.paths.clone(), offer.at, offer.looks);
+            let (Some(token), device) = (s.expecting.get(&wire).cloned(), s.channel.remote_identity().copied()) else { continue };
+            // It arrived, and they only take their time. Asked again, so that a line lost since is noticed.
+            let last = paths.last().copied().unwrap_or(head);
+            if self.answers(last) && sent.elapsed() < SLOW {
+                self.send_message_on(last, &Frame::new(FrameType::Ping));
+                self.offer_again(head, &wire, CONFIRMED, None);
                 continue;
             }
-            if let Some(device) = self.sessions.map.get(&path).and_then(|s| s.channel.remote_identity().copied()) {
+            self.ask_lines();
+            if let Some(device) = device {
                 self.probe_device(&device, None);
             }
+            let other = (paths.len() < 3).then(|| self.message_path(head, false, &paths)).flatten();
+            let went = other.filter(|id| !paths.contains(id)).filter(|&id| self.offer_over(head, id, &token));
+            if let Some(id) = went {
+                let route = |id| self.sessions.map.get(&id).map_or(RouteMethod::None, |s| s.meta.race_route(&s.channel));
+                crate::service::path_log::unanswered(last, route(last), route(id), sent.elapsed());
+            }
+            let wait = Duration::from_secs(4 << looks.min(4));
+            self.offer_again(head, &wire, wait, went);
         }
+    }
+
+    fn offer_again(&mut self, head: u64, wire: &str, wait: Duration, path: Option<u64>) {
+        let offered = self.sessions.map.get_mut(&head).map(|s| &mut s.offered);
+        if let Some(offer) = offered.and_then(|all| all.iter_mut().find(|o| o.wire == wire)) {
+            offer.next = Instant::now() + wait;
+            offer.looks += 1;
+            offer.paths.extend(path);
+        }
+    }
+
+    /// Sends an offer that waits on `head` over line `path` too. They keep it once, whichever comes first.
+    fn offer_over(&mut self, head: u64, path: u64, token: &str) -> bool {
+        let Ok(Some(entry)) = self.store.outbox_entry(token) else { return false };
+        if entry.kind != OutboxKind::Offer || entry.state != OutboxState::Sending {
+            return false;
+        }
+        let Some((wire, frame)) = self.offer_frame(&entry) else { return false };
+        if self.store.apply_outbox_event(token, OutboxEvent::Written).is_err() || !self.send_message_on(path, &frame) {
+            return false;
+        }
+        // Each is confirmed: the second confirmation is not the file's (`acknowledged`).
+        if let Some(s) = self.sessions.map.get_mut(&head) {
+            s.other_acks.insert(wire);
+        }
+        true
     }
 
     /// The person does something, or waits for an answer: the lines this device has to others, to the relay and to the
@@ -126,7 +177,9 @@ impl State {
 
     /// Whether a message waits for its first [`ASKED`]: the look after it comes in time, not up to a second later.
     pub(in crate::service) fn message_just_sent(&self) -> bool {
-        self.sessions.map.values().any(|s| s.receipts.values().any(|r| !r.asked))
+        self.sessions.map.values().any(|s| {
+            s.receipts.values().any(|r| !r.asked) || s.offered.iter().any(|o| o.at.elapsed() < CONFIRMED + ASKED)
+        })
     }
 
     /// A message that reached nobody within [`ASKED`]: the lines are asked, once for each and once for all together.
@@ -207,6 +260,10 @@ impl State {
                 receipt.deadline = now;
             }
         }
+        for offer in session.offered.iter_mut().filter(|o| o.paths.len() < 3 && o.at.elapsed() >= CONFIRMED) {
+            offer.next = now;
+        }
+        self.unanswered_offers();
         self.retry_messages();
     }
 
@@ -335,6 +392,9 @@ impl State {
             } else {
                 receipt.deadline = now + Duration::from_secs(2 << receipt.paths.len());
                 if let Some(path) = self.retry_message(head, &entry, &wire, &receipt.paths) {
+                    let route = |id| self.sessions.map.get(&id).map_or(RouteMethod::None, |s| s.meta.race_route(&s.channel));
+                    let over = last.unwrap_or(head);
+                    crate::service::path_log::unanswered(over, route(over), route(path), receipt.sent.elapsed());
                     receipt.paths.push(path);
                     self.last_known_soon();
                     let device = self.sessions.map.get(&head).and_then(|s| s.channel.remote_identity().copied());

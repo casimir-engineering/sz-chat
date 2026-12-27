@@ -460,9 +460,56 @@ void ChatWindow::State::startEdit(const QJsonObject &item) {
 	}
 	draft = {};
 	draft.editing = itemKey(item);
+	draft.question = editQuestion(item);
 	draft.text = plainText(item);
 	showDraft(draftKey);
 	composer->setFocus();
+}
+
+// Whether the message is here and no longer offers this: some apps allow it only for a short time.
+bool ChatWindow::State::tooLate(const QString &key, const QString &command) const {
+	const auto item = itemWith(key);
+	const auto offers = item[u"actions"].toArray();
+	return !item.isEmpty() && std::none_of(offers.begin(), offers.end(), [&](const QJsonValue &offer) {
+		return offer[u"action"].toString() == command;
+	});
+}
+
+// The changed text stays in the field, as a message of its own that isn’t sent yet.
+void ChatWindow::State::endLateEdit() {
+	auto &draft = drafts[draftKey];
+	draft.editing.clear();
+	draft.question = {};
+	draft.nonce.clear();
+	draftTimer.start();
+	refreshComposer();
+	notify(tr("It’s too late to change this message. Your text is still here. You can send it as a new message."));
+}
+
+bool ChatWindow::State::readyToEdit() {
+	const auto key = draftKey;
+	const auto draft = drafts.value(key);
+	const auto late = [&] { return linkedChat() && tooLate(draft.editing, u"edit_message"_q); };
+	if (late()) {
+		endLateEdit();
+		return false;
+	}
+	const auto item = itemWith(draft.editing);
+	const auto ask = item.isEmpty() ? draft.question : editQuestion(item);
+	if (ask.isEmpty()) return true;
+	if (draft.text.trimmed() == plainText(item).trimmed()) {
+		stopExtras(); // Nothing was changed.
+		return false;
+	}
+	if (!confirm(str(ask, "title"), str(ask, "body"), str(ask, "confirm_label"))) return false;
+	// The question may have stood there for a while.
+	const auto now = drafts.value(key);
+	if (!online || draftKey != key || now.sending || now.editing != draft.editing || now.text != draft.text) return false;
+	if (late()) {
+		endLateEdit();
+		return false;
+	}
+	return true;
 }
 
 void ChatWindow::State::stopExtras() {
@@ -514,6 +561,7 @@ void ChatWindow::State::takeOut(qsizetype length) {
 void ChatWindow::State::sendDraft() {
 	if (!sendButton->isEnabled() || !(composerBar->isVisible() || voice.kept->isVisible()) || !online) return;
 	const auto key = draftKey;
+	if (!drafts.value(key).editing.isEmpty() && !readyToEdit()) return;
 	auto &draft = drafts[key];
 	const auto linked = linkedChat();
 	const auto written = !draft.text.trimmed().isEmpty();
@@ -605,7 +653,10 @@ void ChatWindow::State::sendDraft() {
 			current.original = false;
 			current.quote = {};
 			// Words of an edited message that were changed once more still belong to it.
-			if (gone || current.text.isEmpty()) current.editing.clear();
+			if (gone || current.text.isEmpty()) {
+				current.editing.clear();
+				current.question = {};
+			}
 			current.forgetOwn();
 			if (shown) takeOut(gone);
 			else showDraft(key);
@@ -629,7 +680,12 @@ void ChatWindow::State::sendDraft() {
 	const auto slot = args.contains(u"attachments"_q) ? u"attachments"_q : u"files"_q;
 	const auto pictures = args.contains(slot) && channelChat();
 	if (!pictures && linked && args.contains(slot)) return sendLinked(command, args, slot, draft.original, finish);
-	if (!pictures) return void(send(command, args, [=](bool ok, QJsonObject) { finish(ok); }));
+	if (!pictures) return void(send(command, args, [=, this](bool ok, QJsonObject error) {
+		finish(ok);
+		const auto code = str(error, "code");
+		if (!ok && linked && !editing.isEmpty() && draftKey == key && drafts.value(key).editing == editing
+			&& (code == u"stale" || code == u"not_found")) endLateEdit();
+	}));
 	channelPictures(draft.paths, [=, this](QJsonArray ready, PictureFolder folder) {
 		if (ready.isEmpty()) return finish(false);
 		auto fields = args;

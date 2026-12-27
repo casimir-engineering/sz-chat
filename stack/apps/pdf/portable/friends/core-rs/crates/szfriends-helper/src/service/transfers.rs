@@ -195,13 +195,18 @@ impl State {
             }
         }
         let bytes = frame.get(tag::ID).unwrap_or_default().to_vec();
+        // An offer goes over the first line and only then over another: is that one still there? Our answer goes over it.
+        let device = self.sessions.map.get(&id).filter(|_| carrier != id).and_then(|s| s.channel.remote_identity().copied());
+        if let Some(device) = device {
+            self.probe_device(&device, Some(carrier));
+        }
         // Offered again while the file comes: acknowledged after it. Up to library 74 a sender whose connection was
         // taken over takes the second ACK for the file's, and lets go of a file that is still on its way.
         let coming = |r: &szfriends_core::store::TransferRecord| r.state == szfriends_core::store::TransferState::Receiving;
         if !new && recorded.as_ref().is_ok_and(coming) {
             self.sessions.offer_acks.insert(wire.clone());
         } else {
-            self.send_on(id, &id_frame(FrameType::Ack, &bytes));
+            self.send_on(carrier, &id_frame(FrameType::Ack, &bytes));
         }
         let Ok(record) = recorded else {
             self.send_on(id, &id_frame(FrameType::OfferReply, &bytes).with(tag::ACCEPT, [0]));

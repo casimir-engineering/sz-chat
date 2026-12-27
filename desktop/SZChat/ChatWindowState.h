@@ -128,6 +128,7 @@ private:
 		QString nonce;
 		QJsonObject quote; // The message this answers.
 		QString editing; // The message whose text this replaces.
+		QJsonObject question; // What is asked before the new text goes out.
 		QJsonArray mentions; // Chosen after an @.
 		bool sending = false;
 		bool original = false; // Photos for a linked chat go out as they are.
@@ -336,6 +337,9 @@ private:
 	[[nodiscard]] QString answered(const ChatUi::Quote &quote) const;
 	void startReply(const QJsonObject &item);
 	void startEdit(const QJsonObject &item);
+	bool tooLate(const QString &key, const QString &command) const;
+	void endLateEdit();
+	bool readyToEdit();
 	void stopExtras();
 	void pick(const QString &key);
 	void pickAll(const QStringList &keys);

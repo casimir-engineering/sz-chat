@@ -149,8 +149,8 @@ impl State {
             if message {
                 session.receipts.insert(wire.clone(), paths::Receipt::new(path));
             }
-            if offer {
-                session.offered.push(paths::Offered { wire: wire.clone(), path, at: Instant::now(), asked: false });
+            if offer || answer_transfer(&entry).is_some() {
+                session.offered.push(paths::Offered::new(wire.clone(), path));
             }
             session.expecting.insert(wire, token);
             self.changed();

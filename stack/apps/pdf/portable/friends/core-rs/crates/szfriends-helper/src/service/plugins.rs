@@ -325,6 +325,13 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
+    // Until when a message can be taken back there; versions before this one offer it nowhere in such a chat.
+    if !exists(&tx, "SELECT 1 FROM meta WHERE key='szp.recall_ms'", [])? {
+        tx.execute("INSERT INTO meta(key,value) VALUES('szp.recall_ms','1')", []).map_err(internal)?;
+        let again = linked::carries(more::RECALL);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
+    }
     needs::again(&tx)?;
     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM szp_pending)", [], |r| r.get::<_, bool>(0)).map_err(internal)? {
         return tx.commit().map_err(internal);
@@ -823,7 +830,7 @@ impl<'c> Threads<'c> {
             )?,
             event: prepare(
                 "SELECT title,event,replyable,grp FROM szp_items WHERE app=?1 AND thread=?2
-                AND kind=0 AND outgoing=0 ORDER BY ts DESC,seq DESC LIMIT 1",
+                AND kind=0 AND outgoing=0 AND status<>'said' ORDER BY ts DESC,seq DESC LIMIT 1",
             )?,
             newest: prepare(
                 "SELECT sender,body,ts,event,outgoing OR mine,seq FROM szp_items WHERE app=?1 AND thread=?2

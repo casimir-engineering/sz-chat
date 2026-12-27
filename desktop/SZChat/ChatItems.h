@@ -272,6 +272,7 @@ QStringList keysOf(const QWidget *line);
 QString signOf(const QJsonObject &item);
 // It wasn’t sent, and trying again can help.
 bool canGoAgain(const QJsonObject &item);
+QJsonObject editQuestion(const QJsonObject &item); // What is asked before a changed text goes out, if anything.
 // A call as the other app writes it down. Empty for everything else.
 QString callWords(const QString &text);
 // Draws it at the right end of `area` and tells how wide it is.

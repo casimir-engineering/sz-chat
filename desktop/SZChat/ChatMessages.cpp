@@ -215,11 +215,23 @@ void ChatWindow::State::removeItems(const QStringList &keys) {
 }
 
 void ChatWindow::State::recall(const QJsonObject &item, const QJsonObject &offer) {
+	const auto handle = itemKey(item);
+	const auto late = [&] {
+		if (!tooLate(handle, u"recall_message"_q)) return false;
+		notify(tr("It’s too late to delete this message for everyone."));
+		return true;
+	};
+	if (late()) return;
+	const auto active = chatToken;
 	const auto ask = obj(offer, "confirm");
 	if (ask.isEmpty()
 		? !confirm(tr("Delete for everyone?"), tr("It disappears from the chat for everyone."), tr("Delete"))
 		: !confirm(str(ask, "title"), str(ask, "body"), str(ask, "confirm_label"))) return;
-	send(u"recall_message"_q, { { u"conversation_id"_q, id }, { u"item_id"_q, itemKey(item) } });
+	// The question may have stood there for a while.
+	if (active != chatToken || late()) return;
+	send(u"recall_message"_q, { { u"conversation_id"_q, id }, { u"item_id"_q, handle } }, [=, this](bool ok, QJsonObject error) {
+		if (!ok && linkedChat() && str(error, "code") == u"stale") notify(tr("It’s too late to delete this message for everyone."));
+	});
 }
 
 void ChatWindow::State::react(const QJsonObject &item, const QString &emoji) {

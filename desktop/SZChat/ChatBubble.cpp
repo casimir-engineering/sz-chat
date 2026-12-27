@@ -82,6 +82,13 @@ bool canGoAgain(const QJsonObject &item) {
 	});
 }
 
+QJsonObject editQuestion(const QJsonObject &item) {
+	for (const auto value : item[u"actions"].toArray()) {
+		if (value[u"action"].toString() == u"edit_message") return obj(value.toObject(), "confirm");
+	}
+	return {};
+}
+
 QString callWords(const QString &text) {
 	static const auto form = QRegularExpression(u"^(语音通话|视频通话)Duration: (?:(\\d+):)?(\\d\\d):(\\d\\d)$"_q);
 	const auto call = form.match(text);

@@ -68,7 +68,7 @@ pub use facts::*;
 pub use join::{JoinRequestFacts, JoiningFacts, JoiningState};
 pub use adding::{Adding, AddingFacts, AddingOffers, AddingPerson, AddingRequest};
 pub use importing::ImportNews;
-pub use linked::{linked_kind, LinkedApp, LinkedChat, LinkedHit, LinkedItem, LinkedRequest, NOTICE};
+pub use linked::{linked_kind, LinkedApp, LinkedChat, LinkedHit, LinkedItem, LinkedRequest, NOTICE, RESEND};
 pub use mention_view::MentionDirectory;
 pub use notifications::{NotificationFacts, NotificationWords, NotifyPermission, PeopleNotice, ReplyWords};
 pub use strings::{Strings, Values};
