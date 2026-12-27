@@ -50,6 +50,8 @@ struct ChatFeatures: Hashable {
     let styles: Bool
     /// Whether || hides words. Not in a linked app that has styles but nothing hidden: there it is what somebody typed.
     let hides: Bool
+    /// Messages can be translated. Some linked apps don’t want that.
+    let translates: Bool
     var attach: Bool { photo || file }
 
     init(_ chat: JSON, id: String) {
@@ -71,6 +73,7 @@ struct ChatFeatures: Hashable {
         contact = direct && id != "you" && !id.hasPrefix("request:")
         styles = !linked || channel || offered.contains("format")
         hides = !LinkedChat.isRef(id) || !offered.contains("format") || offered.contains("hide")
+        translates = !linked || chat.object("app")["ai"] as? Bool != false
         typing = contact || linked && !channel
         person = linked && !chat.flag("group")
         group = linked && chat.flag("group") && (channel || chat["features"] != nil)

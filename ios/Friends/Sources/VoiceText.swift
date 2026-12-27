@@ -24,7 +24,7 @@ import SwiftUI
 
     @available(iOS 26, *)
     func write(_ item: String, in chat: String, file: String, language: String? = nil) {
-        guard stages[item] != .writing, stages[item] != .getting else { return }
+        guard stages[item] != .writing, stages[item] != .getting, !Friends.shared.leftAlone(chat) else { return }
         stages[item] = .writing
         Task {
             do {
@@ -32,6 +32,8 @@ import SwiftUI
                     stages[item] = .nothing
                     return
                 }
+                // The linked app may have said meanwhile that it doesn’t want this.
+                guard !Friends.shared.leftAlone(chat) else { stages[item] = nil; return }
                 keep(heard.text,language:heard.language,item,in:chat)
             } catch { stages[item] = .failed }
         }
@@ -87,7 +89,7 @@ struct VoiceWords: View {
     private var id: String { item.text("item_id") }
 
     var body: some View {
-        if #available(iOS 26, *), core.supportsVoiceText, let path {
+        if #available(iOS 26, *), core.supportsVoiceText, !Friends.shared.leftAlone(chat), let path {
             VStack(alignment:.leading,spacing:4) {
                 if let said = VoiceText.words(item) {
                     TranslatedText(item:item,text:said,original:original,whole:translated) { translation?($0) }

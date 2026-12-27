@@ -1,5 +1,21 @@
 import SwiftUI
 
+extension Friends {
+    /// Whether the linked app of a chat wants no translation, no voice to text and no Assistant there. Its own translations are still shown.
+    /// `row`: what the list says of it, which is here before the apps are asked for again.
+    func leftAlone(_ chat: String, row: JSON = [:]) -> Bool {
+        guard LinkedChat.isRef(chat) else { return false }
+        let open = self.chat.text("conversation_id") == chat ? self.chat : previews[chat] ?? [:]
+        return row.object("app")["ai"] as? Bool == false || open.object("app")["ai"] as? Bool == false || apps.contains { $0.leftAlone && LinkedChat.inApp(chat,$0.id) }
+    }
+
+    /// The same for many at once, also by what the list says now.
+    func leftAlone(of chats: [String]) -> Set<String> {
+        let marked = Set(list.rows("rows").filter { $0.object("app")["ai"] as? Bool == false }.map { $0.text("conversation_id") })
+        return Set(chats.filter { marked.contains($0) || leftAlone($0) })
+    }
+}
+
 /// All chats of a linked app in the reader's language, or only one: asked once for each app and whoever translates.
 extension Translation {
     /// Nobody was chosen to translate yet, and the library knows that this app asks first.

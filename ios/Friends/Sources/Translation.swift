@@ -453,8 +453,8 @@ struct TranslateChat: View {
 
     var body: some View {
         let translate = core.visibleChat(id).object("translate")
-        let nobody = core.translatesSingle && own.state.text("engine").isEmpty
-        if !translate.isEmpty && (!core.translatesSingle || (nobody ? translate.flag("given") || own.asksFirst && (own.offers("relay") || LinkedChat.isRef(id) && !translate.text("language").isEmpty) : own.state.flag("on"))) {
+        let nobody = core.translatesSingle && own.state.text("engine").isEmpty, forbidden = Friends.shared.leftAlone(id)
+        if !translate.isEmpty && (!core.translatesSingle || forbidden || (nobody ? translate.flag("given") || own.asksFirst && (own.offers("relay") || LinkedChat.isRef(id) && !translate.text("language").isEmpty) : own.state.flag("on"))) {
             let on = Translation.shown(translate), rest = own.leaves(translate)
             Section {
                 if rest { Button(words:"Translate the rest") { use = .rest } }
@@ -466,7 +466,7 @@ struct TranslateChat: View {
             } footer: {
                 VStack(alignment:.leading,spacing:6) {
                     // Nothing goes anywhere where only the linked app's own translations are shown.
-                    switch on && !rest && !translate.flag("on") ? "" : translate.text("engine") {
+                    switch forbidden || on && !rest && !translate.flag("on") ? "" : translate.text("engine") {
                     case "openrouter":
                         if rest { Words("If you translate the rest, messages others write here go to OpenRouter and the company behind the model.") }
                         else if on { Words("Messages others write here go to OpenRouter and the company behind the model.") }

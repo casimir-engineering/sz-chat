@@ -229,6 +229,7 @@ struct Chat: View {
         }
         .translates($translate,in:id) { focused = false; translationSettings = true }
         .downloadsLanguages($languages) { translation.downloaded(retrying:untranslated,in:id) }
+        .onChange(of:features.translates) { _,now in if !now { languages = nil; askedFor = []; assisting = false } }
         .onChange(of:languages) { asked,now in
             if #available(iOS 26, *), let asked, now == nil { Task { await LanguagesHere.remember(asked) } }
         }
@@ -457,6 +458,7 @@ struct Chat: View {
     }
 
     private func ask(_ keys: [String]) {
+        guard !Friends.shared.leftAlone(id) else { return }
         askedFor.formUnion(keys)
         originals.subtract(keys)
         translate = .messages(keys)
@@ -470,7 +472,7 @@ struct Chat: View {
             Text("\(items.count) selected").shown().font(.subheadline).foregroundStyle(.secondary)
             Spacer()
             HStack(spacing:22) {
-                let foreign = core.translatesSingle ? items.filter(Translation.can).map { $0.text("item_id") } : []
+                let foreign = core.translatesSingle && features.translates ? items.filter(Translation.can).map { $0.text("item_id") } : []
                 if (1...40).contains(foreign.count) {
                     Button { ask(foreign); picks = nil } label: { Label("Translate",systemImage:"character.bubble").shown() }
                 }

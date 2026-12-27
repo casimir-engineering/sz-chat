@@ -820,7 +820,7 @@ struct ChatList: View {
                     Button { core.unmute(quiet); finishSelection() } label: { Label("Unmute",systemImage:"bell").shown() }
                 } else { Button { muting = Set(quiet.map { $0.text("conversation_id") }) } label: { Label("Mute",systemImage:"bell.slash").shown() } }
             }
-            if !ids.contains(where:{ LinkedChat.outside($0) && !LinkedChat.isRef($0) }) {
+            if !ids.contains(where:{ LinkedChat.outside($0) && !LinkedChat.isRef($0) || core.leftAlone($0) }) {
                 Button {
                     assistantChats = ids.sorted()
                     finishSelection()

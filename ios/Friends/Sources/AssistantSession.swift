@@ -177,6 +177,11 @@ final class AssistantSession: ObservableObject {
         restore(core:core)
         let token = revision
         remember(agent,core)
+        let closed = core.leftAlone(of:refs.linked)
+        if !closed.isEmpty {
+            refs.forget(closed)
+            turns = turns.map { turn in var turn = turn; if !turn.outgoing { turn.kept = true }; return turn }
+        }
         let rights = AgentRights(core,agent.id)
         let box = whole.without(rights.off), given = rights.can(.read) ? once : AssistantContext()
         let shots = pictures, chosen = files, papers = Attachment.fitting(files)
@@ -229,7 +234,7 @@ final class AssistantSession: ObservableObject {
                 self.task = task
                 let going = await history(agent.model,rights)
                 guard revision == token else { return }
-                let answer = try await task.run(agent.model,going.messages) { body in
+                let answer = try await Friends.$forAssistant.withValue(true) { try await task.run(agent.model,going.messages) { body in
                     var body = body
                     // Only a model that reads PDFs itself gets one. OpenRouter would otherwise give it to other companies, one of which costs extra.
                     if !going.pdfs.isEmpty { body["plugins"] = [["id":"file-parser","pdf":["engine":"native"]] as JSON] }
@@ -251,7 +256,7 @@ final class AssistantSession: ObservableObject {
                         default: throw failure
                         }
                     }
-                }
+                } }
                 guard revision == token else { return }
                 drop()
                 forget(going.left)
@@ -280,7 +285,7 @@ final class AssistantSession: ObservableObject {
     /// As much of the conversation as the model takes in.
     @MainActor private func history(_ model: String, _ rights: AgentRights) async -> Going {
         // Older answers can hold what the agent may not read any more.
-        let all = (rights.can(.read) ? turns : turns.filter { $0.outgoing || $0.apart == true }).map {
+        let all = turns.filter { $0.kept != true && (rights.can(.read) || $0.outgoing || $0.apart == true) }.map {
             GoingTurn(turn:$0,pictures:(sent[$0.id] ?? []).compactMap(\.bytes),files:attached($0),away:away.contains($0.id))
         }
         if all.contains(where:{ !$0.pictures.isEmpty || !$0.files.isEmpty }) { return await all.sent(RouterModels.shared.takes(model)) }

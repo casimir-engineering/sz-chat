@@ -119,6 +119,12 @@ final class ChatRefs: Codable {
     /// In the order they were given out.
     private var chats = [String]()
     private var messages = [[String]]()
+    static let away = "This chat isn’t available now."
+    /// Those of linked apps.
+    var linked: [String] { chats.filter(LinkedChat.isRef) }
+    /// They keep their numbers, which lead nowhere from now on.
+    func forget(_ gone: Set<String>) { chats = chats.map { gone.contains($0) ? "" : $0 } }
+
     /// Names or words out of chats, or pictures of the person, are in this conversation. From then on an address could carry them away.
     var personal = false
     /// It holds something from the web. What the model asks for from then on may be a website's idea.
@@ -157,6 +163,7 @@ final class ChatRefs: Codable {
 
     func id(_ ref: String) throws -> String {
         guard let place = place(ref,"c",chats.count) else { throw ToolFailure("There is no chat \(ref). Use find_chats.") }
+        guard !chats[place].isEmpty else { throw ToolFailure(Self.away) }
         return chats[place]
     }
 
@@ -242,6 +249,7 @@ struct ModelFailure: Error {
                               "provider":["data_collection":"deny","zdr":true,"require_parameters":true] as JSON]
             // The last step is for telling the person how far it came.
             if step == Self.steps - 1 { body["tool_choice"] = "none" }
+            try open()
             guard let choice = try await ask(body).rows("choices").first, let message = choice["message"] as? JSON else { throw ModelFailure.improper }
             try Task.checkCancellation()
             let calls = message.rows("tool_calls")
@@ -311,7 +319,11 @@ struct ModelFailure: Error {
         if size > Self.room * 2 { throw ModelFailure(text:"This request became too long. Try a smaller one.") }
     }
 
+    /// Everything that goes out to a model or a website, and everything that is done, comes past here first.
+    private func open() throws { if hands.closed { throw ModelFailure(text:"The Assistant couldn’t finish this. Try again.") } }
+
     private func perform(_ name: String, _ arguments: String) async throws -> JSON {
+        try open()
         guard let tool = box.named(name) else {
             return failure(ToolBox.shared?.named(name) == nil ? "There is no tool \(name)." : "The person turned this off for you. They can turn it on in Assistant settings.")
         }
@@ -470,6 +482,7 @@ struct ModelFailure: Error {
         pause(next)
         defer { pause(nil) }
         let answer = try await next.wait()
+        try open()
         hands.refresh()
         return answer
     }

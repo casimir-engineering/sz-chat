@@ -124,6 +124,9 @@ extension Friends {
         chats = Dictionary(now.map { ($0.id,$0.row) }) { first,_ in first }
     }
 
+    /// A chat of this conversation has been closed to AI since. What was read there must not go out any more, not even in other words.
+    var closed: Bool { !core.leftAlone(of:refs.linked).isEmpty }
+
     private var scope: AssistantContext { session.active?.scope ?? AssistantContext() }
     var folders: [ChatFolder] { core.folderBook?.folders ?? [] }
 
@@ -136,6 +139,7 @@ extension Friends {
         return "It is \(format.string(from:Date())), time zone \(TimeZone.current.identifier). The phone’s language is \(language)."
             + (attached.isEmpty || once.all ? "" : " The person attached these chats to this request, and you may read them: " + attached.prefix(200).map(refs.chat).joined(separator:", ") + ".")
             + (!mayRead ? "" : apart ? " You may read all chats except those with a tab." : own ? " You may read all chats." : "")
+            + " If you don’t find a chat, say that you don’t find it, not that it doesn’t exist."
             + lastingWords() + rights.situation
     }
 
@@ -196,7 +200,7 @@ extension Friends {
     var searches: Bool { rights.searches }
     func allowSearches() { rights.change { $0.searches = true } }
     private func covers(_ access: AssistantContext, _ chat: String) -> Bool {
-        access.titles && access.excerpts && chats[chat] != nil && (!blocked.contains(chat) || access.selected.contains(chat)) && access.includes(chat,folders)
+        access.titles && access.excerpts && chats[chat] != nil && !core.leftAlone(chat,row:chats[chat] ?? [:]) && (!blocked.contains(chat) || access.selected.contains(chat)) && access.includes(chat,folders)
     }
     /// Whether the lasting access was given with this chat in mind.
     private func meant(_ chat: String) -> Bool { !LinkedChat.isRef(chat) || rights.kept.linked == .yes || rights.kept.chats.contains(chat) }
@@ -307,7 +311,7 @@ extension Friends {
     /// The name of the tab of a linked app’s chat.
     func tab(_ chat: String) -> String? { chats[chat]?.object("app").text("name").nonempty }
     func row(_ chat: String) throws -> JSON {
-        guard let row = chats[chat] else { throw ToolFailure("This chat isn’t there any more.") }
+        guard let row = chats[chat], !core.leftAlone(chat,row:row) else { throw ToolFailure(ChatRefs.away) }
         return row
     }
     func chat(_ given: Given) throws -> String {
@@ -615,7 +619,7 @@ extension Friends {
         ["folders":folders.map { folder -> JSON in
             let beside = core.folderBook?.inside(folder.parent) ?? []
             var told: JSON = ["name":folder.name,"place":(beside.firstIndex(of:folder) ?? 0) + 1,"has_picture":!folder.picture.isEmpty,
-                              "chats":order.filter { folder.ids.contains($0) && !blocked.contains($0) }.prefix(60).map(refs.chat),"chat_count":folder.ids.subtracting(blocked).count]
+                              "chats":order.filter { folder.ids.contains($0) && !blocked.contains($0) }.prefix(60).map(refs.chat),"chat_count":folder.ids.subtracting(blocked).count { !core.leftAlone($0) }]
             if let parent = core.folderBook?.folder(folder.parent) { told["in"] = parent.name }
             if folder.quiet { told["muted"] = true }
             return told

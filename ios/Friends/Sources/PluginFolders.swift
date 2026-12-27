@@ -148,11 +148,11 @@ private struct PluginSettings: View {
                             .foregroundStyle(app.linked ? Color.red : Color.accentColor)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                }.listRowSeparator(app.linked && AppTranslation.shows(own.state) ? .hidden : .automatic,edges:.bottom)
+                }.listRowSeparator(AppTranslation.shows(app,own.state) ? .hidden : .automatic,edges:.bottom)
                 AppTranslation(app:app)
             }
         } footer: {
-            if shown.contains(where:\.linked) && AppTranslation.shows(own.state) {
+            if shown.contains(where:{ AppTranslation.shows($0,own.state) }) {
                 Text("What others write there is shown in \(Translation.name(own.state.text("to").nonempty ?? "en")).")
             }
         }.disabled(core.linking)

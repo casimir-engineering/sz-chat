@@ -126,6 +126,8 @@ struct AssistantTurn: Identifiable, Codable {
     var files: [SavedFile]?
     /// An answer from while the agent couldn't read chats.
     var apart: Bool?
+    /// An answer that stays on this phone: it may hold words of a chat that has been closed to AI since.
+    var kept: Bool?
     /// `seen`: its pictures that go along. `files`: what goes along of its files.
     func message(_ seen: [Data], _ files: [JSON] = []) -> JSON {
         var parts = [told ?? text,more ?? ""]

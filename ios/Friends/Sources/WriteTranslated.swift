@@ -36,8 +36,18 @@ final class WriteTranslated: ObservableObject {
 
     init(_ chat: String) { self.chat = chat }
 
+    /// The linked app wants no translation in its chats.
+    var forbidden: Bool { core.leftAlone(chat) }
+    func close() {
+        stop()
+        choosing = false
+        picked = nil
+        question = nil
+        missing = nil
+    }
+
     func start(to: String? = nil, agreed: Bool = false) {
-        guard core.ready, let before = core.local.drafts[chat] else { return }
+        guard core.ready, !forbidden, let before = core.local.drafts[chat] else { return }
         // Another language is made from the person's own words, not from a translation.
         let said = before.own?.text ?? before.body
         guard !said.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
@@ -164,7 +174,7 @@ struct WriteTranslatedButton: View {
 
     private var to: String { translate.text("write") }
     private var offered: Bool {
-        wanted && own.writes && !translate.isEmpty && (writer.button ?? (draft.own == nil)) && draft.body.contains(where:\.isLetter)
+        wanted && !writer.forbidden && own.writes && !translate.isEmpty && (writer.button ?? (draft.own == nil)) && draft.body.contains(where:\.isLetter)
             // Not for somebody who turned translation off.
             && (own.state.text("engine").isEmpty ? own.offers("device") || own.offers("relay") : own.state.flag("on"))
     }
@@ -204,9 +214,10 @@ struct OwnWordsRow: View {
                 if writer.busy { ProgressView() }
             }
             VStack(alignment:.leading,spacing:2) {
-                Button { writer.choosing = true } label: {
-                    Text(verbatim:"Translated to \(Translation.name(own.to))").shown().font(.subheadline.weight(.medium)).multilineTextAlignment(.leading)
-                }.disabled(writer.busy).accessibilityHint("Choose another language")
+                let name = Text(verbatim:"Translated to \(Translation.name(own.to))").shown().font(.subheadline.weight(.medium)).multilineTextAlignment(.leading)
+                if writer.forbidden { name } else {
+                    Button { writer.choosing = true } label: { name }.disabled(writer.busy).accessibilityHint("Choose another language")
+                }
                 Text(verbatim:own.text).font(.subheadline).lineLimit(2)
                 if own.uncertain { Words("Check the numbers and links before you send it.").font(.footnote).foregroundStyle(.red) }
             }.frame(maxWidth:.infinity,alignment:.leading)
@@ -230,6 +241,7 @@ private struct AsksWriting: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onChange(of:core.ready) { _,ready in if !ready { writer.stop() } }
+            .onChange(of:writer.forbidden) { _,now in if now { writer.close() } }
             .coveredSheet(isPresented:$writer.choosing,onDismiss:{
                 guard let to = writer.picked else { return }
                 writer.picked = nil

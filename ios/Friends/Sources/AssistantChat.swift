@@ -219,17 +219,18 @@ struct AssistantChat: View {
     }
 
     private var composer: some View {
-        VStack(spacing:7) {
+        let using = session.using.live(core), once = session.once.live(core)
+        return VStack(spacing:7) {
             // What it can read, and for how long. A tap opens the page for exactly that.
-            if session.active != nil, !reads.hasPrefix("Can’t") || !session.using.coversChats && !(can(.read) && session.once.coversChats) {
+            if session.active != nil, !reads.hasPrefix("Can’t") || !using.coversChats && !(can(.read) && once.coversChats) {
                 row(reads) { pick(!reads.hasPrefix("Can’t")) }
             }
-            if session.using.coversChats {
-                let named = session.apart ? session.active.map { AgentRights(core,$0.id).summary(session.using,core) } : nil
-                row("This message only: " + (named ?? words(session.using)),nil)
-            } else if can(.read), session.once.coversChats {
+            if using.coversChats {
+                let named = session.apart ? session.active.map { AgentRights(core,$0.id).summary(using,core) } : nil
+                row("This message only: " + (named ?? words(using)),nil)
+            } else if can(.read), once.coversChats {
                 HStack(spacing:10) {
-                    row("Next message only: " + words(session.once)) { pick(false) }
+                    row("Next message only: " + words(once)) { pick(false) }
                     Button { session.once = AssistantContext() } label: { Image(systemName:"xmark.circle.fill").shown().foregroundStyle(Color.secondary) }
                         .accessibilityLabel("Don’t let it read these").disabled(!idle)
                 }

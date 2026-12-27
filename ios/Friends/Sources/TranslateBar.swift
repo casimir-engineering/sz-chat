@@ -28,7 +28,7 @@ struct TranslateBar: View {
     }
 
     var body: some View {
-        let on = Translation.shown(translate)
+        let on = Translation.shown(translate), forbidden = Friends.shared.leftAlone(id)
         // Who didn’t want the language on this device isn’t offered it again here.
         let rest = own.leaves(translate) && !(own.state.text("engine") == "device" && DeclinedLanguages.has(translate.text("language")))
         let to = own.state.text("to").nonempty ?? "en"
@@ -43,14 +43,14 @@ struct TranslateBar: View {
                 first(on ? "Show original messages" : "Translate to \(Translation.name(to))") { if on { own.turn(id,on:false) } else { start(.chat(next:false)) } }
             }
             Menu {
-                if own.takesApps, let app = Translation.app(of:id) {
+                if !forbidden, own.takesApps, let app = Translation.app(of:id) {
                     let all = own.covers(app)
                     Button { if all { own.all(app,on:false) } else { start(.all) } } label: {
                         Label(all ? "Stop translating all \(app.name) chats" : "Translate all \(app.name) chats",systemImage:"bubble.left.and.bubble.right").shown()
                     }
                 }
-                if !on && !own.state.text("engine").isEmpty { Button { start(.chat(next:true)) } label: { Label("Translate from the next message on",systemImage:"arrow.forward").shown() } }
-                Button { others = true } label: { Label("Translate to another language",systemImage:"globe").shown() }
+                if !on && !forbidden && !own.state.text("engine").isEmpty { Button { start(.chat(next:true)) } label: { Label("Translate from the next message on",systemImage:"arrow.forward").shown() } }
+                if !forbidden { Button { others = true } label: { Label("Translate to another language",systemImage:"globe").shown() } }
                 if let language = translate.text("language").nonempty {
                     Button { Translation.shared.never(language) } label: { Label("Don’t translate \(Translation.spoken(language))",systemImage:"nosign").shown() }
                 }
@@ -62,6 +62,7 @@ struct TranslateBar: View {
         .padding(.leading).background(.bar).overlay(alignment:.bottom) { Divider() }
         // Which apps are on can have changed since.
         .onAppear { own.load() }
+        .onChange(of:forbidden) { _,now in if now { others = false } }
         .coveredSheet(isPresented:$others) {
             NavigationStack {
                 LanguageList(name:"Translate to",known:own.state["languages"] as? [String] ?? [],chosen:[to]) { Translation.shared.change(["to":$0]) }
@@ -109,6 +110,9 @@ private struct Translates: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .onChange(of:Friends.shared.leftAlone(chat)) { _,now in
+                if now { missing = nil; server = nil; after = nil; pair = nil; question = nil }
+            }
             .onChange(of:use) { _,next in
                 guard let next else { return }
                 use = nil
@@ -137,6 +141,12 @@ private struct Translates: ViewModifier {
     }
 
     private func begin(_ next: TranslateUse) {
+        if Friends.shared.leftAlone(chat) {
+            // Only what the linked app translated itself comes back.
+            guard case .chat = next else { return }
+            own.bringBack(chat) { if $0 != true { core.notice = Translation.unchanged } }
+            return
+        }
         if own.state.text("engine").isEmpty {
             switch next {
             // What the linked app translated itself comes back without anybody.

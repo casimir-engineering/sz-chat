@@ -5,6 +5,8 @@ import UIKit
 
 final class Friends: ObservableObject {
     static let shared = Friends()
+    /// What is asked for now is for the Assistant at work.
+    @TaskLocal static var forAssistant = false
     let plugin = FriendsPlugin()
     @Published var ready = false
     private(set) var supportsPushWake = false
@@ -307,7 +309,7 @@ final class Friends: ObservableObject {
     }
     private var conversation: String?
     private var canPreview = false
-    private var previews: [String: JSON] = [:] { didSet { previewTurn &+= 1 } }
+    private(set) var previews: [String: JSON] = [:] { didSet { previewTurn &+= 1 } }
     /// Counts up whenever what is known of the chats before they are open changes.
     private(set) var previewTurn = 0
     private var warm: [String: String] = [:]
@@ -447,6 +449,8 @@ final class Friends: ObservableObject {
         var frame = fields
         frame["type"] = type
         frame["id"] = id
+        // The library then refuses the chats that a linked app keeps from AI. Undo has to put back a folder with all its chats.
+        if Self.forAssistant && type != "chat_folders_apply" { frame["assistant"] = true }
         failures[id] = failure
         pending[id] = done
         if !showResultMessage { silentResults.insert(id) }
@@ -460,7 +464,7 @@ final class Friends: ObservableObject {
                                 "app_version": "0.5.0", "toolkit": "ios", "reveal_in": "Files",
                                 "pid": ProcessInfo.processInfo.processIdentifier, "url_scheme": "szmessenger"]
             write(["type": "hello", "id": "1", "protocol": ["major": 1, "minor": 0, "min_major": 1],
-                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "needs_you", "link_state", "send.files", "groups", "groups.files", "groups.members", "groups.mention", "groups.search", "chat.folders", "chats.captions", "chats.presence", "chat.plugins", "chat.plugins2", "chats.linked", "chats.channels", "feedback.v1", "files.auto", "mesh.relay", "calls.direct", "calls.history", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1", "stickers", "compare", "contacts.add"] + (ReadTo.on ? ["chats.seen"] : []) + Translation.capabilities + VoiceText.capabilities,
+                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "needs_you", "link_state", "send.files", "groups", "groups.files", "groups.members", "groups.mention", "groups.search", "chat.folders", "chats.captions", "chats.presence", "chat.plugins", "chat.plugins2", "chats.linked", "chats.channels", "feedback.v1", "files.auto", "mesh.relay", "calls.direct", "calls.history", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1", "stickers", "compare", "contacts.add", "chats.ai"] + (ReadTo.on ? ["chats.seen"] : []) + Translation.capabilities + VoiceText.capabilities,
                    "open_formats": PrivateMedia.formats, "locale": Locale.preferredLanguages.first ?? "en"])
         case "welcome":
             frameLimit = frame.object("limits")["max_frame_bytes"] as? Int ?? 8 * 1024 * 1024

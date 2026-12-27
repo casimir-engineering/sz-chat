@@ -53,7 +53,7 @@ struct MessageMenu {
         if translated != nil ? translating && !item.object("translation").flag("uncertain") : quoteTranslated {
             rows.append(original ? button("Show translation","character.bubble",.switched) : button("Show original","text.bubble",.switched))
         }
-        if Friends.shared.translatesSingle ? Translation.can(item) : translating && (Translation.onRequest(item) || Translation.missing(item) != nil) {
+        if features.translates, Friends.shared.translatesSingle ? Translation.can(item) : translating && (Translation.onRequest(item) || Translation.missing(item) != nil) {
             rows.append(button("Translate","character.bubble",.translate))
         }
         if SharedCard(item)?.url != nil { rows.append(button("Copy link","link",.copyLink(item.object("card").text("url")))) }

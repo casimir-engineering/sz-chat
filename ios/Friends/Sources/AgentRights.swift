@@ -88,12 +88,12 @@ import Foundation
 }
 
 extension AssistantContext {
-    /// Without the chats and folders that are gone.
+    /// Without the chats and folders that are gone, and the chats the Assistant is not for.
     @MainActor func live(_ core: Friends) -> AssistantContext {
         guard let book = core.folderBook, !core.list.isEmpty else { return self }
         var now = self
         now.folderIDs.formIntersection(book.folders.map(\.id))
-        now.selected = selected.filter(core.shows)
+        now.selected = selected.filter { core.shows($0) && !core.leftAlone($0) }
         return now
     }
 }
@@ -121,7 +121,7 @@ extension Friends {
     /// Whether the Assistant can be asked about this chat: one of those in `AssistantSession.chats`.
     func assistantKnows(_ id: String) -> Bool {
         guard ready, supportsFolders, !ChannelChat.isRef(id), id != "you", !id.hasPrefix("request:") else { return false }
-        if LinkedChat.isRef(id) { return shows(id) }
+        if LinkedChat.isRef(id) { return shows(id) && !leftAlone(id) }
         guard let row = (groupRows + list.rows("rows")).first(where:{ $0.text("conversation_id") == id }), !row.flag("blocked"), !carrierIDs.contains(id) else { return false }
         return GroupChat.rawID(id) == nil || ["active","invited"].contains(row.text("group_state"))
     }
@@ -135,9 +135,9 @@ extension AssistantSession {
         let own = core.choices.filter {
             !hidden.contains($0.id) && ($0.isGroup ? ["active","invited"].contains($0.row.text("group_state")) : !LinkedChat.outside($0.id))
         }
-        let linked = core.linkedChoices
+        let linked = core.linkedChoices.filter { !core.leftAlone($0.id,row:$0.row) }
         let known = Set(linked.map(\.id))
-        return own + linked + older.filter { !known.contains($0.id) && core.shows($0.id) }
+        return own + linked + older.filter { !known.contains($0.id) && core.shows($0.id) && !core.leftAlone($0.id,row:$0.row) }
     }
 
     /// The older chats of linked apps are on this phone already: nothing is fetched for them, and none of their messages is loaded.
@@ -147,10 +147,10 @@ extension AssistantSession {
         let now = core.pluginsRevision
         var found = [JSON]()
         do {
-            for app in core.linkedApps {
+            for app in core.linkedApps where !app.leftAlone {
                 var read = 0
                 while read < 5000 {
-                    let page = try await core.ask("plugin_threads",["app_id":app.id,"offset":read])
+                    let page = try await core.ask("plugin_threads",["app_id":app.id,"offset":read,"assistant":true])
                     let rows = page.rows("threads")
                     read += rows.count
                     for row in rows where LinkedChat.isRef(row.text("ref")) {

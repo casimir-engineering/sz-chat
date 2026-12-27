@@ -9,12 +9,12 @@ struct AppTranslation: View {
     @State private var asking = false
 
     /// Not while translation is off, or on for all chats anyway.
-    static func shows(_ state: JSON) -> Bool {
-        state["apps"] != nil && state.flag("on") && !state.text("engine").isEmpty && !state.flag("all")
+    static func shows(_ app: LinkedApp, _ state: JSON) -> Bool {
+        app.linked && !app.leftAlone && state["apps"] != nil && state.flag("on") && !state.text("engine").isEmpty && !state.flag("all")
     }
 
     var body: some View {
-        if app.linked && Self.shows(own.state) {
+        if Self.shows(app,own.state) {
             let on = (own.state["apps"] as? [String] ?? []).contains(app.id)
             Toggle(words:"Translate all chats",isOn:Binding(get:{ wanted ?? on },set:{ next in
                 if next && own.state.text("engine") != "device" { asking = true } else { change(next) }

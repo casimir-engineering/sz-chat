@@ -16,6 +16,8 @@ struct LinkedApp: Identifiable, Equatable {
     let code: String
     /// How somebody new can be looked for there. Nil: not from here.
     let adding: ContactWays?
+    /// It wants no translation, no voice to text and no Assistant in its chats.
+    let leftAlone: Bool
 
     init?(_ row: JSON) {
         id = row.text("app_id")
@@ -30,6 +32,7 @@ struct LinkedApp: Identifiable, Equatable {
         ownIcon = row.flag("own_icon")
         code = row.text("contact_code")
         adding = ContactWays(row.object("add_contact"))
+        leftAlone = row["ai"] as? Bool == false
     }
 
     static func directory(_ reply: JSON) -> [LinkedApp]? {
