@@ -319,7 +319,10 @@ void ChatWindow::State::renderChats() {
 			[this] { addFriends(); }));
 		if (const auto existing = existingButton()) {
 			rows->addWidget(heading(tr("Already use SZ Chat on another device?")));
-			if (!joining()) existing->setText(tr("Link it"));
+			if (!joining()) {
+				existing->setText(tr("Link it"));
+				existing->setAccessibleName(existing->text());
+			}
 			rows->addWidget(existing);
 		}
 	}
