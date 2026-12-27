@@ -38,7 +38,7 @@ def until(check, seconds):
     start = time.monotonic()
     while time.monotonic() - start < seconds:
         if check():
-            return round(time.monotonic() - start, 1)
+            return max(round(time.monotonic() - start, 1), 0.1)
         time.sleep(0.3)
     return None
 

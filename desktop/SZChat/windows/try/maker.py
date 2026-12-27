@@ -10,7 +10,7 @@ source = pathlib.Path(__file__).with_name("needs.py").read_text(encoding="utf-8"
 exec(compile(source[:source.index("taps, asked = [], store.asked")], "needs.py", "exec"))
 import io
 import dataclasses
-import psutil
+import ctypes
 from PIL import Image, ImageCms, ImageDraw
 from pywinauto import Desktop, mouse
 from connector import Media
@@ -202,13 +202,12 @@ must("is being made after:", until(lambda: there("makingSticker") or told("Makin
 time.sleep(3)
 must("still being made:", bool(there("makingSticker") or told("Making the sticker")))
 shot("making-huge")
-app_ = psutil.Process(screen.window().element_info.process_id)
+kernel = ctypes.WinDLL("kernel32")
+kernel.OpenProcess.restype = ctypes.c_void_p
+app_ = ctypes.c_void_p(kernel.OpenProcess(0x100000, False, screen.window().element_info.process_id))
 start = time.monotonic()
 subprocess.run([str(home / "SZ Chat.exe"), "--quit"], timeout=60)
-try:
-    app_.wait(90)
-except psutil.TimeoutExpired:
-    pass
+assert app_.value and kernel.WaitForSingleObject(app_, 90000) in (0, 0x102)
 took = round(time.monotonic() - start, 1)
 say("ended after", took, "s")
 must("quitting doesn't wait for it:", took < 8)
