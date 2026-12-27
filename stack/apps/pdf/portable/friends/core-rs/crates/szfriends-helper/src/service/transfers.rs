@@ -176,6 +176,13 @@ impl State {
         let file_type = frame.text(tag::FILE_TYPE);
         let group = frame.get(tag::GROUP_FILE);
         let new = self.store.transfer(&wire).is_ok_and(|held| held.is_none());
+        let conn = self.store.connection();
+        if new && szfriends_core::store::sync_history::is_deleted(conn, &wire, conversation).unwrap_or(false) {
+            let bytes = frame.get(tag::ID).unwrap_or_default();
+            self.send_on(carrier, &id_frame(FrameType::Ack, bytes));
+            self.send_on(id, &id_frame(FrameType::Cancel, bytes).with(tag::REASON, [CANCELLED]));
+            return;
+        }
         let recorded = match group {
             Some(group) => self.store.record_group_offer(&wire, conversation, name, file_type, size, &digest, group),
             None => {

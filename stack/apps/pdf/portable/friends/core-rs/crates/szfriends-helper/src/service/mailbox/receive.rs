@@ -207,6 +207,8 @@ impl Mailbox {
                         state.heard_read(&person.conversation_id, &content.frame);
                         true
                     }
+                    // The person deleted the chat with it.
+                    FrameType::Offer if deleted(&state.store, &person, &wire) => false,
                     FrameType::Offer => {
                         let transfer = offer(state, &person, &content.frame, &wire, &delivery.device)?;
                         state.record_path(&person.conversation_id,&wire,self.route());
@@ -300,6 +302,11 @@ fn already_here(store: &Store, person: &Person, frame: &Frame, wire: &str) -> bo
             store.connection().query_row(sql, [&person.conversation_id, wire], |r| r.get(0)).unwrap_or(false)
         }
     }
+}
+
+/// A file that was here and went with the chat's history.
+pub(in crate::service) fn deleted(store: &Store, person: &Person, wire: &str) -> bool {
+    szfriends_core::store::sync_history::is_deleted(store.connection(), wire, &person.conversation_id).unwrap_or(false)
 }
 
 pub(super) fn message(store: &mut Store, person: &Person, frame: &Frame, wire: String) -> Option<bool> {

@@ -261,6 +261,10 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
             Ok(reply) if ["failed", "submitted", "expired", "sent", "gone"].contains(&status) => {
                 if !outgoing {
                     adding::result(c, &app, &reply, status, &v["add"])?;
+                    if matches!(status, "failed" | "expired" | "gone") {
+                        c.execute("INSERT OR REPLACE INTO szp_failed(app,reply,seq) VALUES(?1,?2,?3)", params![app, reply, seq])
+                            .map_err(internal)?;
+                    }
                     let why = line(v, "words", 200).and_then(undirected);
                     not_taken_back(c, &app, &reply, &Said { seq, status, why, ts: time(v, "timestamp_ms") })?;
                 }
@@ -396,26 +400,7 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
             .map_err(internal)?;
             if outgoing && matches!(action, "recall" | "edit") {
                 // On another of the person's devices its result can come first.
-                let limited = "SELECT 1 FROM szp_threads WHERE app=?1 AND thread=?2 AND outgoing=0 AND instr(extra,'\"recall_ms\":')>0";
-                let first = "SELECT seq,body FROM messages WHERE conversation_id=?1 AND direction=0 AND cancelled=0
-                    AND instr(body,'\"reply_id\":\"'||?2||'\"')>0 AND instr(body,'\"kind\":\"result\"')>0 ORDER BY seq DESC LIMIT 1";
-                let first: Option<(i64, String)> = match exists(c, limited, [app.as_str(), thread])? {
-                    true => c
-                        .query_row(first, [peer, reply.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))
-                        .optional()
-                        .map_err(internal)?,
-                    false => None,
-                };
-                if let Some((seq, body)) = first {
-                    let v: Value =
-                        body.rsplit_once(MARK).and_then(|(_, raw)| serde_json::from_str(raw).ok()).unwrap_or_default();
-                    let status = v["status"].as_str().unwrap_or("");
-                    if v["source"] == source {
-                        settle(c, &app, &reply, status, false)?;
-                        let why = line(&v, "words", 200).and_then(undirected);
-                        not_taken_back(c, &app, &reply, &Said { seq, status, why, ts: time(&v, "timestamp_ms") })?;
-                    }
-                }
+                heard_before(c, &app, &reply)?;
             }
         }
         "media" => {
@@ -445,6 +430,36 @@ struct Said<'a> {
     status: &'a str,
     why: Option<String>,
     ts: Option<i64>,
+}
+
+/// Which message said that something failed: on another of the person's devices it can come before what it is about,
+/// or before the chat's own record, which says that such a failure is shown there.
+pub(super) const FAILED: &str = "CREATE TABLE szp_failed(app TEXT NOT NULL,reply TEXT NOT NULL,
+ seq INTEGER NOT NULL REFERENCES messages(seq) ON DELETE CASCADE,PRIMARY KEY(app,reply));
+CREATE INDEX szp_failed_seq ON szp_failed(seq);";
+
+/// A take-back or an edit whose failure was read earlier.
+fn heard_before(c: &Connection, app: &str, reply: &str) -> Result<()> {
+    let heard = "SELECT m.seq,m.body FROM szp_failed f JOIN messages m ON m.seq=f.seq
+        WHERE f.app=?1 AND f.reply=?2 AND m.cancelled=0 AND m.body IS NOT NULL";
+    let heard: Option<(i64, String)> =
+        c.query_row(heard, [app, reply], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(internal)?;
+    let Some((seq, body)) = heard else { return Ok(()) };
+    let v: Value = body.rsplit_once(MARK).and_then(|(_, raw)| serde_json::from_str(raw).ok()).unwrap_or_default();
+    let status = v["status"].as_str().unwrap_or("");
+    settle(c, app, reply, status, false)?;
+    let why = line(&v, "words", 200).and_then(undirected);
+    not_taken_back(c, app, reply, &Said { seq, status, why, ts: time(&v, "timestamp_ms") })
+}
+
+/// The chat's record came last, and says that a message can be taken back there for a while.
+pub(super) fn limited(c: &Connection, app: &str, thread: &str) -> Result<()> {
+    let all: Vec<String> = c
+        .prepare("SELECT x.reply FROM szp_failed f JOIN szp_actions x ON x.app=f.app AND x.reply=f.reply
+            WHERE f.app=?1 AND x.thread=?2 AND x.outgoing=1 AND x.action IN('recall','edit') ORDER BY x.seq")
+        .and_then(|mut q| q.query_map([app, thread], |r| r.get(0))?.collect())
+        .map_err(internal)?;
+    all.iter().try_for_each(|reply| heard_before(c, app, reply))
 }
 
 /// In a chat with `recall_ms`: a message could not be taken back, or its changed text did not go out. The app's words

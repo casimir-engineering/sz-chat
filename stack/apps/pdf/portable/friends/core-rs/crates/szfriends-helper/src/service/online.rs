@@ -726,6 +726,10 @@ impl State {
                     self.offer_join_online();
                     self.reach_online();
                     self.greet_online();
+                } else {
+                    // Whoever was left alone because word of them comes over the host (`nearby/known.rs`), unless it is
+                    // back in a moment.
+                    self.schedule_reconsider_after(10.0);
                 }
             }
             OnlineEvent::Stream { friend, stream, route, initiator } => {

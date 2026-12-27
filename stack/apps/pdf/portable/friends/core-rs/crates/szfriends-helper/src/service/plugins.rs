@@ -332,6 +332,9 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
+    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_failed'", [])? {
+        tx.execute_batch(more::FAILED).map_err(internal)?;
+    }
     needs::again(&tx)?;
     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM szp_pending)", [], |r| r.get::<_, bool>(0)).map_err(internal)? {
         return tx.commit().map_err(internal);
@@ -478,7 +481,9 @@ impl<'a> Item<'a> {
                 let extra: Value = serde_json::from_str(&extra).unwrap_or_default();
                 extra["picture"].as_str().unwrap_or("").to_owned()
             };
-            let before = picture(media::named(c, shown, &[&app, self.thread]));
+            let earlier = media::named(c, shown, &[&app, self.thread]);
+            let first = !outgoing && self.extra.contains("\"recall_ms\":") && !earlier.contains("\"recall_ms\":");
+            let before = picture(earlier);
             c.execute(
                 "INSERT INTO szp_threads(app,thread,outgoing,seq,event,title,grp,replyable,ts,extra)
                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(app,thread,outgoing) DO UPDATE SET seq=excluded.seq,
@@ -499,6 +504,9 @@ impl<'a> Item<'a> {
             )
             .map_err(internal)?;
             media::instead(c, &app, &before, &picture(media::named(c, shown, &[&app, self.thread])))?;
+            if first {
+                more::limited(c, &app, self.thread)?;
+            }
             return Ok(());
         }
         let kept_for = self.kind == REPLY || self.kind == EVENT && !outgoing;
