@@ -390,7 +390,7 @@ void ChatWindow::State::renderJoin() {
 	steps->addWidget(label(state == u"waiting" || state == u"checking" || state == u"wrong_code" || state == u"not_reached"
 		? tr("Approve this Mac") : state == u"joined" ? tr("This Mac now uses your profile")
 		: title.isEmpty() ? tr("Use your existing profile") : title, u"title"_q, true));
-	const auto message = state == u"idle" ? tr("Enter the Friends ID from your other device. Android calls it your username.")
+	const auto message = state == u"idle" ? tr("Enter the Friends ID from your other device.")
 		: state == u"waiting" || state == u"wrong_code" || state == u"not_reached"
 			? tr("Open Devices in SZ Chat on your other device and choose Approve. Then enter the code it shows.")
 		: state == u"checking" ? tr("Checking the code…")
