@@ -48,7 +48,7 @@ def speak(asked):
     if done == 0:
         return use("find_chats")
     if done == 1:
-        found = [c for c in json.loads(results[-1]).get("chats", []) if "Weekend" in json.dumps(c)]
+        found = [c for c in json.loads(results[-1]).get("chats", []) if c.get("tab") == "Example Chat"]  # it isn't told the name
         if found and "write" in question:
             return use("write_message", chat=found[0]["chat"], text="Harbour at nine")
         if found and "quiet" in question:
@@ -222,7 +222,7 @@ def _():
     ask("Please write to the weekend group", lambda: "That is done." in names())
     say("asked again:", spoken[count_:])
     shot("asked-again")
-    right("it finds the chat no more", not any("Weekend" in s[3] for s in spoken[count_:]))
+    right("it finds the chat no more", not any("Example Chat" in s[3] for s in spoken[count_:]))
 
 
 @step("muted, off, Undo")
