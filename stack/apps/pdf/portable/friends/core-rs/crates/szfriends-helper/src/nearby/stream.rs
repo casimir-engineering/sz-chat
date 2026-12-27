@@ -104,6 +104,18 @@ impl std::fmt::Debug for PathsWatch {
     }
 }
 
+/// Reads how good every path of an iroh session's connection is: the peer's address on it, the round trip, the packets
+/// sent and lost so far, and whether it is the chosen one.
+#[derive(Clone)]
+pub struct QualityWatch(pub std::sync::Arc<dyn Fn() -> Vec<Measured> + Send + Sync>);
+pub type Measured = (Option<std::net::SocketAddr>, std::time::Duration, u64, u64, bool);
+
+impl std::fmt::Debug for QualityWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("QualityWatch")
+    }
+}
+
 /// Reads the peer's address on the path a session's connection takes now.
 #[derive(Clone)]
 pub struct PathWatch(pub std::sync::Arc<dyn Fn() -> Option<std::net::SocketAddr> + Send + Sync>);
@@ -175,6 +187,15 @@ impl LinkStream {
         match self {
             #[cfg(feature = "quic")]
             Self::Quic(stream) => Some(PathsWatch(std::sync::Arc::new(stream.paths_watcher()))),
+            _ => None,
+        }
+    }
+
+    /// What reads how good every path of an iroh connection is, for the log of connections.
+    pub fn quality_watch(&self) -> Option<QualityWatch> {
+        match self {
+            #[cfg(feature = "quic")]
+            Self::Quic(stream) => Some(QualityWatch(std::sync::Arc::new(stream.quality_watcher()))),
             _ => None,
         }
     }

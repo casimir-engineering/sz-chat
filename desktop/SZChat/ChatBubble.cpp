@@ -149,6 +149,11 @@ bool isPicture(const QJsonObject &item) {
 	return ChatPreview::isPicture(kind.isEmpty() ? str(file, "name").section(u'.', -1) : kind);
 }
 
+bool canBeSticker(const QJsonObject &item) {
+	if (filePath(item).isEmpty() || str(item, "media") == u"video") return false;
+	return isPicture(item) || QFileInfo(filePath(item)).suffix().compare(u"gif"_q, Qt::CaseInsensitive) == 0;
+}
+
 QString filePath(const QJsonObject &item) {
 	const auto path = str(obj(item, "file"), "path");
 	if (!path.isEmpty()) return path;
@@ -1479,9 +1484,11 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 			add(QObject::tr("Download %1 to translate…").arg(spokenLanguage(str(state, "from"))), u"translate_again"_q);
 		}
 		if (options.forward && (text || album || !path.isEmpty())) add(QObject::tr("Forward…"), u"forward"_q);
-		if (sticker && !str(item, "sticker_id").isEmpty() && item[u"my_sticker"].isBool()) {
-			if (flag(item, "my_sticker")) add(QObject::tr("Remove from my stickers"), u"sticker_remove"_q);
-			else add(QObject::tr("Add to my stickers"), u"sticker_add"_q);
+		if (options.collects && !str(item, "sticker_id").isEmpty() && item[u"my_sticker"].isBool()) {
+			if (flag(item, "my_sticker")) add(QObject::tr("Remove from stickers"), u"sticker_remove"_q);
+			else add(QObject::tr("Add to stickers"), u"sticker_add"_q);
+		} else if (options.makes && canBeSticker(item)) {
+			add(QObject::tr("Add to stickers"), u"sticker_make"_q);
 		}
 		if (!path.isEmpty()) {
 			menu->addSeparator();

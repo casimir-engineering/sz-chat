@@ -36,8 +36,15 @@ const NARROW_IP_MAX: usize = 3 * DATAGRAM;
 // One 2,240-byte radio key can take four paced writes. Only assembly
 // gets this grace. Completed pictures still expire after 300 ms in the UI queue.
 const RADIO_DEADLINE: Duration = Duration::from_millis(1200);
+/// A picture inside the stream over the Internet: every part of it comes, one that was lost on the way a round trip or
+/// two later. Given up sooner, it was asked for again in full, and passed for heavy loss.
+const STREAM_DEADLINE: Duration = Duration::from_millis(1200);
 const IDLE: Duration = Duration::from_millis(4200);
 const MAX_STREAM: usize = 8 * STREAM * 10;
+
+/// So many pictures wait at most to be shown when they came inside the stream: after a hiccup of the line it brings all
+/// that was under way at once, and the app takes one at every poll.
+const IN_A_ROW: usize = 8;
 
 fn assembly_deadline(radio: bool, bytes: usize) -> Duration {
     if radio {
@@ -103,6 +110,16 @@ struct Batch {
     have: Vec<bool>,
     left: usize,
 }
+impl Batch {
+    /// How long its parts may take.
+    fn deadline(&self, radio: bool) -> Duration {
+        if radio || self.udp {
+            assembly_deadline(radio, self.image.bytes.len())
+        } else {
+            STREAM_DEADLINE
+        }
+    }
+}
 #[derive(Default)]
 struct Rx {
     radio: bool,
@@ -165,7 +182,7 @@ impl Rx {
     }
     fn expire(&mut self) {
         if self.batch.as_ref().is_some_and(|b| {
-            b.image.at.elapsed() >= assembly_deadline(self.radio, b.image.bytes.len())
+            b.image.at.elapsed() >= b.deadline(self.radio)
         }) {
             self.discard();
         }
@@ -254,8 +271,10 @@ impl Rx {
         if b.left != 0 {
             return;
         }
-        let mut image = self.batch.take().unwrap().image;
-        if assembly_deadline(self.radio, total) != DEADLINE {
+        let whole = self.batch.take().unwrap();
+        let slow = whole.deadline(self.radio) != DEADLINE;
+        let mut image = whole.image;
+        if slow {
             image.at = Instant::now();
         }
         self.floor = seq;
@@ -272,7 +291,7 @@ impl Rx {
         if format.key {
             // A new random-access frame supersedes the whole pending chain.
             self.ready.clear();
-        } else if self.need || kind != self.source || self.ready.len() >= 3 {
+        } else if self.need || kind != self.source || self.ready.len() >= if udp || self.radio { 3 } else { IN_A_ROW } {
             self.need = true;
             return;
         }

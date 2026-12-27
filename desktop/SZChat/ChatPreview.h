@@ -18,6 +18,8 @@ namespace ChatPreview {
 struct Choice {
 	QString name, words;
 	std::function<void(QDialog *, const QString &)> run;
+	// Where it depends on the picture on show, its words then. Empty: not for this one.
+	std::function<QString(const QString &)> wordsFor;
 };
 
 // Without a title it carries the file’s name. With one it is a picture, whatever its file is called.
@@ -32,11 +34,13 @@ struct Coming {
 // `little`, the small copy, is one of `all`. Without `arrived` it couldn’t be shown.
 Coming coming(QWidget *parent, const QString &little, const QString &title, const QString &note, const QStringList &all,
 	const QList<Choice> &choices);
+// What became of a choice, in its window. The choices are looked at again.
+void say(QDialog *window, const QString &words);
 // A kind of picture that SZ Chat shows itself.
 bool isPicture(const QString &extension);
 QImage picture(const QString &path);
-// A picture the person chose to send, from anywhere, at most this wide or high.
-QImage chosen(const QString &path, int side);
+// A picture the person chose to send, from anywhere, at most this wide or high. `checked`: it came from someone else.
+QImage chosen(const QString &path, int side, bool checked = false);
 // A picture that a model sent. The same limits as for one from another person.
 QImage received(QByteArray bytes);
 // Scaled to fit, or cut to fill, and remembered. Empty for anything but a picture we can show.

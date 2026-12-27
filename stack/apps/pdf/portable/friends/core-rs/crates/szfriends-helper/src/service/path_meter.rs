@@ -22,6 +22,7 @@ const READ_EVERY: f64 = 0.25;
 pub(crate) struct PathMeter {
     read_at: f64,
     sessions: HashMap<u64, Vec<Seen>>,
+    logged_at: f64,
     /// What was drawn last: each session's paths, their routes and whether each carries.
     pub(crate) shown: Vec<(u64, RouteMethod, bool)>,
 }
@@ -42,6 +43,7 @@ impl State {
             return false;
         }
         self.path_meter.read_at = now;
+        self.log_paths(now);
         let mut sessions: HashMap<u64, Vec<Seen>> = HashMap::new();
         for (id, session) in &self.sessions.map {
             let Some(watch) = session.meta.iroh_paths.as_ref() else { continue };
@@ -86,6 +88,28 @@ impl State {
         self.log_path_changes(&shown);
         self.path_meter.shown = shown;
         true
+    }
+
+    /// Once a second, for the log of connections (`path_log.rs`).
+    fn log_paths(&mut self, now: f64) {
+        use super::path_log;
+        if !path_log::on() || now - self.path_meter.logged_at < 1.0 {
+            return;
+        }
+        self.path_meter.logged_at = now;
+        for (id, session) in &self.sessions.map {
+            let Some(watch) = session.meta.iroh_quality.as_ref() else { continue };
+            if !session.channel.is_established() || session.channel.is_closed() {
+                continue;
+            }
+            let paths = (watch.0)().into_iter().map(|(at, rtt, sent, lost, chosen)| {
+                path_log::Quality { at, route: self.path_route(at), rtt, sent, lost, chosen }
+            });
+            path_log::paths(*id, paths.collect());
+        }
+        path_log::punches(|peer| {
+            self.sessions.map.iter().find(|(_, s)| s.meta.iroh_peer.as_ref() == Some(peer)).map(|(id, _)| *id)
+        });
     }
 
     /// An iroh session's paths as drawn: each route once, and whether it carries; empty for any other session.

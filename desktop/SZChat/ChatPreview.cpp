@@ -7,6 +7,7 @@
 #include "WinFiles.h"
 #endif
 
+#include <QAction>
 #include <QApplication>
 #include <QGraphicsView>
 #include <QMouseEvent>
@@ -532,12 +533,21 @@ Coming addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const
 	const auto ends = std::make_shared<std::array<QPushButton*, 2>>();
 	const auto now = [=] { return *place >= 0 ? all->at(*place) : path; };
 	const auto whole = std::make_shared<QList<QPushButton*>>(); // Not for a small copy.
+	const auto varied = std::make_shared<QList<std::pair<QPushButton*, std::function<QString(const QString &)>>>>();
 	auto *note = new QLabel(words);
 	note->setObjectName("photoNote");
+	auto *said = new QLabel();
+	said->setObjectName("photoSaid");
+	said->hide();
 	const auto told = [=] {
 		const auto little = isSmall(now());
 		note->setVisible(little && !note->text().isEmpty());
 		for (const auto item : *whole) item->setEnabled(!little);
+		for (const auto &[item, words] : *varied) {
+			const auto text = words(now());
+			if (!text.isEmpty()) item->setText(text);
+			item->setVisible(!text.isEmpty());
+		}
 		if (!many) return;
 		dialog->setWindowTitle(QObject::tr("%1 of %2").arg(*place + 1).arg(all->size()));
 		(*ends)[0]->setEnabled(*place > 0);
@@ -552,6 +562,7 @@ Coming addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const
 			*place = i;
 			dialog->setProperty("path", all->at(i));
 			view->show(shown, mostOf(all->at(i)));
+			said->hide();
 			if (*read) (*read)(next);
 			return told();
 		}
@@ -567,13 +578,18 @@ Coming addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const
 	button(QObject::tr("Fit"), "Fit photo", QKeySequence("Ctrl+0"), [=] { view->fit(); });
 	button("+", "Zoom in", QKeySequence::ZoomIn, [=] { view->zoom(1.4); });
 	toolbar->addWidget(note);
+	toolbar->addWidget(said);
 	toolbar->addStretch();
+	auto *again = new QAction(dialog);
+	again->setObjectName("photoAgain");
+	QObject::connect(again, &QAction::triggered, view, told);
 	for (const auto &choice : choices) {
 		auto *item = new QPushButton(choice.words);
 		item->setObjectName(choice.name);
 		item->setAutoDefault(false);
 		toolbar->addWidget(item);
 		whole->append(item);
+		if (choice.wordsFor) varied->append({ item, choice.wordsFor });
 		QObject::connect(item, &QPushButton::clicked, view, [=, run = choice.run] { run(dialog, now()); });
 	}
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
@@ -632,6 +648,19 @@ QDialog *window(QWidget *parent, const QString &title) {
 
 }
 
+void say(QDialog *window, const QString &words) {
+	const auto said = window->findChild<QLabel*>("photoSaid");
+	const auto again = window->findChild<QAction*>("photoAgain");
+	if (!said || !again) return;
+	said->setText(words);
+	said->setVisible(!words.isEmpty());
+	again->trigger();
+	// Only this one, not what is said until then, even in the same words.
+	const auto turn = said->property("turn").toInt() + 1;
+	said->setProperty("turn", turn);
+	QTimer::singleShot(5000, said, [=] { if (said->property("turn").toInt() == turn) said->hide(); });
+}
+
 bool isPicture(const QString &extension) {
 	static const auto known = QStringList{ "png", "jpg", "jpeg", "webp", "heic", "heif" };
 	return known.contains(extension.toLower());
@@ -646,15 +675,16 @@ QImage received(QByteArray bytes) {
 	return bytes.isEmpty() ? QImage() : decode(bytes);
 }
 
-QImage chosen(const QString &path, int side) {
+QImage chosen(const QString &path, int side, bool checked) {
 #ifdef Q_OS_MACOS
 	// Knows every kind of picture that a Mac or a phone makes, HEIC and WebP included.
 	auto file = QFile(path);
 	if (!file.open(QIODevice::ReadOnly)) return {};
-	return native(file.readAll(), side);
+	return native(file.readAll(), side, checked);
 #else
 	auto reader = QImageReader(path);
 	reader.setAutoTransform(true);
+	if (checked && reader.size().isValid() && !fits(reader.size())) return {};
 	if (const auto size = reader.size(); std::max(size.width(), size.height()) > side) {
 		reader.setScaledSize(size.scaled(side, side, Qt::KeepAspectRatio));
 	}
@@ -662,7 +692,7 @@ QImage chosen(const QString &path, int side) {
 #ifdef Q_OS_WIN
 	if (result.isNull()) {
 		auto file = QFile(path);
-		if (file.open(QIODevice::ReadOnly)) result = native(file.readAll(), side);
+		if (file.open(QIODevice::ReadOnly)) result = native(file.readAll(), side, checked);
 	}
 #endif
 	return result;

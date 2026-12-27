@@ -560,6 +560,10 @@ impl RemoteStateActor {
             .map(|(_, conn)| conn)
         else {
             trace!("not holepunching: no client connection");
+            // szf: `crate::szf`, change 21.
+            if let Some(hears) = crate::szf::hears_holepunch().filter(|_| self.relay_only()) {
+                hears(self.state.endpoint_id, crate::szf::Punch::TheirTurn);
+            }
             return;
         };
         let remote_candidates = match conn.get_remote_nat_traversal_addresses() {
@@ -602,7 +606,9 @@ impl RemoteStateActor {
             }
         }
 
-        self.state.do_holepunching(conn);
+        // szf: `crate::szf`, change 21.
+        let hears = crate::szf::hears_holepunch().filter(|_| self.relay_only());
+        self.state.do_holepunching(conn, hears);
     }
 
     #[instrument(skip(self))]
@@ -1045,7 +1051,11 @@ impl State {
 
     /// Unconditionally perform holepunching.
     #[instrument(skip_all)]
-    fn do_holepunching(&mut self, conn: noq::Connection) {
+    fn do_holepunching(
+        &mut self,
+        conn: noq::Connection,
+        hears: Option<fn(EndpointId, crate::szf::Punch)>, // szf: change 21
+    ) {
         self.metrics.holepunch_attempts.inc();
         let local_candidates = self.local_candidates();
         match conn.initiate_nat_traversal_round() {
@@ -1053,7 +1063,11 @@ impl State {
                 let remote_candidates = remote_candidates
                     .iter()
                     .map(|addr| SocketAddr::new(addr.ip().to_canonical(), addr.port()))
-                    .collect();
+                    .collect::<BTreeSet<_>>();
+                if let Some(hears) = hears {
+                    let (ours, theirs) = (local_candidates.len(), remote_candidates.len());
+                    hears(self.endpoint_id, crate::szf::Punch::Sent { ours, theirs });
+                }
                 event!(
                     target: "iroh::_events::qnt::init",
                     Level::DEBUG,
@@ -1070,6 +1084,14 @@ impl State {
             Err(err) => {
                 debug!("failed to initiate NAT traversal: {err:#}");
                 use noq_proto::n0_nat_traversal::Error;
+                if let Some(hears) = hears {
+                    use crate::szf::Punch;
+                    hears(self.endpoint_id, match err {
+                        Error::NotEnoughAddresses => Punch::NotEnoughAddresses,
+                        Error::WrongConnectionSide => Punch::TheirTurn,
+                        _ => Punch::Other,
+                    });
+                }
                 match err {
                     Error::Closed
                     | Error::TooManyAddresses

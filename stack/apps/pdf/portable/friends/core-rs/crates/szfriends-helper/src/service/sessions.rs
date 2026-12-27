@@ -280,6 +280,7 @@ impl State {
         meta.iroh_peer = stream.iroh_peer();
         meta.iroh_path = stream.path_watch();
         meta.iroh_paths = stream.paths_watch();
+        meta.iroh_quality = stream.quality_watch();
         meta.iroh_rx = stream.rx_watch();
         meta.iroh_close = stream.closer();
         meta.datagrams = stream.datagrams();

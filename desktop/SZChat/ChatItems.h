@@ -194,6 +194,7 @@ bool pictureFile(const QString &path);
 // Where the file of this message is on this Mac, if it is here.
 QString filePath(const QJsonObject &item);
 bool isPicture(const QJsonObject &item); // A sticker counts too.
+bool canBeSticker(const QJsonObject &item); // Its picture is here, and isn’t a video.
 // The words of a message as a person would copy them.
 QString plainText(const QJsonObject &item);
 
@@ -223,6 +224,8 @@ struct Bubble {
 	bool forward = false;
 	bool info = false;
 	bool remove = false;
+	bool collects = false; // Stickers can be added to one’s own.
+	bool makes = false; // And made from any picture.
 	bool react = false;
 	bool select = false;
 	bool picking = false;

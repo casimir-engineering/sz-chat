@@ -155,6 +155,28 @@ impl QuicStream {
         }
     }
 
+    /// What reads how good every path is: the peer's address on it (`None` on the relay), the round trip, the packets
+    /// sent and lost so far, and whether it is the chosen one.
+    pub fn quality_watcher(
+        &self,
+    ) -> impl Fn() -> Vec<(Option<SocketAddr>, Duration, u64, u64, bool)> + Send + Sync + 'static {
+        let connection = self.connection.clone();
+        move || {
+            let paths = connection.paths();
+            let mut out = Vec::new();
+            for path in paths.iter() {
+                let at = match path.remote_addr() {
+                    TransportAddr::Ip(address) => Some(*address),
+                    TransportAddr::Relay(_) => None,
+                    _ => continue,
+                };
+                let stats = path.stats();
+                out.push((at, stats.rtt, stats.sent_packets, stats.lost_packets, path.is_selected()));
+            }
+            out
+        }
+    }
+
     /// What counts the datagrams the connection has received so far: a live peer acknowledges whatever we send
     /// within a round trip, so a count that stands still after we sent something means the peer is gone.
     pub fn received(&self) -> impl Fn() -> u64 + Send + Sync + 'static {
@@ -566,7 +588,10 @@ impl QuicWriter {
             let Some(written) = written else { return self.rate.written };
             let now = Instant::now();
             let rate = self.rate.heard(now, written.saturating_sub(under_way));
-            let looks = self.rate.looks(now, on, under_way);
+            // Beside a call nothing is held back to find the shortest round trip: a call's sound or pictures in this stream
+            // stood still for that long, and the picture took it for a full line. Files give way there by themselves
+            // ([`Beside`]), and what a call writes is little enough to tell the round trip as it goes.
+            let looks = self.rate.looks(now, on, under_way) && !beside_call();
             let shortest = self.rate.shortest;
             // More than what was carried lately, so that a path that carries more is found out: twice that while nothing
             // waits, else a quarter more.

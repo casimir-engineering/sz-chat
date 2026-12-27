@@ -573,6 +573,7 @@ impl State {
                     None => "opening: no session with them, so we dial".to_owned(),
                 };
                 self.trace_dial(&plan, None, &why);
+                crate::service::path_log::try_begins(&dial.to_be_bytes(), plan.route);
                 self.nearby.dials.insert(dial, plan);
             } else {
                 self.trace_dial(&plan, Some(dial), "could not start (adapter off, or nothing known to open)");

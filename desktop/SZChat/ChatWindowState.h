@@ -377,6 +377,9 @@ private:
 	// The person’s own stickers, the same on all their devices, in their order. “recent” names some of them.
 	struct {
 		bool supported = false, known = false, failed = false;
+		bool makes = false; // From any picture, not only from what a chat shows as a sticker.
+		std::function<void(bool otherAccount)> stop; // While some are made: the library is gone.
+		QHash<QString, QString> same; // Pictures of messages that became stickers just as they are, with their ID.
 		qint64 revision = -1;
 		int connection = 0; // Counts them.
 		QJsonArray list, recent;
@@ -387,8 +390,13 @@ private:
 	void loadStickers();
 	void takeStickers(const QJsonObject &answer);
 	void changeStickers(const QString &command, const QJsonObject &fields, const QString &failed, std::function<void()> then = {});
-	void addSticker(const QString &sticker);
-	void removeSticker(const QString &sticker);
+	void addSticker(const QString &sticker, QDialog *over = nullptr);
+	// Of these files. `over`: the photo on the whole screen, if it is one of a message. `chosen`: the person picked them.
+	void makeStickers(const QStringList &files, QDialog *over = nullptr, bool chosen = false);
+	void chooseStickers();
+	void forgetMade(); // The copies that were made on the way.
+	[[nodiscard]] QString ownSticker(const QJsonObject &item) const; // The one that this picture is already.
+	void removeSticker(const QString &sticker, QDialog *over = nullptr);
 	void sendSticker(const QString &sticker);
 	void stickerOptions(const QJsonObject &sticker, bool own, QWidget *over, QPoint point);
 	void showStickers();
