@@ -220,7 +220,9 @@ QByteArray readPrivate(const QString &given, int limit) {
 		// Where messages keep the picture of a sticker that was sent.
 		const auto sent = folders.size() == 2 && folders[0] == u"stickers"_qs && folders[1] == u"sent"_qs;
 		sticker = sent || (folders.size() == 1 && folders[0] == u"stickers"_qs);
-		if (!files && !feedback && !sent) return {};
+		// The copy that a photo in a linked chat was sent from, each in a folder of its own.
+		const auto outgoing = folders.size() == 2 && folders[0] == u"Outgoing"_qs;
+		if (!files && !feedback && !sent && !outgoing) return {};
 	}
 	const auto file = Handle(CreateFileW(wide(exact(path)), GENERIC_READ,
 		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
