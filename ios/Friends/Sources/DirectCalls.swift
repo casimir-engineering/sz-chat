@@ -38,6 +38,7 @@ final class DirectCalls: ObservableObject {
     let video = CallVideo()
     private var panel: CallWindow?
     private var scheduled: DispatchWorkItem?
+    private var clock: DispatchSourceTimer?
     private var watchdog: DispatchWorkItem?
     private lazy var system = CallSystem(self)
     private var observations: [NSObjectProtocol] = []
@@ -366,6 +367,8 @@ final class DirectCalls: ObservableObject {
     private func invalidate() {
         token = UUID()
         scheduled?.cancel()
+        clock?.cancel()
+        clock = nil
         watchdog?.cancel()
         scheduled = nil
         watchdog = nil
@@ -381,9 +384,20 @@ final class DirectCalls: ObservableObject {
     private func schedule(_ seconds: TimeInterval) {
         guard enabled else { return }
         scheduled?.cancel()
+        clock?.cancel()
+        clock = nil
         let next = DispatchWorkItem { [weak self] in self?.poll() }
         scheduled = next
-        DispatchQueue.main.asyncAfter(deadline:.now() + seconds, execute:next)
+        guard current.state == .active else {
+            DispatchQueue.main.asyncAfter(deadline:.now() + seconds, execute:next)
+            return
+        }
+        // Each turn sends 20 ms of the microphone. In the background iOS runs ordinary timers late, several at once.
+        let clock = DispatchSource.makeTimerSource(flags:.strict, queue:.main)
+        clock.schedule(deadline:.now() + seconds, leeway:.milliseconds(1))
+        clock.setEventHandler(handler:next)
+        self.clock = clock
+        clock.resume()
     }
 
     private var canShowVideo: Bool {
