@@ -31,8 +31,10 @@ struct MessageEnd {
     static func sign(_ item: JSON) -> Sign? {
         guard item.text("direction") == "out" else { return nil }
         switch outcome(item) {
-        // The last three: sent from another device, and its file is fetched to this one.
-        case "delivered", "waiting_for_you", "receiving", "received": return item.flag("read") ? .read : .sent
+        case "delivered": return item.flag("read") ? .read : .sent
+        // Sent from another device or in the linked app. The state is only about fetching its file to this device, so the
+        // library must say that it went out.
+        case "waiting_for_you", "receiving", "received": return !left(item) ? nil : item.flag("read") ? .read : .sent
         // It arrived there. Only its file can't be fetched to this device.
         case "failed" where left(item): return item.flag("read") ? .read : .sent
         case "queued", "connecting", "offered", "sending", "accepted_by_owner": return left(item) ? .sent : .waiting

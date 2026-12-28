@@ -430,8 +430,15 @@ final class DirectCalls: ObservableObject {
             let now = ProcessInfo.processInfo.systemUptime, since = failing ?? now
             failing = since
             // While something is being plugged in, nothing may start for a few seconds.
-            guard now - since < 10 else { endSilent(); return }
+            // Listening only is the last way, and gets its turn however slow the others were.
+            guard now - since < 10 || stream.way != .listen else { endSilent(); return }
             failures += 1
+            if microphoneLost && stream.way != .listen {
+                // Only a new try of the microphone. The friend is to be heard again at once.
+                soundWay = .listen
+                restartAudio()
+                return
+            }
             if failures % 2 == 0 { nextWay() }
             restartAudio(after:[0.3,0.6,1,2][min(failures,4) - 1])
         }

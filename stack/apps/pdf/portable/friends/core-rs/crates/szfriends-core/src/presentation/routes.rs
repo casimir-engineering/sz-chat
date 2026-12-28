@@ -374,16 +374,23 @@ impl SnapshotBuilder {
         self.waiting_key(family, person).replace(".queued", ".arrives")
     }
 
-    /// The composer's note about when things go, or None while a session is up or being made.
-    pub(crate) fn composer_reach_note(&self, person: &PersonFacts) -> Option<String> {
+    /// The composer's note about when things go, or None while a session is up or being made, and while nothing waits
+    /// here: what the friend's mailbox has is sent. `waits`: something does, and whether the host would take any of it.
+    pub(crate) fn composer_reach_note(&self, person: &PersonFacts, waits: Option<bool>) -> Option<String> {
         let s = &self.strings;
         let first = self.first_name_for_person(person);
         let named = self.name_as_set(person);
         match self.shown_route(person) {
             ShownRoute::Local | ShownRoute::Online | ShownRoute::Connecting => None,
             ShownRoute::Unreachable => Some(s.text_with("composer.note.unreachable", &[("first", &first)])),
+            ShownRoute::None | ShownRoute::Offline if waits.is_none() => None,
             ShownRoute::None | ShownRoute::Offline => {
-                let key = if s.reaches_online() { "static.queued_note.online" } else { "static.queued_note" };
+                let key = match s.reaches_online() {
+                    // It isn't for want of the friend: the host would take it.
+                    true if self.cut_off && waits == Some(true) => "composer.note.waiting.cut_off",
+                    true => "composer.note.waiting.online",
+                    false => "composer.note.waiting",
+                };
                 Some(s.text_with(key, &[("first", &named), ("apps", &s.apps())]))
             }
         }

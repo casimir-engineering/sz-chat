@@ -78,7 +78,7 @@ pub(crate) struct Connects {
     /// The message that the one being sent answers.
     pub(in crate::service) quoting: Option<String>,
     /// When a view changes by itself: a request that nobody answered in time.
-    pub(super) due: std::cell::RefCell<Option<i64>>,
+    pub(in crate::service) due: std::cell::RefCell<Option<i64>>,
     /// The numbers on the apps' tabs, and the store and the folders as they were counted.
     pub(super) heard: Option<((u64, i64), std::collections::HashMap<String, i64>)>,
     pub(super) links: super::link::Links,

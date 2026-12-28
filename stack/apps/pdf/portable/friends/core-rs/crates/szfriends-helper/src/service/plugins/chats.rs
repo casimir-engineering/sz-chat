@@ -316,7 +316,8 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
         return Some(LinkedItem { facts, sender: row.sender, more, ..LinkedItem::default() });
     }
     if !row.reply {
-        facts.outbox_state = None;
+        // Written in the other app itself, which passed it on: it went out there.
+        facts.outbox_state = row.mine.then_some(OutboxState::Delivered);
     } else {
         // Handed over, and the app can't say yet whether it went out: it waits, neither sent nor failed. After a day nobody
         // will say it any more.
@@ -668,6 +669,7 @@ pub(in crate::service) fn view(state: &State, builder: &SnapshotBuilder, shown: 
     let (chat, _) = Reader::new(state.store.connection()).ok()?.chat(state, &app, &thread).ok()??;
     let highlight = shown.highlight.as_deref();
     let (rows, earlier, later) = page(state, &app.facts.id, &thread, shown.limit, highlight).ok()?;
+    let oldest = rows.first().filter(|_| !earlier).map(|row| row.ts);
     let items: Vec<LinkedItem> = rows
         .into_iter()
         .filter_map(|row| {
@@ -676,7 +678,13 @@ pub(in crate::service) fn view(state: &State, builder: &SnapshotBuilder, shown: 
             item(state, builder, &app, &thread, &chat, row, look)
         })
         .collect();
-    Some(builder.linked_conversation(&chat, &items, earlier, later, highlight, elsewhere, now))
+    let mut data = builder.linked_conversation(&chat, &items, earlier, later, highlight, elsewhere, now);
+    if oldest.is_some_and(|oldest| importing::lacks_older(state, &app, &thread, oldest)) {
+        if let Some(shown) = data["items"].as_array_mut() {
+            shown.insert(0, builder.linked_older());
+        }
+    }
+    Some(data)
 }
 
 /// The list's rows with the linked apps' chats and requests among them.
@@ -938,6 +946,10 @@ pub(in crate::service) fn mute_wish(req: &Value) -> std::result::Result<(bool, O
 /// A conversation's name between the person's own devices, which only they can make.
 fn shared_name(state: &State, app: &App, thread: &str) -> Option<String> {
     Some(name_between(&carrier_key(state, &app.peer)?, &app.facts.source, thread))
+}
+/// Whether the person deleted this chat, whatever came since.
+pub(super) fn was_deleted(state: &State, app: &App, thread: &str) -> bool {
+    shared_name(state, app, thread).is_some_and(|name| linked::was_deleted(state.store.connection(), &name))
 }
 fn carrier_key(state: &State, peer: &str) -> Option<[u8; 32]> {
     state.store.person_with_conversation(peer).ok().flatten()?.identity_key

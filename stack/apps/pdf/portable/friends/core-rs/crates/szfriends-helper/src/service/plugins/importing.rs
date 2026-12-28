@@ -45,6 +45,8 @@ pub(super) const CARRIED: &[&str] = &["\"history_import\":{"];
 pub(super) struct Importing {
     /// On a device, by app.
     here: BTreeMap<String, Here>,
+    /// The first message of an app that came, by app.
+    began: std::cell::RefCell<BTreeMap<String, i64>>,
     /// Beside the app, by app and device: what the pages there ask for.
     asks: BTreeMap<String, Asks>,
 }
@@ -174,7 +176,8 @@ pub(super) fn take(c: &Connection, app: &str, v: &Value) -> Result<()> {
     if let [Some(done), Some(open), Some(added)] = older {
         said["older"] = json!({OLDER[0]:done,OLDER[1]:open,OLDER[2]:added});
     }
-    let worked = said["state"] == "done" && said["chats"] != 0;
+    // 2: a later copy, for which the person chose the chats. The first one is of one chat.
+    let worked = i64::from(said["state"] == "done" && said["chats"] != 0) * if said["first"] == false { 2 } else { 1 };
     // The phone came back within the same run: what was answered or closed was about its end.
     let on = ["waiting", "running", "quiet"].iter().any(|state| said["state"] == *state);
     c.execute(
@@ -195,6 +198,8 @@ struct Kept {
     said: Value,
     since: i64,
     worked: bool,
+    /// A later copy did.
+    all: bool,
     seen: String,
     later: bool,
     answered: String,
@@ -215,6 +220,7 @@ fn kept(c: &Connection, app: &str) -> Result<Option<Kept>> {
                 said: serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_default(),
                 since: r.get(2)?,
                 worked: r.get(3)?,
+                all: r.get::<_, i64>(3)? > 1,
                 seen: r.get(4)?,
                 later: r.get(5)?,
                 answered: r.get(6)?,
@@ -224,6 +230,29 @@ fn kept(c: &Connection, app: &str) -> Result<Option<Kept>> {
         .optional()
         .map_err(internal)?;
     Ok(found.filter(|kept| kept.said["offer"].is_object()))
+}
+
+/// Whether nothing came for this chat from before its app was connected, though the app can still bring it: `oldest` is
+/// the time of the chat's first message here. `history` says nothing of it: a new device gets everything so. After a copy
+/// of what the person chose a chat has what they wanted. Not where they deleted it, nor for a contact added or let in here.
+pub(super) fn lacks_older(state: &State, app: &App, thread: &str, oldest: i64) -> bool {
+    const DAY: f64 = 24.0 * 3600.0;
+    let (c, id) = (state.store.connection(), app.facts.id.as_str());
+    let new = "SELECT 1 FROM szp_adds WHERE app=?1 AND thread=?2 AND state='accepted' UNION ALL SELECT 1 FROM szp_requests WHERE app=?1 AND thread=?2";
+    let whole = |kept: &Kept| kept.all || kept.worked && kept.said["state"] == "done" && kept.said["chats"] != 0 && kept.said["first"] == false;
+    let can_come = known(c) && matches!(kept(c, id), Ok(Some(kept)) if !whole(&kept));
+    if !can_come || exists(c, new, [id, thread]).unwrap_or(true) || chats::was_deleted(state, app, thread) {
+        return false;
+    }
+    // Of this app alone: others can come through the same computer. There can be many messages, so its first is kept.
+    let mut began = state.connects.importing.began.borrow_mut();
+    let first = "SELECT i.seq,m.sent_at FROM szp_items i JOIN messages m ON m.seq=i.seq WHERE i.app=?1 AND i.seq=?2";
+    let find = "SELECT i.seq,min(m.sent_at) FROM szp_items i JOIN messages m ON m.seq=i.seq WHERE i.app=?1";
+    let row = |r: &rusqlite::Row| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?));
+    let held = began.get(id).and_then(|seq| c.query_row(first, params![id, seq], row).ok());
+    let Some((seq, at)) = held.or_else(|| c.query_row(find, [id], row).ok()) else { return false };
+    began.insert(id.to_owned(), seq);
+    oldest as f64 / 1000.0 > at - DAY
 }
 
 /// The state that counts here, with the ID of its run: a start that is on its way comes before what was.

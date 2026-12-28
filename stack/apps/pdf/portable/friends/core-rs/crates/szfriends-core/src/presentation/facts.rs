@@ -459,6 +459,8 @@ pub struct ItemFacts {
     pub mailbox_label: Option<&'static str>,
     /// The last window could have reached a relay. Local cancellation cannot guarantee withdrawal.
     pub mailbox_commit_possible: bool,
+    /// The host doesn't take it (too large, a shared folder's copy, no room left): it goes to the friend's device only.
+    pub needs_them: bool,
     /// Why a Failed item failed, as the store keys it ([`failure`]).
     pub failure_reason: Option<String>,
     pub transfer_id: Option<String>,
