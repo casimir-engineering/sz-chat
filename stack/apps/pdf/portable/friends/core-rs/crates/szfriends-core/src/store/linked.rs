@@ -131,6 +131,12 @@ pub fn marks_to_delete(conn: &Connection) -> Vec<(String, i64)> {
     let here = |name: &str| done.get(&name.replacen(DELETED, DELETED_HERE, 1)).copied().unwrap_or(0);
     marks(conn, DELETED).into_iter().filter(|(name, at)| *at > here(name)).collect()
 }
+/// Whether the person deleted this chat, on any of their devices, whatever came since.
+pub fn was_deleted(conn: &Connection, name: &str) -> bool {
+    [DELETED, DELETED_HERE]
+        .iter()
+        .any(|kind| matches!(super::sync_log::state(conn, &format!("{kind}{name}")), Ok(Value::Integer(_))))
+}
 fn marks(conn: &Connection, prefix: &str) -> Vec<(String, i64)> {
     let marks = states_with_prefix(conn, prefix).unwrap_or_default();
     marks.into_iter().filter_map(|(name, at)| if let Value::Integer(at) = at { Some((name, at)) } else { None }).collect()

@@ -193,6 +193,7 @@ impl State {
             settled_shown: Vec::new(),
             path_meter: Default::default(),
             waiting_shown: Vec::new(),
+            host_shown: false,
             gates: Default::default(),
             idle: Default::default(),
             rest: Default::default(),

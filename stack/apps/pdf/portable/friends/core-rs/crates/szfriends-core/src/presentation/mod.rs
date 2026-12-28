@@ -87,13 +87,15 @@ pub struct SnapshotBuilder {
     /// One profile on several computers, for an audience whose helper announces "devices"; None keeps every
     /// snapshot as one computer shows it.
     pub devices: Option<DevicesFacts>,
+    /// This device doesn't reach the Friends host now, which takes messages for friends who are away.
+    pub cut_off: bool,
 }
 
 impl SnapshotBuilder {
     /// `animal_set`: the set avatars are validated against and colored from (the host's copy of
     /// `avatars/animals/manifest.json`); without one every animal is drawn as a placeholder.
     pub fn new(audience: Audience, animal_set: Option<AnimalSet>) -> Self {
-        Self { strings: Strings::new(audience), animal_set, mention_directory: None, devices: None }
+        Self { strings: Strings::new(audience), animal_set, mention_directory: None, devices: None, cut_off: false }
     }
 
     pub fn strings(&self) -> &Strings {

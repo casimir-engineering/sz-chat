@@ -295,6 +295,7 @@ impl State {
         let mut builder =
             SnapshotBuilder::new(client.audience.clone(), szfriends_core::presentation::AnimalSet::bundled().cloned());
         builder.devices = world.devices.clone();
+        builder.cut_off = !self.host_shown;
         let Some(mut data) = self.render(&builder, subscription, world) else { return false };
         if subscription.view == ViewKind::List && client.is_chat_app() {
             data["plugins_revision"] = json!(self.connects.revision());

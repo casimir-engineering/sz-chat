@@ -188,7 +188,7 @@ pub(super) const TRANSFERS_AND_CONVERSATIONS: &[(&str, &str)] = &[
     ("composer.hint.assistant", "to ask the assistant"),
     ("composer.hint.drop", "drop files here"),
     ("composer.hint.drop_alone", "Drop files here to send them"),
-    // When queued messages go is static.queued_note (SZFriendsCatalog.m), shared with the hosts' own surfaces.
+    // What waits here says so in composer.note.waiting (extra.rs).
     ("composer.note.blocked", "You blocked {first}. Unblock them in their details to send messages."),
     ("composer.note.removed", "You’re no longer friends. Add {first} again to send messages."),
     ("composer.note.key_change", "This may not be {first}. Check in their details before sending."),

@@ -30,7 +30,7 @@ use szfriends_mailbox_crypto as crypto;
 
 type Key = [u8; 32];
 const CHUNK: usize = 32768;
-const MAX_ITEM: u64 = 2_147_483_648;
+pub(super) const MAX_ITEM: u64 = 2_147_483_648;
 const POLL: f64 = 8.0;
 /// At rest, where the host says when something waits.
 const REST_POLL: f64 = 240.0;

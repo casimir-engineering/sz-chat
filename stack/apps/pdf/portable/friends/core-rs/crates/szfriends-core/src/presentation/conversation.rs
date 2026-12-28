@@ -6,6 +6,7 @@
 use serde_json::{json, Map, Value};
 
 use super::facts::{ItemFacts, PersonFacts, Relation, RouteKind, RouteMethod};
+use super::newest::waits_here;
 use super::SnapshotBuilder;
 
 fn is_request(person: &PersonFacts) -> bool {
@@ -171,7 +172,7 @@ impl SnapshotBuilder {
         segments
     }
 
-    fn composer(&self, person: &PersonFacts) -> Value {
+    fn composer(&self, person: &PersonFacts, waits: Option<bool>) -> Value {
         let s = &self.strings;
         let first = self.first_name_for_person(person);
         let values = [("first", first.as_str())];
@@ -185,7 +186,7 @@ impl SnapshotBuilder {
                 Some(s.text_with(key, &values))
             }
             _ if person.key_change_pending => Some(s.text_with("composer.note.key_change", &values)),
-            Relation::Friend => self.composer_reach_note(person),
+            Relation::Friend => self.composer_reach_note(person, waits),
             _ => None,
         };
         let mut composer = Map::new();
@@ -217,6 +218,8 @@ impl SnapshotBuilder {
     ) -> Value {
         let request = is_request(person);
         let rendered = if request { Vec::new() } else { self.items_for_person(person, items, highlight_item_id, now) };
+        let host_takes = |item: &ItemFacts| !item.needs_them && item.mailbox_label != Some("mailbox.full");
+        let waits = items.iter().filter(|item| waits_here(item, self.cut_off, now)).map(host_takes).reduce(|a, b| a || b);
         let highlight_shown = rendered.iter().any(|item| item["highlighted"] == true);
         let mut view = json!({
             "conversation_id": person.conversation_id,
@@ -227,7 +230,7 @@ impl SnapshotBuilder {
             "items": rendered,
             "highlight_item_id": if highlight_shown { json!(highlight_item_id) } else { Value::Null },
             "request": self.request_card(person, now),
-            "composer": self.composer(person),
+            "composer": self.composer(person, waits),
         });
         if self.audience().has("chats.linked") {
             view["muted"] = json!(person.muted);

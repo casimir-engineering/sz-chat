@@ -284,6 +284,10 @@ impl State {
                 && matches!(transfer.state, TransferState::Queued | TransferState::Offered | TransferState::Sending)
             {
                 item.mailbox_commit_possible = self.store.mailbox_may_hold_file(&transfer.transfer_id).unwrap_or(true);
+                #[cfg(feature = "online")]
+                {
+                    item.needs_them = transfer.size > super::mailbox::MAX_ITEM || self.shares.sent_field(&transfer.transfer_id).is_some();
+                }
                 if item.mailbox_commit_possible && item.mailbox_label.is_none() {
                     item.mailbox_label = Some("mailbox.confirming");
                 }
@@ -395,6 +399,14 @@ impl State {
         item.read = item.outgoing
             && arrived
             && self.friend_read(&row.conversation_id, (row.sent_at * 1000.0) as i64);
+        // What still waits after ten seconds says why (`waits_here`), without anything else having changed.
+        let waits = item.outgoing && !item.cancelled && item.mailbox_label != Some("mailbox.stored")
+            && !matches!(item.outbox_state, Some(OutboxState::Delivered | OutboxState::Failed));
+        let ends = ((item.sent_at + 10.0) * 1000.0) as i64;
+        if waits && ends > (szfriends_core::store::unix_now() * 1000.0) as i64 {
+            let mut due = self.connects.due.borrow_mut();
+            *due = Some(due.map_or(ends, |at| at.min(ends)));
+        }
         item
     }
 

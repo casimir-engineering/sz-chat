@@ -36,6 +36,13 @@ pub(crate) fn newest_state(item: &ItemFacts) -> Option<&'static str> {
     }
 }
 
+/// Whether it is still only on this device and nothing takes it now. The first seconds of sending are no waiting, nor is
+/// a message on its way to the host once that is reached again.
+pub(crate) fn waits_here(item: &ItemFacts, cut_off: bool, now: f64) -> bool {
+    let going = !cut_off && item.outbox_state == Some(OutboxState::Sending) && item.mailbox_label != Some("mailbox.full");
+    newest_state(item) == Some("waiting") && !going && item.mailbox_label != Some("mailbox.confirming") && now - item.sent_at > 10.0
+}
+
 /// The same for a linked app's chat: that the app took it is all that is known.
 pub(crate) fn newest_linked_state(item: &ItemFacts) -> Option<&'static str> {
     if item.kind == ItemKind::Event || !item.outgoing || item.cancelled {

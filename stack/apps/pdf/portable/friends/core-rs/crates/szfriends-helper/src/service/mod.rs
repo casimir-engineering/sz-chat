@@ -605,6 +605,8 @@ pub(crate) struct State {
     /// The transfers waiting when the views last heard (nothing moved for a few seconds): their cards say so, and
     /// drop the speed and time left, without waiting for another change.
     pub waiting_shown: Vec<String>,
+    /// Whether the host was reached when the views were last made: what waits says why (`cut_off`).
+    pub host_shown: bool,
     /// Periodic work that runs again only once its inputs changed (`timers.rs`).
     pub(crate) gates: timers::Gates,
     /// What the periodic work did, logged once a minute (`idle_report.rs`).
@@ -769,6 +771,11 @@ fn run(mut state: State, inbox: Receiver<Input>) {
         let waiting_now = state.meter.borrow().waiting(szfriends_core::session::monotonic_now().as_secs_f64());
         if waiting_now != state.waiting_shown {
             state.waiting_shown = waiting_now;
+            state.changed();
+        }
+        #[cfg(feature = "online")]
+        if state.mailbox.takes_mail() != state.host_shown {
+            state.host_shown = !state.host_shown;
             state.changed();
         }
         state.look_at_shown_files();

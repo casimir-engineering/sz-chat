@@ -539,6 +539,13 @@ impl SnapshotBuilder {
         with_app(data, &chat.app)
     }
 
+    /// The line on top of a chat whose older messages may be missing.
+    pub fn linked_older(&self) -> Value {
+        let text = self.strings.text("linked.older");
+        json!({"kind":"event","item_id":"older_messages","text":text,"label":text,"time_label":Value::Null,
+            "highlighted":false,"accessibility_label":text})
+    }
+
     pub fn linked_request_row(&self, request: &LinkedRequest, now: f64) -> Value {
         let s = &self.strings;
         let subtitle = self.linked_request_error(request).unwrap_or_else(|| self.linked_request_subtitle(request));
