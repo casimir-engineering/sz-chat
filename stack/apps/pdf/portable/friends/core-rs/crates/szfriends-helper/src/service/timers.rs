@@ -128,8 +128,11 @@ impl State {
         self.retry_messages();
         self.unanswered_offers();
         self.unanswered_messages();
+        self.look_for_unheard();
         #[cfg(feature = "online")]
         self.late_messages();
+        #[cfg(feature = "online")]
+        self.left_behind();
         #[cfg(feature = "online")]
         self.late_small_files();
         self.nearby_tick();

@@ -19,6 +19,16 @@ const SLOW: Duration = Duration::from_secs(10);
 /// word or push wakes it.
 #[cfg(feature = "online")]
 const LATE: Duration = Duration::from_secs(1);
+/// A message written this long ago goes to the mailbox whatever became of it on the sessions: it may wait on one that
+/// lost its place, or have gone over one that took everything and brought nothing back.
+#[cfg(feature = "online")]
+const BEHIND: f64 = 3.0;
+/// Also while the session confirms others.
+#[cfg(feature = "online")]
+const BEHIND_IN_TURN: f64 = 10.0;
+/// Nothing at all heard from a device for this long after something was sent to it: it may be gone, and is not shown as
+/// reachable until it says something.
+const UNHEARD: Duration = Duration::from_secs(3);
 /// Nor their system: the lines it may go over are asked whether they are still there.
 const ASKED: Duration = Duration::from_secs(1);
 /// A session that answers and confirms nothing at all for this long is still renewed once.
@@ -241,13 +251,76 @@ impl State {
                 late.extend(s.expecting.get(wire).cloned());
             }
         }
-        for token in late {
-            let id = token.strip_prefix("owner:").unwrap_or(&token);
-            let Ok(Some(entry)) = self.store.outbox_entry(id) else { continue };
+        let entry = |token: String| self.store.outbox_entry(token.strip_prefix("owner:").unwrap_or(&token)).ok().flatten();
+        let mut late: Vec<OutboxEntry> = late.into_iter().filter_map(entry).collect();
+        // As they were written: a group's texts stand in the order they arrive.
+        late.sort_by(|a, b| a.created_at.total_cmp(&b.created_at).then_with(|| a.entry_id.cmp(&b.entry_id)));
+        for entry in late {
             let Ok(Some(person)) = self.store.person_with_conversation(&entry.conversation_id) else { continue };
             let mut mail = std::mem::take(&mut self.mailbox);
             mail.also_send(self, &person, entry);
             self.mailbox = mail;
+        }
+    }
+
+    /// Whether `entry` was written so long ago that the host gets it too, whatever the sessions still do with it. Not a
+    /// file: what it is about goes over the session.
+    #[cfg(feature = "online")]
+    fn is_behind(&self, entry: &OutboxEntry) -> bool {
+        if entry.kind == OutboxKind::Offer {
+            return false;
+        }
+        let age = szfriends_core::store::unix_now() - entry.queued_at;
+        let head = self.sessions.live_for(&entry.conversation_id).and_then(|id| self.sessions.map.get(&id));
+        let confirms = head.and_then(|s| s.meta.confirmed_at).is_some_and(|at| at.elapsed() < LATE);
+        age >= if confirms { BEHIND_IN_TURN } else { BEHIND }
+    }
+
+    /// Messages with a live session that nobody confirmed for [`BEHIND`]: to the mailbox as well. [`Self::late_messages`]
+    /// knows only those a session carries now; one that waits on a session which lost its place, or that none took, went
+    /// neither over a line nor to the host for as long as any session lived.
+    #[cfg(feature = "online")]
+    pub(in crate::service) fn left_behind(&mut self) {
+        let looked = self.sessions.behind_looked;
+        if !self.mailbox.takes_mail() || looked.is_some_and(|at| at.elapsed() < LATE) {
+            return;
+        }
+        self.sessions.behind_looked = Some(Instant::now());
+        let live: HashSet<String> = self.sessions.adopted_conversations().into_iter().collect();
+        for conversation in live {
+            let Ok(Some(person)) = self.store.person_with_conversation(&conversation) else { continue };
+            let mut mail = std::mem::take(&mut self.mailbox);
+            for entry in mail.recent(&self.store, &conversation, BEHIND) {
+                if self.is_behind(&entry) && !self.group_waits(&entry.entry_id) {
+                    mail.also_send(self, &person, entry);
+                }
+            }
+            self.mailbox = mail;
+        }
+    }
+
+    /// Which devices leave something of ours unanswered and say nothing else either. Their lines may look alive for a
+    /// quarter of a minute more.
+    pub(in crate::service) fn look_for_unheard(&mut self) {
+        let now = szfriends_core::session::monotonic_now();
+        let heard = |id: u64| self.sessions.map.get(&id).map(|s| now.saturating_sub(s.channel.last_heard()));
+        let mut unheard = HashSet::new();
+        for (&head, s) in &self.sessions.map {
+            let Some(conversation) = s.conversation.as_ref().filter(|c| self.sessions.live_for(c) == Some(head)) else { continue };
+            let asked = s.receipts.values().map(|r| r.sent).chain(s.offered.iter().map(|o| o.at)).min();
+            if asked.is_none_or(|at| at.elapsed() < UNHEARD) {
+                continue;
+            }
+            let lanes = self.sessions.groups.by_head.get(&head).into_iter().flat_map(|g| g.lanes.live().map(|(id, ..)| id));
+            // Any device of theirs, over any line.
+            let all = self.sessions.open_for(conversation).into_iter().chain(lanes);
+            if all.filter_map(heard).min().is_some_and(|quiet| quiet >= UNHEARD) {
+                unheard.insert(conversation.clone());
+            }
+        }
+        if unheard != self.sessions.unheard {
+            self.sessions.unheard = unheard;
+            self.changed();
         }
     }
 
@@ -280,7 +353,7 @@ impl State {
     #[cfg(feature = "online")]
     /// Nor once a small file was not brought in time (small_files.rs).
     pub(in crate::service) fn goes_directly(&self, entry: &OutboxEntry) -> bool {
-        if crate::service::small_files::waits(self.store.connection(), entry) {
+        if crate::service::small_files::waits(self.store.connection(), entry) || self.is_behind(entry) {
             return false;
         }
         let head = self.target_for(entry).and_then(|id| self.sessions.map.get(&id));

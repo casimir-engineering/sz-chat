@@ -273,6 +273,9 @@ impl State {
 
     /// The app stops running now, until something wakes it: what the clock would do in a minute happens at once.
     pub(super) fn rest_now(&mut self) {
+        // The app stops in a moment, and with it what waits to be said.
+        self.tell_first();
+        self.told();
         let now = Instant::now();
         self.rest.since.get_or_insert(now);
         self.rest.on = true;

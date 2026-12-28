@@ -108,6 +108,8 @@ impl Mailbox {
 
     pub(super) fn start_upload(&mut self, state: &State, root: Key, entry: OutboxEntry) -> Option<Value> {
         if state.goes_directly(&entry) {
+            // Not given to the host: the next look at it need not wait.
+            self.tries.remove(&entry.entry_id);
             return None;
         }
         let token = hex::encode(hex::decode(&entry.entry_id).ok()?);

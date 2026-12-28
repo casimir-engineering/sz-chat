@@ -798,6 +798,36 @@ impl State {
         self.notify_flush(unix_now(), true);
     }
 
+    /// In a phone app that the system may stop at any moment, the person is told of what came before its sender hears that
+    /// it arrived: once it is confirmed nobody sends a push for it, and an app that was stopped within the second a
+    /// notification waits for more said nothing at all (28 December 2026). Android keeps the app running.
+    pub(in crate::service) fn tell_first(&mut self) {
+        // What an open batch holds is not kept yet: whoever ends it comes here.
+        if cfg!(target_os = "android") || !self.phone_in_background() || self.store.in_batch() {
+            return;
+        }
+        if self.notify.scanned == Some(self.store.version()) && !self.notify_holds() {
+            return;
+        }
+        self.notify_pass(false);
+        if self.notify_holds() {
+            #[cfg(feature = "translate")]
+            self.translate_holds_nothing();
+            for post in std::mem::take(&mut self.notify.posts) {
+                self.notify_group_post(post);
+            }
+            self.notify_flush(unix_now(), true);
+        }
+    }
+
+    /// Whether the system took what `tell_first` told: else nothing it is about is confirmed, and its sender's push says
+    /// it. A call keeps the app running, and nothing waits then.
+    pub(in crate::service) fn told(&self) -> bool {
+        const ANSWERS: std::time::Duration = std::time::Duration::from_secs(2);
+        let Some(notifier) = &self.notify.notifier else { return true };
+        !self.phone_in_background() || self.calls.using_media() || notifier.taken(ANSWERS)
+    }
+
     /// Something is about to be said, and only this app running can still say it.
     pub(in crate::service) fn notify_holds(&self) -> bool {
         !self.notify.bursts.is_empty() || !self.notify.posts.is_empty()
@@ -1281,7 +1311,8 @@ impl State {
 
     /// A phone's host (or a test) puts its own notifier in place.
     pub(crate) fn install_notifier(&mut self, notifier: Arc<dyn Notifier>) {
-        self.notify.notifier = Some(notifier);
+        let apart = cfg!(target_os = "ios");
+        self.notify.notifier = Some(if apart { crate::notify::Apart::new(notifier) } else { notifier });
         self.changed();
     }
 

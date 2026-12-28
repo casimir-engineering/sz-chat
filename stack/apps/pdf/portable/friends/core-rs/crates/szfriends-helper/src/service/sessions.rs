@@ -44,6 +44,8 @@ pub struct Session {
     /// Whatever sends an offer twice on one session puts its file here as well.
     pub other_acks: HashSet<String>,
     finished: bool,
+    /// What waits to be written confirms something.
+    pub(super) confirms: bool,
     pub meta: LinkMeta,
 }
 
@@ -57,6 +59,11 @@ pub struct Sessions {
     /// When small files that wait were last looked for (small_files.rs).
     #[cfg(feature = "online")]
     pub small_files_looked: Option<std::time::Instant>,
+    /// When messages that no session is about to bring were last looked for ([`State::left_behind`]).
+    #[cfg(feature = "online")]
+    pub(super) behind_looked: Option<Instant>,
+    /// Conversations whose device leaves something unanswered for [`paths::UNHEARD`]: not shown as reachable.
+    pub(super) unheard: HashSet<String>,
     /// What the receivers of our files on their way have safely stored (`blocks.rs`).
     pub(super) stored_there: HashMap<String, super::blocks::StoredThere>,
     /// Friends' files whose preview is acknowledged after the file (`thumbnails.rs`).
@@ -320,6 +327,7 @@ impl State {
             thumbnails_sent: HashSet::new(),
             other_acks: HashSet::new(),
             finished: false,
+            confirms: false,
             meta,
         };
         self.sessions.map.insert(id, session);
@@ -418,7 +426,12 @@ impl State {
             let s = self.sessions.map.get_mut(&id).expect("looked up");
             s.channel.handle_timeout(now);
         }
-        while let Some(s) = self.sessions.map.get_mut(&id) {
+        while self.sessions.map.contains_key(&id) {
+            if !batched {
+                self.tell_first();
+                self.confirm_told(id);
+            }
+            let Some(s) = self.sessions.map.get_mut(&id) else { break };
             while let Some(write) = (!batched).then(|| s.channel.poll_write()).flatten() {
                 s.link.write(write);
             }
@@ -482,6 +495,9 @@ impl State {
             self.not_kept(id);
             return self.service(id);
         }
+        if !self.confirm_told(id) {
+            return self.service(id);
+        }
         self.trace_transfers(id);
         let Some(s) = self.sessions.map.get_mut(&id) else { return };
         while let Some(write) = s.channel.poll_write() {
@@ -522,6 +538,7 @@ impl State {
             (self.sessions.refused, self.sessions.refused_until) = (0, None);
         }
         if !self.store.in_batch() {
+            self.tell_first();
             for id in std::mem::take(&mut self.sessions.flush_later) {
                 self.flush_writes(id);
             }
@@ -557,6 +574,16 @@ impl State {
         }
     }
 
+    /// Before a session writes: a confirmation leaves only once the person was told. False when its lines ended instead.
+    fn confirm_told(&mut self, id: u64) -> bool {
+        let confirms = self.sessions.map.get_mut(&id).is_some_and(|s| std::mem::take(&mut s.confirms));
+        let told = !confirms || self.told();
+        if !told {
+            self.not_kept(id);
+        }
+        told
+    }
+
     /// While the store refuses what friends bring, their sessions wait, unread, longer each time.
     fn store_refuses(&self) -> bool {
         self.sessions.refused_until.is_some_and(|until| Instant::now() < until)
@@ -569,6 +596,7 @@ impl State {
             self.sessions.flush_later.insert(id);
             return;
         }
+        self.confirm_told(id);
         let Some(s) = self.sessions.map.get_mut(&id) else { return };
         while let Some(write) = s.channel.poll_write() {
             s.link.write(write);
@@ -591,7 +619,10 @@ impl State {
     }
 
     pub fn send_on(&mut self, id: u64, frame: &Frame) -> bool {
-        self.sessions.map.get_mut(&id).is_some_and(|s| s.channel.send_frame(frame, monotonic_now()))
+        self.sessions.map.get_mut(&id).is_some_and(|s| {
+            s.confirms |= frame.frame_type == FrameType::Ack;
+            s.channel.send_frame(frame, monotonic_now())
+        })
     }
 
     /// Only the group head owns the conversation. Group frames and calls

@@ -14,7 +14,8 @@ pub mod windows;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// The name notifications come from on Windows and Linux.
 pub const APP_NAME: &str = "Shenzhen Friends";
@@ -155,6 +156,77 @@ pub trait Notifier: Send + Sync {
     fn ask(&self);
     /// Route a click the platform does not route by itself (Linux, the sink): open `open.url` in `open.app_path`.
     fn open(&self, open: &Open);
+    /// Whether the system took all it was given to post. Waits for it until the oldest is `within` old.
+    fn taken(&self, within: Duration) -> bool {
+        let _ = within;
+        true
+    }
+}
+
+type Job = Box<dyn FnOnce(&dyn Notifier) + Send>;
+
+/// A notifier that waits for the system's answer (iOS), on a thread of its own: the service's carries calls and lines.
+pub struct Apart {
+    inner: Arc<dyn Notifier>,
+    jobs: Mutex<mpsc::Sender<Job>>,
+    /// When each of those not taken yet was given, oldest first.
+    given: Arc<(Mutex<std::collections::VecDeque<Instant>>, Condvar)>,
+}
+
+impl Apart {
+    pub fn new(inner: Arc<dyn Notifier>) -> Arc<dyn Notifier> {
+        let (jobs, waiting) = mpsc::channel::<Job>();
+        let posts = inner.clone();
+        let run = move || waiting.into_iter().for_each(|job| job(&*posts));
+        if std::thread::Builder::new().name("friends-notify".into()).spawn(run).is_err() {
+            return inner;
+        }
+        Arc::new(Self { inner, jobs: Mutex::new(jobs), given: Arc::default() })
+    }
+
+    fn give(&self, job: Job) {
+        let _ = self.jobs.lock().unwrap_or_else(|e| e.into_inner()).send(job);
+    }
+}
+
+impl Notifier for Apart {
+    fn post(&self, request: &Request) {
+        let (request, given) = (request.clone(), self.given.clone());
+        given.0.lock().unwrap_or_else(|e| e.into_inner()).push_back(Instant::now());
+        self.give(Box::new(move |inner| {
+            inner.post(&request);
+            given.0.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+            given.1.notify_all();
+        }));
+    }
+    fn withdraw(&self, thread: &str) {
+        let thread = thread.to_owned();
+        self.give(Box::new(move |inner| inner.withdraw(&thread)));
+    }
+    fn withdraw_some(&self, thread: &str, keys: &[String], left: &[Request]) {
+        let (thread, keys, left) = (thread.to_owned(), keys.to_vec(), left.to_vec());
+        self.give(Box::new(move |inner| inner.withdraw_some(&thread, &keys, &left)));
+    }
+    fn permission(&self) -> Permission {
+        self.inner.permission()
+    }
+    fn ask(&self) {
+        self.give(Box::new(|inner| inner.ask()));
+    }
+    fn open(&self, open: &Open) {
+        self.inner.open(open);
+    }
+    fn taken(&self, within: Duration) -> bool {
+        let mut given = self.given.0.lock().unwrap_or_else(|e| e.into_inner());
+        while let Some(oldest) = given.front() {
+            let left = within.saturating_sub(oldest.elapsed());
+            if left.is_zero() {
+                return false;
+            }
+            given = self.given.1.wait_timeout(given, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        true
+    }
 }
 
 /// The test home's sink: `<state dir>/notifications.jsonl`, one JSON object per line. Never touches the system.

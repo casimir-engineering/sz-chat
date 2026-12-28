@@ -74,7 +74,9 @@ impl State {
         let mut facts = PersonFacts::from_store(person);
         facts.picture = Picture::from_stored(&self.store.person_picture(&person.conversation_id));
         let conn = self.store.connection();
-        if let Some(route) = self.live_route(&person.conversation_id) {
+        // Something of ours waits there for an answer, and nothing at all comes back.
+        let unheard = self.sessions.unheard.contains(&person.conversation_id);
+        if let Some(route) = self.live_route(&person.conversation_id).filter(|_| !unheard) {
             facts.route_kind = RouteKind::Local;
             facts.route_method = Self::view_route(route);
             // What carries data now and through which VPN (route_view.rs), for the icons and their words.
@@ -105,7 +107,7 @@ impl State {
         facts.unconfirmed_answer_id = person.unconfirmed_answer_id.clone();
         facts.friends_id_confirmed = person.friends_id_confirmed;
         facts.key_change_pending = person.key_change_pending;
-        if person.relation == Relation::Friend {
+        if person.relation == Relation::Friend && !unheard {
             facts.found_methods = self.found_methods_of(&person.conversation_id);
         }
         let shown = szfriends_core::store::groups::files::hidden(conn);

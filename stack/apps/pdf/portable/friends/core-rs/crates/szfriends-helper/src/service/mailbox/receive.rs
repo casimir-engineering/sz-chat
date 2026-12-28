@@ -214,6 +214,7 @@ impl Mailbox {
                         state.record_path(&person.conversation_id,&wire,self.route());
                         if transfer.state == TransferState::WaitingForYou {
                             self.waiting.insert(id, wire);
+                            state.tell_first();
                             return None;
                         }
                         finish(state, &mut content, transfer)?
@@ -223,6 +224,11 @@ impl Mailbox {
                 self.waiting.remove(&id);
                 self.paused.remove(&id);
                 let _ = fs::remove_file(path);
+                // As over a line: the host sends no push any more once it has this.
+                state.tell_first();
+                if !state.told() {
+                    return None;
+                }
                 return Some(delivery.receipt(saved));
             }
             // Only whole chunks can be resumed. A partial final write is discarded and overwritten.

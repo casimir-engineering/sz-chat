@@ -106,6 +106,7 @@ impl Mailbox {
                 return None;
             }
             if state.goes_directly(&upload.entry) {
+                self.tries.remove(&upload.entry.entry_id);
                 return None;
             }
         }
