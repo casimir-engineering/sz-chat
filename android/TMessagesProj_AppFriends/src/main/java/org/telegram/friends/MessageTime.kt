@@ -60,13 +60,18 @@ internal fun afterDeleting(items: List<JSONObject>): String? {
 private fun signOf(item: JSONObject): Sign? = if (item.string("direction") != "out") null else when (outcome(item)) {
     "delivered" -> if (item.optBoolean("read")) Sign.READ else Sign.SENT
     "queued", "connecting", "offered", "sending", "accepted_by_owner" -> if (left(item)) Sign.SENT else Sign.WAITING
+    // Sent in the linked app itself, or from another device. The state is only about getting the file to this phone, so the
+    // sign needs the library's word that it went out.
+    in FETCHED -> if (left(item)) Sign.SENT else null
     else -> null
 }
+
+private val FETCHED = setOf("waiting_for_you", "receiving", "received")
 
 private fun left(item: JSONObject) = item.optBoolean("sent") || item.optJSONObject("status")?.optBoolean("sent") == true
 
 /** What a sign stands for, for the menu of a message. Null where it is said under the message already. */
-internal fun signMeaning(item: JSONObject): String? = if (signOf(item) == null || waits(item)) null else
+internal fun signMeaning(item: JSONObject): String? = if (signOf(item) == null || waits(item)) null else if (outcome(item) in FETCHED) "Sent" else
     item.optJSONObject("status")?.string("label").orEmpty().ifEmpty { item.string("status_label") }.ifEmpty { null }
 
 /** Whether it can't go out now. The words say what for. */
