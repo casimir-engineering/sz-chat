@@ -57,10 +57,17 @@ final class DirectCalls: ObservableObject {
     private var interrupted = false
     private var interruptedSince: TimeInterval = 0
     private var audioRecovery: DispatchWorkItem?
-    private var audioRetries = 0
     private var audioCheck: TimeInterval = 0
-    private var stalls = 0
-    private var lastStall: TimeInterval = -.infinity
+    /// Which way of starting the sound this call is at, and how often iOS stopped it soon after.
+    private var soundWay = CallAudio.Way.first
+    private var resumes = 0
+    private var soundSince: TimeInterval = 0
+    /// How often the sound didn’t start since it last ran, and since when.
+    private var failures = 0
+    private var failing: TimeInterval?
+    /// Nothing brings the microphone back: only the friend is heard, and it is tried again now and then.
+    private var microphoneLost = false
+    private var microphonePause: TimeInterval = 10
     /// Since when a running call waits for iOS to hand the sound over, and the next own attempt.
     private var soundless: TimeInterval?
     private var ownSound: TimeInterval = 0
@@ -219,11 +226,13 @@ final class DirectCalls: ObservableObject {
         if active {
             interrupted = false
             if system.activated { runsOwnSound = false }
-        } else if interrupts && current.state == .active && (audio != nil || starting != nil) {
+        } else if interrupts && current.state == .active && (audio != nil || starting != nil || audioRecovery != nil) {
             interrupted = true
             interruptedSince = ProcessInfo.processInfo.systemUptime
         }
         if !active && (video.entireScreen || video.pickingBroadcast) { video.stop() }
+        failures = 0
+        failing = nil
         if active { ensureAudio() } else { stopAudio() }
     }
 
@@ -238,15 +247,63 @@ final class DirectCalls: ObservableObject {
             guard let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
                   let change = AVAudioSession.RouteChangeReason(rawValue:reason),
                   change == .oldDeviceUnavailable || change == .newDeviceAvailable else { return }
-            restartAudio()
+            CallLog.add(change == .newDeviceAvailable ? "Another sound device is there" : "The sound device is gone")
+            if microphoneLost {
+                soundWay = .plain
+                restartAudio(after:0.3)
+            } else if audio != nil { resumeAudio() }
+            // A start is still running or due: started() looks whether it came through.
         case AVAudioSession.mediaServicesWereResetNotification:
+            CallLog.add("iOS restarted its sound")
             restartAudio()
         default:
-            if let audio, audio.owns(note.object), !audio.running { restartAudio() }
+            if let audio, audio.owns(note.object), !audio.running { soundStopped(audio) }
         }
     }
 
-    private func restartAudio() {
+    /// iOS stops the engine when the hardware’s format changes, often just after the start.
+    private func soundStopped(_ audio: CallAudio) {
+        // Already waiting for iOS to be quiet.
+        guard audioRecovery == nil else { resumeAudio(); return }
+        let ran = ProcessInfo.processInfo.systemUptime - soundSince
+        if ran > 5 { resumes = 0 }
+        resumes += 1
+        CallLog.add(String(format:"iOS stopped the sound after %.1f s, ",ran) + audio.words)
+        if resumes > 2 {
+            nextWay()
+            restartAudio(after:audio.way == .listen ? 5 : 0.6)
+        } else { resumeAudio() }
+    }
+
+    /// The same engine goes on, once nothing has changed for a moment.
+    private func resumeAudio() {
+        audioRecovery?.cancel()
+        let id = current.id
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.current.id == id else { return }
+            self.audioRecovery = nil
+            guard let stream = self.audio, !self.interrupted else { return }
+            self.audio = nil
+            stream.startsAnew()
+            self.starting = (stream,ProcessInfo.processInfo.systemUptime)
+            let quiet = self.muted || self.current.reconnecting
+            self.soundQueue.async { [weak self] in
+                let result = Result { try stream.resume(muted:quiet) }
+                DispatchQueue.main.async { self?.started(stream,result,own:false) }
+            }
+        }
+        audioRecovery = work
+        DispatchQueue.main.asyncAfter(deadline:.now() + 0.3,execute:work)
+    }
+
+    private func nextWay() {
+        resumes = 0
+        soundWay = CallAudio.Way(rawValue:soundWay.rawValue + 1) ?? .listen
+    }
+
+    private static let unheard = "The microphone isn’t working right now, so you can’t be heard. SZ Chat keeps trying."
+
+    private func restartAudio(after wait: TimeInterval = 0.15) {
         stopAudio()
         let id = current.id
         let work = DispatchWorkItem { [weak self] in
@@ -255,7 +312,7 @@ final class DirectCalls: ObservableObject {
             self.ensureAudio()
         }
         audioRecovery = work
-        DispatchQueue.main.asyncAfter(deadline:.now() + 0.15,execute:work)
+        DispatchQueue.main.asyncAfter(deadline:.now() + wait,execute:work)
     }
 
     private static let silent = "The sound didn’t start. Try calling again."
@@ -289,18 +346,26 @@ final class DirectCalls: ObservableObject {
         if let audio {
             guard now >= audioCheck, !interrupted, !current.reconnecting else { return }
             audioCheck = now + 0.5
-            // A failed route switch can leave a running engine with no tap
-            // callbacks. Attempt clean sessions, then use plain input once.
-            if now - lastStall > 20 { stalls = 0 }
-            guard !audio.running || (!muted && audio.monitor.stalled(at:now)) else { return }
-            lastStall = now
-            stalls += 1
-            guard stalls <= 3 else {
-                end()
-                core.notice = "The microphone stopped responding. Try calling again."
-                return
+            guard audio.running else { soundStopped(audio); return }
+            let counts = audio.monitor.counts
+            if audio.way == .listen {
+                guard now - soundSince > microphonePause else { return }
+                microphonePause = min(60,microphonePause * 2)
+                CallLog.add("Trying the microphone again")
+                soundWay = .plain
+                restartAudio()
+            } else if !muted && audio.monitor.stalled(at:now) {
+                // A failed route switch can leave a running engine that brings nothing. The call goes on meanwhile.
+                CallLog.add("The microphone gave nothing (brought \(counts.brought), used \(counts.used)), " + audio.words)
+                // What has worked for long may simply be started anew.
+                if now - soundSince < 20 { nextWay() }
+                restartAudio()
+            } else if microphoneLost && counts.used > 0 {
+                microphoneLost = false
+                microphonePause = 10
+                if problem == Self.unheard { problem = nil }
+                CallLog.add("The microphone works again")
             }
-            restartAudio()
             return
         }
         if let starting {
@@ -315,10 +380,10 @@ final class DirectCalls: ObservableObject {
         guard CallPolicy.capture(active:true,allowed:current.allowed,granted:granted,managed:system.managed,
                                  activated:system.activated || startsOwnSound(now),covered:covered,interrupted:interrupted) else { return }
         let stream = CallAudio()
-        let managed = system.managed && !own, processing = audioRetries < 2 && stalls < 3, quiet = muted || current.reconnecting
+        let managed = system.managed && !own, way = soundWay, quiet = muted || current.reconnecting
         starting = (stream,now)
         soundQueue.async { [weak self] in
-            let result = Result { try stream.start(managed:managed,processing:processing,muted:quiet) }
+            let result = Result { try stream.start(managed:managed,way:way,muted:quiet) }
             DispatchQueue.main.async { self?.started(stream,result,own:own) }
         }
     }
@@ -331,17 +396,23 @@ final class DirectCalls: ObservableObject {
         switch result {
         case .success:
             stream.frames.mute(muted || current.reconnecting)
-            stream.monitor.sample()
+            stream.monitor.begins()
             audio = stream
+            soundSince = ProcessInfo.processInfo.systemUptime
+            failures = 0
+            failing = nil
+            if stream.way == .listen {
+                microphoneLost = true
+                problem = Self.unheard
+            }
             if toneDue { stream.tone.start() }
             // It can have stopped again on the way here.
             audioCheck = stream.running ? ProcessInfo.processInfo.systemUptime + 2.5 : 0
-            audioRetries = 0
             soundless = nil
             if own { runsOwnSound = true }
             // From a call before this one.
             if let notice = core.notice, notice == Self.silent || Self.endings.values.contains(notice) { core.notice = nil }
-            CallLog.add((own ? "Sound started by SZ Chat itself" : "Sound started") + String(format:" in %.1f s",took))
+            CallLog.add((own ? "Sound started by SZ Chat itself" : "Sound started") + String(format:" in %.1f s, ",took) + stream.words)
             finishTask()
             soundChanged()
             if loudDue {
@@ -353,14 +424,16 @@ final class DirectCalls: ObservableObject {
             // iOS can have handed the sound over meanwhile.
             let deactivates = !system.activated
             soundQueue.async { stream.stop(session:deactivates) }
-            CallLog.add("Sound didn’t start: \((error as NSError).code)")
+            CallLog.add("Sound didn’t start (\(stream.way.words)): \((error as? CallAudio.Raised)?.words ?? "\((error as NSError).code)")")
             // Until iOS hands it over, startsOwnSound says when to try again and when to give up.
             if own { return }
-            audioRetries += 1
-            if audioRetries < 4 { restartAudio() }
-            else {
-                endSilent()
-            }
+            let now = ProcessInfo.processInfo.systemUptime, since = failing ?? now
+            failing = since
+            // While something is being plugged in, nothing may start for a few seconds.
+            guard now - since < 10 else { endSilent(); return }
+            failures += 1
+            if failures % 2 == 0 { nextWay() }
+            restartAudio(after:[0.3,0.6,1,2][min(failures,4) - 1])
         }
     }
 
@@ -752,9 +825,12 @@ final class DirectCalls: ObservableObject {
         interrupted = false
         soundless = nil
         runsOwnSound = false
-        audioRetries = 0
-        stalls = 0
-        lastStall = -.infinity
+        soundWay = .first
+        resumes = 0
+        failures = 0
+        failing = nil
+        microphoneLost = false
+        microphonePause = 10
         panel?.giveKey()
         panel?.isHidden = true
         panel?.windowScene?.quietBelow()

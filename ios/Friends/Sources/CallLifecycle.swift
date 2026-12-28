@@ -5,10 +5,21 @@ import Foundation
 final class CallInputMonitor {
     private let lock = NSLock()
     private var lastSample = ProcessInfo.processInfo.systemUptime
+    private var brought = 0, used = 0
+
+    /// The call’s sound runs from now on.
+    func begins(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        lock.withLock { lastSample = max(lastSample,now) }
+    }
+
+    /// iOS brought something from the microphone, whether or not it could be used.
+    func heard() { lock.withLock { brought += 1 } }
 
     func sample(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        lock.withLock { lastSample = now }
+        lock.withLock { lastSample = now; used += 1 }
     }
+
+    var counts: (brought: Int, used: Int) { lock.withLock { (brought,used) } }
 
     func stalled(at now: TimeInterval) -> Bool {
         lock.withLock { now - lastSample > 2.5 }
