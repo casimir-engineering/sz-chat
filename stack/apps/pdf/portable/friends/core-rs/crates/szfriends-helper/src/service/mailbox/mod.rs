@@ -409,6 +409,20 @@ impl Mailbox {
     pub(super) fn takes_mail(&self) -> bool {
         self.generation.is_some() && self.registered
     }
+    /// What was written to `conversation`, `age` seconds ago or before, and nobody has: oldest first, and no files.
+    /// Nothing when none of it is from the last hour.
+    pub(super) fn recent(&self, store: &Store, conversation: &str, age: f64) -> Vec<OutboxEntry> {
+        let now = unix_now();
+        let sql = "SELECT EXISTS(SELECT 1 FROM outbox WHERE conversation_id=?1 AND state IN (0,1,2) AND kind IN (1,5,6)
+                   AND queued_at BETWEEN ?2 AND ?3)";
+        let any = store.connection().query_row(sql, rusqlite::params![conversation, now - 3600.0, now - age], |r| r.get(0));
+        if !any.unwrap_or(false) {
+            return Vec::new();
+        }
+        let waiting = for_mailbox(store.connection(), conversation, now - age).unwrap_or_default();
+        let new = waiting.into_iter().rev().filter(|id| !self.rechecks.contains_key(id) && !self.tried(id));
+        new.filter_map(|id| store.outbox_entry(&id).ok().flatten()).filter(|e| e.kind != OutboxKind::Offer).take(16).collect()
+    }
     /// A message that a live session does not confirm.
     pub(super) fn also_send(&mut self, state: &State, person: &Person, entry: OutboxEntry) {
         let Some(root) = person.identity_key.filter(|_| trusted(person)) else { return };
