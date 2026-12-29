@@ -315,6 +315,15 @@ struct AppUpdateSettings: View {
     #endif
     @ObservedObject var updates: AppUpdates
     init(updates: AppUpdates? = nil) { self.updates = updates ?? .shared }
+    /// What the version brings that can be installed now.
+    private var offered: (title: String, lines: [String])? {
+        #if SZ_ADHOC
+        guard let next = updates.upgrade, !next.lines.isEmpty else { return nil }
+        return (next.label,next.lines)
+        #else
+        return nil
+        #endif
+    }
     var body: some View {
         List {
             Section {
@@ -367,6 +376,7 @@ struct AppUpdateSettings: View {
                 case .development: Words("New versions of this build are installed from your Mac. Don’t delete SZ Chat first: that deletes your chats.")
                 }
             }
+            WhatsNew.List(version:updates.version,offered:offered)
         }
         #if SZ_ADHOC
         .onDisappear { handoff?.cancel() }

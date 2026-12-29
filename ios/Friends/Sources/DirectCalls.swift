@@ -64,7 +64,9 @@ final class DirectCalls: ObservableObject {
     private var soundSince: TimeInterval = 0
     /// How often the sound didn’t start since it last ran, and since when.
     private var failures = 0
-    private var failing: TimeInterval?
+    private var failing: TimeInterval? { didSet { if failing == nil { failingListen = nil } } }
+    /// The same for listening only.
+    private var failingListen: TimeInterval?
     /// Nothing brings the microphone back: only the friend is heard, and it is tried again now and then.
     private var microphoneLost = false
     private var microphonePause: TimeInterval = 10
@@ -430,17 +432,19 @@ final class DirectCalls: ObservableObject {
             let now = ProcessInfo.processInfo.systemUptime, since = failing ?? now
             failing = since
             // While something is being plugged in, nothing may start for a few seconds.
-            // Listening only is the last way, and gets its turn however slow the others were.
-            guard now - since < 10 || stream.way != .listen else { endSilent(); return }
+            // Listening only is the last way. It gets its turn after 10 seconds, and 5 of its own.
+            if stream.way == .listen, failingListen == nil { failingListen = now }
+            guard now - since < 10 || now - (failingListen ?? now) < 5 else { endSilent(); return }
             failures += 1
-            if microphoneLost && stream.way != .listen {
-                // Only a new try of the microphone. The friend is to be heard again at once.
+            let wait = [0.3,0.6,1,2][min(failures,4) - 1]
+            if (microphoneLost || now + wait - since >= 10) && stream.way != .listen {
+                // Without the microphone, but the friend is to be heard again.
                 soundWay = .listen
                 restartAudio()
                 return
             }
             if failures % 2 == 0 { nextWay() }
-            restartAudio(after:[0.3,0.6,1,2][min(failures,4) - 1])
+            restartAudio(after:wait)
         }
     }
 

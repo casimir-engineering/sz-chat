@@ -155,6 +155,7 @@ struct SettingsEntry: Identifiable {
     page(.updates,"App updates","version build new upgrade install about")
     row(.updates,["App updates"],"Update now","version new install upgrade",when:updates.offersInstall)
     row(.updates,["App updates"],"Check for updates","version new upgrade",when:updates.offersCheck)
+    row(.updates,["App updates"],"What’s new","changes changed notes version history repaired fixed calls",when:!WhatsNew.versions.isEmpty)
 
     if core.supportsTranslation {
         let path = ["Translation"], state = translation.state, on = state.flag("on"), router = state.text("engine") == "openrouter"

@@ -13,8 +13,11 @@ struct AdHocRelease: Codable, Equatable {
     let size: Int
     let sha256: String
     let expires: Int64
+    /// What it brings, a line each. Not every version says so.
+    var notes: String?
 
     var label: String { "\(version) (\(build))" }
+    var lines: [String] { (notes ?? "").split(separator:"\n").map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty } }
     func valid(at now: Date) -> Bool { TimeInterval(expires) > now.timeIntervalSince1970 }
 
     private struct Envelope: Decodable {
@@ -41,7 +44,8 @@ struct AdHocRelease: Codable, Equatable {
         guard item.schema == 1, item.bundle == "app.shenzhen.messenger", item.platform == "ios-adhoc",
               (1...2147483647).contains(item.build), (1...268435456).contains(item.size), hex(item.sha256),
               item.version.utf8.count <= 64, item.version.range(of: #"\A[0-9]+(\.[0-9]+){0,2}\z"#,
-                                                               options: .regularExpression) != nil else {
+                                                               options: .regularExpression) != nil,
+              (item.notes ?? "").unicodeScalars.count <= 1000 else {
             throw URLError(.cannotParseResponse)
         }
         return item

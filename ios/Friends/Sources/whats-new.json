@@ -1,0 +1,99 @@
+[
+ {
+  "build": 100,
+  "day": "2026-12-29",
+  "lines": [
+   "The page App updates now shows what’s new in each version.",
+   "If the microphone can’t be started during a call, you now hear your friend again after about 10 seconds.",
+   "More Chinese addresses in messages open in maps, with building, floor and room."
+  ]
+ },
+ {
+  "build": 99,
+  "day": "2026-12-29",
+  "lines": [
+   "Long Chinese addresses in messages now open in maps as a whole."
+  ]
+ },
+ {
+  "build": 98,
+  "day": "2026-12-29",
+  "lines": [
+   "Addresses and coordinates in messages are now links: tap one to open it in maps, or hold it to copy it.",
+   "For any other place, such as “Coco Park”: hold the message, choose Copy part, select the name and tap Open in maps."
+  ]
+ },
+ {
+  "build": 97,
+  "day": "2026-12-29",
+  "lines": [
+   "Settings has a search: type a word, tap a result, and you are at the right place.",
+   "When a message can’t be sent yet, a line above the message field tells you what it is waiting for."
+  ]
+ },
+ {
+  "build": 96,
+  "day": "2026-12-29",
+  "lines": [
+   "If the microphone can’t be started during a call, you hear your friend again sooner.",
+   "Linked chats: messages you wrote in the other app now show a tick, too.",
+   "Linked chats: a photo or file you send shows its tick only once it has been sent.",
+   "Linked chats: a line at the top tells you when older messages aren’t here yet."
+  ]
+ },
+ {
+  "build": 95,
+  "day": "2026-12-28",
+  "lines": [
+   "Repaired: calls that ended by themselves with “The microphone stopped responding”.",
+   "If the microphone fails during a call, you still hear your friend, and SZ Chat keeps trying to get it back."
+  ]
+ },
+ {
+  "build": 94,
+  "day": "2026-12-28",
+  "lines": [
+   "When you leave SZ Chat during a call, your voice is sent more evenly."
+  ]
+ },
+ {
+  "build": 93,
+  "day": "2026-12-28",
+  "lines": [
+   "Repaired: messages that arrived while SZ Chat was in the background, but without a notification."
+  ]
+ },
+ {
+  "build": 92,
+  "day": "2026-12-28",
+  "lines": [
+   "A call moves to a better connection by itself when there is one, for example from Bluetooth to Wi-Fi.",
+   "In a video call, the picture gets sharp faster, at the start and after the connection was gone for a moment.",
+   "Both work best when your friend has the newest SZ Chat too."
+  ]
+ },
+ {
+  "build": 91,
+  "day": "2026-12-28",
+  "lines": [
+   "Calls recover better when your connection changes, for example when you leave Wi-Fi. For this, your friend needs the newest SZ Chat too."
+  ]
+ },
+ {
+  "build": 90,
+  "day": "2026-12-28",
+  "lines": [
+   "Stickers, photos and voice messages get through more reliably, and a message you write after them no longer waits for them.",
+   "Video calls look sharper and move more smoothly on a good connection.",
+   "When the connection drops for a moment during a video call, your camera stays on and the picture comes back by itself.",
+   "If your friend's device can't show your video, SZ Chat now tells you and turns your camera off. The voice call goes on."
+  ]
+ },
+ {
+  "build": 89,
+  "day": "2026-12-27",
+  "lines": [
+   "In a video call, others now see your camera picture upright, however you hold the iPhone."
+  ]
+ }
+]
