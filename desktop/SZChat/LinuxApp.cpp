@@ -270,7 +270,7 @@ bool handOver(bool quiet) {
 		const auto link = askedLink();
 		// With this the desktop lets the window come forward.
 		const auto token = qgetenv("XDG_ACTIVATION_TOKEN").toPercentEncoding();
-		socket.write((link.isEmpty() ? QByteArray("show") : "open " + link.toUtf8().toPercentEncoding("%:/?&=.,-_~+")) + ' ' + token + '\n');
+		socket.write((link.isEmpty() ? QByteArray("show") : "open " + link.toUtf8().toBase64()) + ' ' + token + '\n');
 		socket.waitForBytesWritten(1000);
 		socket.waitForDisconnected(1000);
 	}
@@ -320,9 +320,9 @@ void install(ChatWindow *window) {
 					const auto token = QByteArray::fromPercentEncoding(words.size() > 1 ? words.last() : QByteArray());
 					if (words[0] == "open" && words.size() == 3) {
 						if (!token.isEmpty()) qputenv("XDG_ACTIVATION_TOKEN", token);
-						window->useCode(QString::fromUtf8(words[1]));
+						window->useCode(QString::fromUtf8(QByteArray::fromBase64(words[1])));
 					} else if (words[0] == "open" && words.size() == 2) {
-						window->useCode(QString::fromUtf8(words[1]));
+						window->useCode(QString::fromUtf8(QByteArray::fromBase64(words[1])));
 					} else if (words[0] == "show") {
 						if (!token.isEmpty()) qputenv("XDG_ACTIVATION_TOKEN", token);
 						window->reopen();
