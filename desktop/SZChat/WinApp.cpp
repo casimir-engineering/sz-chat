@@ -133,6 +133,12 @@ QString askedLink() {
 	return at > 0 ? words.value(at + 1) : QString();
 }
 
+// A link comes from anywhere, so nothing in it may end the program.
+bool askedToQuit() {
+	const auto words = QCoreApplication::arguments();
+	return words.contains(u"--quit"_q) && !words.contains(u"--open"_q);
+}
+
 // So that a browser hands over the links of linked apps. Written at every start: the program may be in another place now.
 void takeLinks() {
 #ifndef SZCHAT_LOCAL_ONLY
@@ -217,13 +223,13 @@ bool handOver(bool quiet) {
 	auto socket = QLocalSocket();
 	socket.connectToServer(serverName());
 	if (!socket.waitForConnected(500)) {
-		if (QCoreApplication::arguments().contains(u"--quit"_q)) return true;
+		if (askedToQuit()) return true;
 		Server = new QLocalServer(qApp);
 		Server->setSocketOptions(QLocalServer::UserAccessOption);
 		Server->listen(serverName());
 		return false;
 	}
-	if (QCoreApplication::arguments().contains(u"--quit"_q)) {
+	if (askedToQuit()) {
 		// From the installer, before it replaces this version. The other SZ Chat saves and leaves.
 		socket.write("quit\n");
 		socket.waitForBytesWritten(1000);

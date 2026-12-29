@@ -367,7 +367,10 @@ void ChatWindow::State::useCode(const QString &text) {
 // SZ Chat may just be starting, or something else may be open that has to be answered first.
 void ChatWindow::State::useLater(const QString &text) {
 	codeSeen.text = text;
-	if (codeSeen.since.elapsed() > 60000) return codeSeen.text.clear();
+	if (codeSeen.since.elapsed() > 60000) {
+		codeSeen.text.clear();
+		return notify(tr("Couldn’t open the link. Try it again."));
+	}
 	if (!online || inbox.isEmpty() || dialog || QApplication::activeModalWidget()) return codeSeen.again.start(200);
 	codeSeen.text.clear();
 	useCodes({ { text, {}, {} } }, false, {});

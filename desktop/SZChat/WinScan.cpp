@@ -248,7 +248,16 @@ void capture(QWidget *window, std::function<void(Taken, QByteArray)> done) {
 			finish(Taken::No, {});
 		});
 	});
-	ShellExecuteW(nullptr, L"open", L"ms-screenclip:", nullptr, nullptr, SW_SHOWNORMAL);
+	// A picture that is copied much later is meant for something else.
+	QTimer::singleShot(60000, waiting, [=] {
+		if (*over) return;
+		*over = true;
+		finish(Taken::No, {});
+	});
+	if (INT_PTR(ShellExecuteW(nullptr, L"open", L"ms-screenclip:", nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
+		*over = true;
+		finish(Taken::Missing, {});
+	}
 }
 
 // Stays on this computer: not in the clipboard history, nor on the person's other computers.
