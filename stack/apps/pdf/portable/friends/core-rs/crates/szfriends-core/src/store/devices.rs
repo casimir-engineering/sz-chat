@@ -2,6 +2,7 @@
 //! verified before it is kept and only replaced by a superset of its links, with every device indexed by its key in
 //! the same transaction, so the index never disagrees with the chain beside it.
 
+use crate::store::often::Often;
 use rusqlite::{params, Connection, OptionalExtension};
 use szfriends_identity::chain::{ChainError, DeviceChain, DeviceState};
 use szfriends_identity::Identity;
@@ -42,8 +43,8 @@ fn chain_error(error: ChainError) -> StoreError {
 fn stored_chain(conn: &Connection, clause: &str, bind: Option<&[u8]>) -> Result<Option<(Vec<u8>, bool)>> {
     let sql = format!("SELECT chain, own FROM device_chains {clause}");
     let row = match bind {
-        Some(bind) => conn.query_row(&sql, [bind], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? == 1))),
-        None => conn.query_row(&sql, [], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? == 1))),
+        Some(bind) => conn.often(&sql, [bind], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? == 1))),
+        None => conn.often(&sql, [], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? == 1))),
     };
     Ok(row.optional()?)
 }
@@ -54,7 +55,7 @@ fn write_chain(conn: &Connection, chain: &DeviceChain, own: bool) -> Result<()> 
     let root = chain.root_key().to_vec();
     for device in chain.devices() {
         let other: Option<Vec<u8>> = conn
-            .query_row(
+            .often(
                 "SELECT root_pk FROM chain_devices WHERE device_pk = ?1 AND root_pk <> ?2",
                 params![device.device_key.to_vec(), root],
                 |r| r.get(0),
@@ -160,7 +161,7 @@ fn merge_into(
 /// A chain of the same root and genesis from one of our devices, or one this device built: stored as the union.
 pub fn merge_own_chain(conn: &Connection, chain: &DeviceChain) -> Result<ChainMerge> {
     let own_root: Option<Vec<u8>> =
-        conn.query_row("SELECT root_pk FROM device_chains WHERE own = 1", [], |r| r.get(0)).optional()?;
+        conn.often("SELECT root_pk FROM device_chains WHERE own = 1", [], |r| r.get(0)).optional()?;
     if own_root.as_deref() != Some(chain.root_key().as_slice()) {
         return Err(StoreError::Invalid("not this person's chain"));
     }
@@ -171,7 +172,7 @@ pub fn merge_own_chain(conn: &Connection, chain: &DeviceChain) -> Result<ChainMe
 /// verifies from that root, and its genesis is the one already kept.
 pub fn merge_friend_chain(conn: &Connection, data: &[u8], root: &[u8; 32]) -> Result<ChainMerge> {
     let known: i64 =
-        conn.query_row("SELECT count(*) FROM friends WHERE identity_pk = ?1", [root.to_vec()], |r| r.get(0))?;
+        conn.often("SELECT count(*) FROM friends WHERE identity_pk = ?1", [root.to_vec()], |r| r.get(0))?;
     if known == 0 {
         return Err(StoreError::NotFound);
     }
@@ -208,7 +209,7 @@ pub fn rekey_conversation(conn: &Connection, conversation: &str, device: &[u8; 3
         return Err(StoreError::Invalid("a chain that does not name this device"));
     };
     atomically(conn, |conn| {
-        let count = |sql: &str, binds: &[&dyn rusqlite::ToSql]| conn.query_row(sql, binds, |r| r.get::<_, i64>(0));
+        let count = |sql: &str, binds: &[&dyn rusqlite::ToSql]| conn.often(sql, binds, |r| r.get::<_, i64>(0));
         let mine = count(
             "SELECT count(*) FROM friends WHERE conversation_id = ?1 AND identity_pk = ?2",
             &[&conversation, &device.to_vec()],
@@ -239,7 +240,7 @@ fn key(bytes: Vec<u8>) -> [u8; 32] {
 pub fn root_for_device(conn: &Connection, device: &[u8; 32]) -> Result<Option<[u8; 32]>> {
     super::memo::kept(conn, "root_for_device", device, || {
         let root: Option<Vec<u8>> = conn
-            .query_row("SELECT root_pk FROM chain_devices WHERE device_pk = ?1 AND state = 1", [device.to_vec()], |r| {
+            .often("SELECT root_pk FROM chain_devices WHERE device_pk = ?1 AND state = 1", [device.to_vec()], |r| {
                 r.get(0)
             })
             .optional()?;
@@ -249,7 +250,7 @@ pub fn root_for_device(conn: &Connection, device: &[u8; 32]) -> Result<Option<[u
 
 pub fn is_revoked_device(conn: &Connection, device: &[u8; 32]) -> Result<bool> {
     super::memo::kept(conn, "is_revoked_device", device, || {
-        let count: i64 = conn.query_row(
+        let count: i64 = conn.often(
             "SELECT count(*) FROM chain_devices WHERE device_pk = ?1 AND state = 2",
             [device.to_vec()],
             |r| r.get(0),
@@ -260,7 +261,7 @@ pub fn is_revoked_device(conn: &Connection, device: &[u8; 32]) -> Result<bool> {
 
 pub fn static_key_for_device(conn: &Connection, device: &[u8; 32], root: &[u8; 32]) -> Result<Option<[u8; 32]>> {
     let value: Option<Vec<u8>> = conn
-        .query_row(
+        .often(
             "SELECT static_pk FROM chain_devices WHERE device_pk = ?1 AND root_pk = ?2 AND state = 1",
             [device.to_vec(), root.to_vec()],
             |r| r.get(0),
@@ -271,7 +272,7 @@ pub fn static_key_for_device(conn: &Connection, device: &[u8; 32], root: &[u8; 3
 
 /// Every device of a kept chain: authorized first, the first device before the others, then by when added.
 pub fn devices_of_root(conn: &Connection, root: &[u8; 32]) -> Result<Vec<DeviceRecord>> {
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare_cached(
         "SELECT root_pk, device_pk, static_pk, name, system, state, added_at, revoked_at, last_seen_at \
          FROM chain_devices WHERE root_pk = ?1 ORDER BY state <> 1, device_pk <> root_pk, added_at, device_pk",
     )?;

@@ -69,9 +69,10 @@ QString mask(QString text, int from, int to) {
 
 QList<Link> links(const QString &text) {
 	static const auto known = QRegularExpression(
-		// As on the phone: Chinese text often follows a link without a space, so a link ends at the first Chinese sign.
+		// Chinese text often stands around a link without a space: a link ends at the first Chinese sign,
+		// and a full address may start right after one. A bare name may not: “海报v2.ai” is no website.
 		// A mail address is tried once from its first sign and a website has 20 parts at most, or long texts would take seconds.
-		QString(u"(?<![\\p{L}\\p{N}@./_-])(?:(?:https?://|www\\.)%1+|szchat://[!-~]+|"
+		QString(u"(?<!(?!\\p{Han})[\\p{L}\\p{N}@./_-])(?:https?://|www\\.)%1+|(?<![\\p{L}\\p{N}@./_-])(?:szchat://[!-~]+|"
 			"(?<![%+])[a-z0-9._%+-]+@(?:[a-z0-9-]+\\.)+[a-z]{2,}|"
 			"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.){1,20}(?:com|cn|org|net|io|dev|app|ai|inc|co|me|hk|fr|de|eu|uk|us)(?![a-z0-9.-]*[a-z0-9@])(?:[/?#]%1*)?)"_s)
 			.replace(u"%1"_s, u"[^\\s<>\"\\x{AB}\\x{BB}\\p{Han}\\x{3000}-\\x{303F}\\x{FF00}-\\x{FFEF}\\x{2018}-\\x{201F}]"_s),
@@ -93,7 +94,8 @@ QList<Link> links(const QString &text) {
 			else if (!u".,;:!?'*…"_s.contains(last)) break;
 		}
 		words.truncate(size);
-		const auto mail = !words.contains(u'/') && words.contains(u'@');
+		const auto at = words.indexOf(u'@');
+		const auto mail = at > 0 && std::none_of(words.begin(), words.begin() + at, [](QChar c) { return u"/?#:"_s.contains(c); });
 		const auto address = QUrl(words.contains(u"://"_s) ? words : (mail ? u"mailto:"_s : u"https://"_s) + words);
 		if (words.size() < 4 || !address.isValid() || (!mail && address.host().isEmpty())) continue;
 		result.append({ int(match.capturedStart()), int(words.size()), address });

@@ -191,7 +191,7 @@ pub(super) fn result(c: &Connection, app: &str, id: &str, status: &str, add: &Va
 }
 
 fn known(c: &Connection) -> bool {
-    exists(c, "SELECT 1 FROM sqlite_master WHERE name='szp_adds'", []).unwrap_or(false)
+    szfriends_core::store::often::there(c, "szp_adds")
 }
 
 // The page.

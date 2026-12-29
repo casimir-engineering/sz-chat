@@ -20,9 +20,10 @@ mod person;
 pub(super) mod shelf;
 pub(super) mod storage;
 
+use szfriends_core::store::often::Often;
 use super::{hex, intents::Answer, State};
 pub(super) use connect::{pass, put_away, resume, silent, Connects};
-use rusqlite::{params, Connection, OptionalExtension, Statement};
+use rusqlite::{params, CachedStatement, Connection, OptionalExtension, Statement};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use szfriends_core::{
@@ -197,7 +198,7 @@ fn counted(tables: &[&str]) -> String {
 }
 const CHANGED: &str = "UPDATE szp_rev SET n=n+1";
 fn revision(c: &Connection) -> Result<i64> {
-    c.query_row("SELECT n FROM szp_rev", [], |r| r.get(0)).map_err(internal)
+    c.often("SELECT n FROM szp_rev", [], |r| r.get(0)).map_err(internal)
 }
 
 /// A linked app `a` of friend `f` that has sent something for its tab: a conversation, a message, its contacts, or its offer
@@ -207,23 +208,42 @@ const USABLE: &str = "f.relation=2 AND f.key_change_pending=0
   OR EXISTS(SELECT 1 FROM szp_threads WHERE app=a.app AND outgoing=0)
   OR EXISTS(SELECT 1 FROM szp_members WHERE app=a.app AND thread='contacts')
   OR EXISTS(SELECT 1 FROM szp_imports WHERE app=a.app))";
-const CONVERSATIONS: &str = "SELECT thread FROM (SELECT thread FROM szp_items WHERE app=?1 AND kind=0 AND outgoing=0
+/// From one chat to the next, not over every message.
+const CONVERSATIONS: &str = "SELECT thread FROM (SELECT thread FROM (
+ WITH RECURSIVE n(thread) AS (SELECT min(thread) FROM szp_items WHERE app=?1
+  UNION ALL SELECT (SELECT min(thread) FROM szp_items WHERE app=?1 AND thread>n.thread) FROM n WHERE n.thread IS NOT NULL)
+ SELECT thread FROM n WHERE thread IS NOT NULL
+  AND EXISTS(SELECT 1 FROM szp_items i WHERE i.app=?1 AND i.thread=n.thread AND i.kind=0 AND i.outgoing=0))
  UNION SELECT thread FROM szp_threads WHERE app=?1 AND outgoing=0) t
  WHERE NOT EXISTS(SELECT 1 FROM szp_chats h WHERE h.app=?1 AND h.thread=t.thread AND h.hidden=1)";
 
 fn exists(c: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<bool> {
-    c.query_row(&format!("SELECT EXISTS({sql})"), args, |r| r.get(0)).map_err(internal)
+    c.often(&format!("SELECT EXISTS({sql})"), args, |r| r.get(0)).map_err(internal)
 }
 
 pub(super) fn sync(c: &Connection) -> Result<()> {
+    // Once on a connection is enough: nothing takes the tables away while it is open.
+    let ready = needs::read(c)?;
+    if ready && !exists(c, "SELECT 1 FROM szp_pending", [])? {
+        return Ok(());
+    }
     let tx = c.unchecked_transaction().map_err(internal)?;
+    if !ready {
+        prepare(&tx)?;
+    }
+    take_pending(&tx)?;
+    tx.commit().map_err(internal)
+}
+
+/// The tables of this version, made or brought up to date.
+fn prepare(tx: &Connection) -> Result<()> {
     if !tx
-        .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='szp_pending')", [], |r| r.get::<_, bool>(0))
+        .often("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='szp_pending')", [], |r| r.get::<_, bool>(0))
         .map_err(internal)?
     {
         tx.execute_batch(SCHEMA).map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_threads'", [])? {
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_threads'", [])? {
         tx.execute_batch(UPGRADE).map_err(internal)?;
         // What an earlier version read without knowing these fields is read again.
         let again = linked::carries(&[
@@ -236,111 +256,115 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_rev'", [])? {
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_rev'", [])? {
         tx.execute_batch(&revision_schema()).map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_chats'", [])? {
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_chats'", [])? {
         let tables = ["szp_chats", "szp_members", "szp_reactions", "szp_requests", "szp_actions", "szp_media"];
         tx.execute_batch(&(CHATS.to_owned() + &counted(&tables))).map_err(internal)?;
         let again = linked::carries(more::NEWER);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_members' AND instr(sql,'username')>0", [])? {
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_members' AND instr(sql,'username')>0", [])? {
         tx.execute_batch(PEOPLE).map_err(internal)?;
         let again = linked::carries(more::NEWEST);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_apps' AND instr(sql,'scheme')>0", [])? {
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_apps' AND instr(sql,'scheme')>0", [])? {
         tx.execute_batch(CARDS).map_err(internal)?;
         let again = linked::carries(more::CARDS);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_apps' AND instr(sql,'contact_code')>0", [])? {
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_apps' AND instr(sql,'contact_code')>0", [])? {
         tx.execute_batch(CODE).map_err(internal)?;
         let again = linked::carries(more::CODE);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_members' AND instr(sql,'start INTEGER')>0", [])? {
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_members' AND instr(sql,'start INTEGER')>0", [])? {
         tx.execute_batch(contacts::START).map_err(internal)?;
         let again = linked::carries(&["\"start\":true"]);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_needs'", [])? {
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_needs'", [])? {
         tx.execute_batch(&(needs::SCHEMA.to_owned() + &counted(&["szp_needs"]))).map_err(internal)?;
         let again = linked::carries(needs::CARRIED);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_waits'", [])? {
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_waits'", [])? {
         tx.execute_batch(coming::SCHEMA).map_err(internal)?;
         let again = linked::carries(more::COMING);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_ends'", [])? {
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_ends'", [])? {
         tx.execute_batch(ends::SCHEMA).map_err(internal)?;
         let again = linked::carries(ends::CARRIED);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_adds'", [])? {
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_adds'", [])? {
         tx.execute_batch(&(adding::SCHEMA.to_owned() + &counted(&["szp_adds"]))).map_err(internal)?;
         let again = linked::carries(adding::CARRIED);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_apps' AND instr(sql,'no_ai')>0", [])? {
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_apps' AND instr(sql,'no_ai')>0", [])? {
         tx.execute_batch(NO_AI).map_err(internal)?;
         let again = linked::carries(more::AI);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM meta WHERE key='szp.styles'", [])? {
+    if !exists(tx, "SELECT 1 FROM meta WHERE key='szp.styles'", [])? {
         tx.execute("INSERT INTO meta(key,value) VALUES('szp.styles','1')", []).map_err(internal)?;
         let again = linked::carries(more::STYLES);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM meta WHERE key='szp.translated'", [])? {
+    if !exists(tx, "SELECT 1 FROM meta WHERE key='szp.translated'", [])? {
         tx.execute("INSERT INTO meta(key,value) VALUES('szp.translated','1')", []).map_err(internal)?;
         let again = linked::carries(more::TRANSLATED);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_imports'", [])? {
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_imports'", [])? {
         tx.execute_batch(&(importing::SCHEMA.to_owned() + &counted(&["szp_imports"]))).map_err(internal)?;
         let again = linked::carries(importing::CARRIED);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
     // Before this, only the app's own list said whom one can write to first, not a group.
-    if !exists(&tx, "SELECT 1 FROM meta WHERE key='szp.group_start'", [])? {
+    if !exists(tx, "SELECT 1 FROM meta WHERE key='szp.group_start'", [])? {
         tx.execute("INSERT INTO meta(key,value) VALUES('szp.group_start','1')", []).map_err(internal)?;
         let again = linked::carries(&["\"start\":true"]);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
     // Until when a message can be taken back there; versions before this one offer it nowhere in such a chat.
-    if !exists(&tx, "SELECT 1 FROM meta WHERE key='szp.recall_ms'", [])? {
+    if !exists(tx, "SELECT 1 FROM meta WHERE key='szp.recall_ms'", [])? {
         tx.execute("INSERT INTO meta(key,value) VALUES('szp.recall_ms','1')", []).map_err(internal)?;
         let again = linked::carries(more::RECALL);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
-    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_failed'", [])? {
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_failed'", [])? {
         tx.execute_batch(more::FAILED).map_err(internal)?;
     }
-    needs::again(&tx)?;
-    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM szp_pending)", [], |r| r.get::<_, bool>(0)).map_err(internal)? {
-        return tx.commit().map_err(internal);
+    needs::again(tx)
+}
+
+/// What came in since is put where it belongs.
+fn take_pending(tx: &Connection) -> Result<()> {
+    if !exists(tx, "SELECT 1 FROM szp_pending", [])? {
+        return Ok(());
     }
     {
-        let mut q=tx.prepare("SELECT m.seq,m.conversation_id,m.direction,m.body FROM szp_pending p JOIN messages m ON m.seq=p.seq ORDER BY p.seq").map_err(internal)?;
+        let mut q=tx.prepare_cached("SELECT m.seq,m.conversation_id,m.direction,m.body FROM szp_pending p JOIN messages m ON m.seq=p.seq ORDER BY p.seq").map_err(internal)?;
         let mut rows = q.query([]).map_err(internal)?;
         while let Some(r) = rows.next().map_err(internal)? {
             let body: String = r.get(3).map_err(internal)?;
@@ -355,15 +379,14 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
             let seq = r.get(0).map_err(internal)?;
             let peer: String = r.get(1).map_err(internal)?;
             let outgoing = r.get(2).map_err(internal)?;
-            if more::take(&tx, seq, &peer, outgoing, &data)? {
+            if more::take(tx, seq, &peer, outgoing, &data)? {
                 continue;
             }
             let Ok(item) = Item::parse(&data) else { continue };
-            item.insert(&tx, seq, &peer, outgoing)?;
+            item.insert(tx, seq, &peer, outgoing)?;
         }
     }
-    tx.execute("DELETE FROM szp_pending", []).map_err(internal)?;
-    tx.commit().map_err(internal)
+    tx.execute("DELETE FROM szp_pending", []).map_err(internal).map(drop)
 }
 
 const EVENT: i32 = 0;
@@ -602,7 +625,7 @@ impl<'a> Item<'a> {
     /// What was written here stands below all that is there until the app says where it belongs (`settled`).
     fn below(&self, c: &Connection, app: &str) -> Result<i64> {
         let newest = "SELECT coalesce(max(ts),0) FROM szp_items WHERE app=?1 AND thread=?2 AND kind=outgoing";
-        let newest: i64 = c.query_row(newest, params![app, self.thread], |r| r.get(0)).map_err(internal)?;
+        let newest: i64 = c.often(newest, params![app, self.thread], |r| r.get(0)).map_err(internal)?;
         // Not one of long ago that another device tells of.
         Ok(if now() - self.ts < 60_000 { self.ts.max(newest + 1) } else { self.ts })
     }
@@ -676,7 +699,7 @@ impl<'a> Item<'a> {
                 )
                 .map_err(internal)?;
                 let (before, body, rev): (String, String, i64) = c
-                    .query_row(&format!("SELECT extra,body,rev {reply}"), params![app, self.thread, self.event], |r| {
+                    .often(&format!("SELECT extra,body,rev {reply}"), params![app, self.thread, self.event], |r| {
                         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                     })
                     .map_err(internal)?;
@@ -705,7 +728,7 @@ impl<'a> Item<'a> {
         let gone = serde_json::from_str::<Value>(&self.extra).is_ok_and(|extra| extra["recalled"] == true);
         let mut extra = self.extra.clone();
         let before: Option<(String, String)> = c
-            .query_row(
+            .often(
                 "SELECT extra,body FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=?3 AND event=?4",
                 params![app, self.thread, outgoing, self.event],
                 |r| Ok((r.get(0)?, r.get(1)?)),
@@ -753,7 +776,7 @@ impl<'a> Item<'a> {
         let args = params![app, self.thread, self.event];
         let own = "FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0 AND mine=1 AND twin=?3";
         let found: Option<(String, String, String, i64, String, i64)> = c
-            .query_row(&format!("SELECT event,body,search,rev,extra,ts {own}"), args, |r| {
+            .often(&format!("SELECT event,body,search,rev,extra,ts {own}"), args, |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
             })
             .optional()
@@ -778,7 +801,7 @@ fn app_id(peer: &str, source: &str) -> String {
 
 fn apps(state: &State, strings: &Strings) -> Answer {
     let mut q = state.store.connection()
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT a.app,a.peer,a.source,a.name,a.linked,
         (SELECT count(*) FROM (SELECT thread FROM szp_items WHERE app=a.app AND kind=0 AND outgoing=0
           UNION SELECT thread FROM szp_threads WHERE app=a.app AND outgoing=0)),
@@ -824,14 +847,14 @@ struct Head {
 
 /// The reads behind one conversation's row, prepared once for a whole list.
 struct Threads<'c> {
-    record: Statement<'c>,
-    event: Statement<'c>,
-    newest: Statement<'c>,
-    unread: Statement<'c>,
+    record: CachedStatement<'c>,
+    event: CachedStatement<'c>,
+    newest: CachedStatement<'c>,
+    unread: CachedStatement<'c>,
 }
 impl<'c> Threads<'c> {
     fn new(c: &'c Connection) -> Result<Self> {
-        let prepare = |sql| c.prepare(sql).map_err(internal);
+        let prepare = |sql| c.prepare_cached(sql).map_err(internal);
         Ok(Self {
             record: prepare(
                 "SELECT title,event,replyable,grp FROM szp_threads WHERE app=?1 AND thread=?2 AND outgoing=0",
@@ -903,7 +926,7 @@ impl<'c> Threads<'c> {
 fn threads(c: &Connection, app: &str, req: &Value) -> Answer {
     let term = query(req)?;
     let offset = req["offset"].as_i64().unwrap_or(0).max(0) as usize;
-    let mut q = c.prepare(CONVERSATIONS).map_err(internal)?;
+    let mut q = c.prepare_cached(CONVERSATIONS).map_err(internal)?;
     let names: Vec<String> =
         q.query_map([app], |r| r.get(0)).map_err(internal)?.collect::<rusqlite::Result<_>>().map_err(internal)?;
     let mut read = Threads::new(c)?;
@@ -926,8 +949,8 @@ fn linked_ref<'r>(find: &mut Statement, id: &'r str) -> Result<Option<(&'r str, 
     let row = find.query_row([app], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(internal)?;
     Ok(row.map(|(source, name)| (app, thread, source, name)))
 }
-fn linked_app(c: &Connection) -> Result<Statement<'_>> {
-    c.prepare(&format!(
+fn linked_app(c: &Connection) -> Result<CachedStatement<'_>> {
+    c.prepare_cached(&format!(
         "SELECT a.source,a.name FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer
         WHERE a.app=?1 AND a.linked=1 AND {USABLE}"
     ))
@@ -979,13 +1002,13 @@ fn history(c: &Connection, app: &str, thread: &str, req: &Value, head: &Head) ->
     let before = req["before"].as_i64().unwrap_or(0);
     // Messages are placed by their time. `before` names one by its seq.
     let place: Option<i64> = c
-        .query_row("SELECT ts FROM szp_items WHERE seq=?1 AND app=?2 AND thread=?3", params![before, app, thread], |r| {
+        .often("SELECT ts FROM szp_items WHERE seq=?1 AND app=?2 AND thread=?3", params![before, app, thread], |r| {
             r.get(0)
         })
         .optional()
         .map_err(internal)?;
     let mut q = c
-        .prepare(
+        .prepare_cached(
             "SELECT i.seq,i.event,i.sender,i.body,i.ts,i.outgoing OR i.mine,
        CASE WHEN i.mine THEN '' WHEN i.outgoing=0 THEN 'received' WHEN i.twin<>'' THEN 'sent' ELSE COALESCE(
        (SELECT status FROM szp_items WHERE app=i.app AND thread=i.thread AND event=i.event AND target=i.target
@@ -1020,7 +1043,7 @@ fn requests(state: &State, req: &Value) -> Answer {
     apart::gives(c, peer);
     let source = ident(req, "source")?;
     let mut q = c
-        .prepare(
+        .prepare_cached(
             "SELECT i.thread,i.target,i.event,i.body,i.ts,i.extra,i.seq FROM szp_items i
        JOIN szp_apps a ON a.app=i.app JOIN friends f ON f.conversation_id=a.peer
        LEFT JOIN szp_items e ON e.app=i.app AND e.thread=i.thread AND e.event=i.target AND e.kind=0 AND e.outgoing=1
@@ -1067,7 +1090,7 @@ fn requests(state: &State, req: &Value) -> Answer {
         items.push((r.get::<_, i64>(6).map_err(internal)?, one));
     }
     let mut q = c
-        .prepare(
+        .prepare_cached(
             "SELECT x.thread,x.event,x.reply,x.action,x.data,x.ts,x.seq FROM szp_actions x
             JOIN szp_apps a ON a.app=x.app JOIN friends f ON f.conversation_id=a.peer
             WHERE a.peer=?1 AND a.source=?2 AND f.relation=2 AND f.key_change_pending=0
@@ -1094,7 +1117,7 @@ fn requests(state: &State, req: &Value) -> Answer {
     }
     items.sort_by_key(|(seq, _)| *seq);
     let (level, can, waits_for): (i64, String, String) = c
-        .query_row("SELECT level,can,waits_for FROM szp_apps WHERE app=?1", [app_id(peer, source)], |r| {
+        .often("SELECT level,can,waits_for FROM szp_apps WHERE app=?1", [app_id(peer, source)], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .optional()
@@ -1198,7 +1221,7 @@ pub(super) fn handle(state: &mut State, kind: &str, req: &Value, strings: &Strin
     }
     let app = ident(req, "app_id")?;
     let (peer, source, linked): (String, String, bool) = c
-        .query_row(
+        .often(
             &format!(
                 "SELECT a.peer,a.source,a.linked FROM szp_apps a
        JOIN friends f ON a.peer=f.conversation_id WHERE a.app=?1 AND {USABLE}"
@@ -1245,7 +1268,7 @@ pub(super) fn handle(state: &mut State, kind: &str, req: &Value, strings: &Strin
             let id = token(req, "client_token")?.to_ascii_lowercase();
             let text = field(req, "text", 3000)?;
             let prior: Option<(String, String, String)> = c
-                .query_row(
+                .often(
                     "SELECT app,thread,body FROM szp_items WHERE kind=1 AND outgoing=1 AND event=?1",
                     [&id],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),

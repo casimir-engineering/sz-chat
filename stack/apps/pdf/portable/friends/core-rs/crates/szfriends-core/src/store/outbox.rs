@@ -3,6 +3,7 @@
 //! idempotent: each entry keeps its random id and the recipient deduplicates. Nothing waits forever without saying so:
 //! an entry unsent 30 days after it was queued (or last retried) fails as "not_delivered_30_days".
 
+use crate::store::often::Often;
 use std::collections::HashSet;
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -153,7 +154,7 @@ fn entry_from_row(row: &Row) -> rusqlite::Result<OutboxEntry> {
 }
 
 fn entries(conn: &Connection, tail: &str, binds: &[&dyn rusqlite::ToSql]) -> Result<Vec<OutboxEntry>> {
-    let mut statement = conn.prepare(&format!("SELECT {COLUMNS} FROM outbox {tail}"))?;
+    let mut statement = conn.prepare_cached(&format!("SELECT {COLUMNS} FROM outbox {tail}"))?;
     let rows = statement.query_map(binds, entry_from_row)?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
@@ -221,7 +222,7 @@ pub(super) fn withdraw(conn: &Connection, item: &str, conversation: &str, kind: 
 const MAILBOX_FINAL: &[u8] = b"SZFriends mailbox final v1";
 
 pub(super) fn mailbox_final(conn: &Connection, transfer_id: &str) -> Result<bool> {
-    Ok(conn.query_row(
+    Ok(conn.often(
         "SELECT EXISTS(SELECT 1 FROM outbox WHERE item_id = ?1 AND kind = ?2 AND payload = ?3)",
         params![transfer_id, OutboxKind::Offer as i64, MAILBOX_FINAL],
         |row| row.get(0),
@@ -272,7 +273,7 @@ impl Store {
                 }
                 OutboxKind::Group => super::groups::authorize(conn, &entry)?,
                 OutboxKind::Message => {
-                    let live: bool = conn.query_row(
+                    let live: bool = conn.often(
                         "SELECT EXISTS(SELECT 1 FROM messages WHERE conversation_id = ?1 AND item_id = ?2
                          AND direction = ?3 AND kind = ?4 AND cancelled = 0)",
                         params![entry.conversation_id, id, Direction::Outgoing as i64, ItemKind::Message as i64],
@@ -305,7 +306,7 @@ impl Store {
             if let Some(item) = item {
                 insert_item(conn, item)?;
             }
-            let known: i64 = conn.query_row(
+            let known: i64 = conn.often(
                 "SELECT count(*) FROM friends WHERE conversation_id = ?1",
                 [&entry.conversation_id],
                 |r| r.get(0),
@@ -386,7 +387,7 @@ impl Store {
         let sql = format!("SELECT o.entry_id FROM outbox o JOIN messages m ON m.conversation_id = o.conversation_id \
                    AND m.item_id = o.item_id WHERE o.conversation_id = ?1 AND o.state IN (0, 1, 2) AND o.kind = ?2 \
                    AND {}", super::linked::says_sql(&["\"history\":true"]));
-        let mut query = self.conn.prepare(&sql)?;
+        let mut query = self.conn.prepare_cached(&sql)?;
         let rows = query.query_map(params![conversation_id, OutboxKind::Message as i64], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -402,7 +403,7 @@ impl Store {
     pub fn cancel_message(&mut self, item_id: &str, conversation_id: &str) -> Result<()> {
         self.write(|conn| {
             let cancelled: Option<i64> = conn
-                .query_row(
+                .often(
                     "SELECT cancelled FROM messages WHERE conversation_id = ?1 AND item_id = ?2 AND direction = ?3 \
                      AND kind = ?4",
                     params![conversation_id, item_id, Direction::Outgoing as i64, ItemKind::Message as i64],

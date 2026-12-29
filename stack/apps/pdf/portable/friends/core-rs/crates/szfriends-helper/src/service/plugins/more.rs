@@ -455,7 +455,7 @@ fn heard_before(c: &Connection, app: &str, reply: &str) -> Result<()> {
 /// The chat's record came last, and says that a message can be taken back there for a while.
 pub(super) fn limited(c: &Connection, app: &str, thread: &str) -> Result<()> {
     let all: Vec<String> = c
-        .prepare("SELECT x.reply FROM szp_failed f JOIN szp_actions x ON x.app=f.app AND x.reply=f.reply
+        .prepare_cached("SELECT x.reply FROM szp_failed f JOIN szp_actions x ON x.app=f.app AND x.reply=f.reply
             WHERE f.app=?1 AND x.thread=?2 AND x.outgoing=1 AND x.action IN('recall','edit') ORDER BY x.seq")
         .and_then(|mut q| q.query_map([app, thread], |r| r.get(0))?.collect())
         .map_err(internal)?;

@@ -124,6 +124,7 @@ impl State {
     /// inputs are all in the store and the sessions runs again only once those changed, or after a while.
     pub fn tick(&mut self) {
         self.calls_tick();
+        self.index_tick();
         self.call_history();
         self.retry_messages();
         self.unanswered_offers();
@@ -189,6 +190,21 @@ impl State {
         }
     }
 
+    /// The store's indexes that came with a later version: one at a time, some time after the start, and never while a
+    /// call or a file is on its way, since a long history takes a moment.
+    fn index_tick(&mut self) {
+        let now = Instant::now();
+        let (next, done) = *self.gates.indexes.get_or_insert((now + INDEXES_AFTER, 0));
+        // An iPhone in the background may stop the app in the middle of it.
+        let leaves = cfg!(target_os = "ios") && self.phone_in_background();
+        if now < next || leaves || self.calls.busy() || self.sessions.moving() {
+            return;
+        }
+        let more = szfriends_core::store::often::index(self.store.connection(), done);
+        let again = if more { INDEXES_APART } else { Duration::from_secs(365 * 24 * 3600) };
+        self.gates.indexes = Some((now + again, done + 1));
+    }
+
     /// What reaching friends online and starting pulls decide from: the store, the sessions and what each carries,
     /// the host connection, the people nearby, and whether mobile data may be used.
     fn idle_inputs(&self) -> u64 {
@@ -239,6 +255,10 @@ const PULLS_AGAIN: Duration = Duration::from_secs(30);
 /// Messages are kept in the outbox for days: looking for those that waited too long once a minute is soon enough.
 const OUTBOX_EXPIRY_EVERY: Duration = Duration::from_secs(60);
 
+/// A call that woke the device has rung by then.
+const INDEXES_AFTER: Duration = Duration::from_secs(15);
+const INDEXES_APART: Duration = Duration::from_secs(2);
+
 /// When a piece of periodic work last ran, and on what (`State::idle_inputs`).
 #[derive(Debug, Default)]
 pub(crate) struct Gate {
@@ -263,4 +283,6 @@ pub(crate) struct Gates {
     reach_online: Gate,
     pulls: Gate,
     outbox_expired_at: Option<Instant>,
+    /// When the next index is made, and its number.
+    indexes: Option<(Instant, usize)>,
 }

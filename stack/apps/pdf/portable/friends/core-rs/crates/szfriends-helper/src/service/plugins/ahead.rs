@@ -57,7 +57,7 @@ pub(super) fn pass(state: &mut State) {
     let (at, of) = place(state);
     let mut room = (AT_ONCE / of + usize::from(at < AT_ONCE % of)).saturating_sub(usize::try_from(open).unwrap_or(usize::MAX));
     let found: Vec<(String, String, String, String)> = c
-        .prepare(
+        .prepare_cached(
             "SELECT i.app,i.thread,i.event,i.extra FROM szp_items i WHERE i.seq>(SELECT coalesce(max(seq),0) FROM szp_items)-?1
             AND i.kind=0 AND i.outgoing=0 AND i.mine=0 AND i.ts>?2 AND i.extra LIKE '%\"media\":%' ORDER BY i.seq DESC",
         )

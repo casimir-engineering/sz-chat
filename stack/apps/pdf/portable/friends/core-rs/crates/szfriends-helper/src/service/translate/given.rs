@@ -1,5 +1,6 @@
 //! What a linked app itself says a message means in another language. In the reader's own it is shown like a translation
 //! of ours, and nobody is asked for one: it costs nothing and goes to nobody.
+use szfriends_core::store::often::Often;
 use super::*;
 
 /// The app may say it a moment after the message: that long nobody else is asked, in chats where it does.
@@ -18,7 +19,7 @@ pub(super) struct Given {
 /// Whether the person turned `chat` off, with any engine.
 fn turned_off(store: &Store, chat: &str) -> bool {
     let sql = "SELECT 1 FROM translate_chats WHERE chat=?1 AND mode=0";
-    store.connection().query_row(sql, [chat], |_| Ok(())).optional().ok().flatten().is_some()
+    store.connection().often(sql, [chat], |_| Ok(())).optional().ok().flatten().is_some()
 }
 
 impl State {
@@ -75,7 +76,7 @@ impl State {
     pub(super) fn translate_given_line(&self, chat: &str, item: &str) -> Option<String> {
         let covered = self.translate.settings.as_ref().map(|s| s.covers(&self.store, chat))?;
         let sql = "SELECT 1 FROM translate_asked WHERE chat=?1 AND item=?2";
-        let asked = self.store.connection().query_row(sql, [chat, item], |_| Ok(())).optional().ok().flatten().is_some();
+        let asked = self.store.connection().often(sql, [chat, item], |_| Ok(())).optional().ok().flatten().is_some();
         self.translate_given(&covered, chat, item, asked).filter(|given| !given.doubtful).map(|given| given.text)
     }
 

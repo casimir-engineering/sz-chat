@@ -291,7 +291,7 @@ fn small_words() {
     assert_eq!(s.spoken_fragment("ID cottage-violet"), "ID cottage-violet");
     assert_eq!(s.spoken_fragment("PDF"), "PDF");
     let chinese = Strings::new(szfriends_core::presentation::Audience { locale: "zh-Hans".into(), ..audience() });
-    assert_eq!(chinese.spoken_fragment("Nearby"), "Nearby"); // no case outside English
+    assert_eq!(chinese.spoken_fragment("Nearby"), "nearby"); // the sentences are English for everybody
     assert_eq!(s.first_name(Some("Mei Lin"), Some("jasmine-street")), "Mei");
     assert_eq!(s.first_name(Some("  Tomás  Rivera "), None), "Tomás");
     assert_eq!(s.first_name(Some("李美"), None), "李美");

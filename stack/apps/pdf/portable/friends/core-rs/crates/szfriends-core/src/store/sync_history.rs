@@ -2,6 +2,7 @@
 //! (origins), items copied from other devices, deletions that take exactly what the deleting device had seen, removed
 //! devices' late events purged, and unread counts worked out from a read marker every device agrees on.
 
+use crate::store::often::Often;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -29,7 +30,7 @@ pub fn items_without_origin(conn: &Connection, after: i64, limit: usize) -> Resu
         "SELECT {ITEM_COLUMNS}, m.seq FROM messages m WHERE m.seq > ?1 AND NOT EXISTS (SELECT 1 FROM sync_origins o \
          WHERE o.conversation_id = m.conversation_id AND o.item_id = m.item_id) ORDER BY m.seq LIMIT ?2"
     );
-    let mut statement = conn.prepare(&sql)?;
+    let mut statement = conn.prepare_cached(&sql)?;
     let mut last = after;
     let mut items = Vec::new();
     let mut rows = statement.query(params![after, limit as i64])?;
@@ -44,7 +45,7 @@ pub type Origin = ([u8; 32], u64);
 
 pub fn origins_of_item(conn: &Connection, item_id: &str, conversation_id: &str) -> Result<Vec<Origin>> {
     let mut statement =
-        conn.prepare("SELECT author, seq FROM sync_origins WHERE conversation_id = ?1 AND item_id = ?2")?;
+        conn.prepare_cached("SELECT author, seq FROM sync_origins WHERE conversation_id = ?1 AND item_id = ?2")?;
     let rows =
         statement.query_map([conversation_id, item_id], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)))?;
     let mut out = Vec::new();
@@ -58,7 +59,7 @@ pub fn origins_of_item(conn: &Connection, item_id: &str, conversation_id: &str) 
 }
 
 pub fn origins_in_conversation(conn: &Connection, conversation_id: &str) -> Result<BTreeMap<String, Vec<Origin>>> {
-    let mut statement = conn.prepare("SELECT item_id, author, seq FROM sync_origins WHERE conversation_id = ?1")?;
+    let mut statement = conn.prepare_cached("SELECT item_id, author, seq FROM sync_origins WHERE conversation_id = ?1")?;
     let rows = statement
         .query_map([conversation_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, i64>(2)?)))?;
     let mut out: BTreeMap<String, Vec<Origin>> = BTreeMap::new();
@@ -107,7 +108,7 @@ pub fn merge_synced_item(conn: &Connection, item: &SyncItem, author: &[u8; 32], 
 }
 
 pub fn is_deleted(conn: &Connection, item_id: &str, conversation_id: &str) -> Result<bool> {
-    let count: i64 = conn.query_row(
+    let count: i64 = conn.often(
         "SELECT count(*) FROM sync_deleted WHERE conversation_id = ?1 AND item_id = ?2",
         [conversation_id, item_id],
         |r| r.get(0),
@@ -133,7 +134,7 @@ fn delete_items(
 ) -> Result<()> {
     for (conversation, item) in items {
         let mut transfer: Option<String> = conn
-            .query_row(
+            .often(
                 "SELECT transfer_id FROM messages WHERE conversation_id = ?1 AND item_id = ?2",
                 [conversation, item],
                 |r| r.get(0),
@@ -142,7 +143,7 @@ fn delete_items(
             .flatten();
         if transfer.is_none() {
             transfer = conn
-                .query_row(
+                .often(
                     "SELECT transfer_id FROM sync_files WHERE conversation_id = ?1 AND item_id = ?2",
                     [conversation, item],
                     |r| r.get(0),
@@ -152,14 +153,14 @@ fn delete_items(
         }
         if let Some(transfer) = transfer {
             let paths: Option<(Option<String>, Option<String>)> = conn
-                .query_row("SELECT staged_path, partial_path FROM transfers WHERE transfer_id = ?1", [&transfer], |r| {
+                .often("SELECT staged_path, partial_path FROM transfers WHERE transfer_id = ?1", [&transfer], |r| {
                     Ok((r.get(0)?, r.get(1)?))
                 })
                 .optional()?;
             if let Some((staged, partial)) = paths {
                 files.extend(staged.into_iter().chain(partial).filter(|p| !p.is_empty()));
             }
-            let mut thumbnails = conn.prepare("SELECT png_name FROM transfer_thumbnails WHERE transfer_id = ?1")?;
+            let mut thumbnails = conn.prepare_cached("SELECT png_name FROM transfer_thumbnails WHERE transfer_id = ?1")?;
             let names = thumbnails.query_map([&transfer], |r| r.get::<_, String>(0))?;
             for name in names {
                 files.push(format!("thumbnails/{}", name?));
@@ -207,7 +208,7 @@ fn delete_rows(
     atomically(conn, |conn| {
         rows(conn, &mut files)?;
         let has_search: i64 =
-            conn.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'search'", [], |r| {
+            conn.often("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'search'", [], |r| {
                 r.get(0)
             })?;
         if has_search > 0 {
@@ -231,7 +232,7 @@ fn delete_rows(
 pub(crate) fn vacuum(conn: &Connection) -> Result<()> {
     conn.execute("DELETE FROM meta WHERE key = 'vacuum_pending'", [])?;
     conn.execute_batch("VACUUM")?;
-    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    conn.often("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     Ok(())
 }
 
@@ -253,7 +254,7 @@ pub fn delete_synced_items(
             if up_to == 0 {
                 continue;
             }
-            let mut statement = conn.prepare(
+            let mut statement = conn.prepare_cached(
                 "SELECT DISTINCT conversation_id, item_id FROM sync_origins WHERE author = ?1 AND seq <= ?2 \
                  AND (?3 IS NULL OR conversation_id = ?3)",
             )?;
@@ -283,13 +284,13 @@ pub fn delete_history(conn: &Connection, state_dir: &Path, conversation: Option<
     // What only travels through this chat for a group stays: it goes with the group's message (`groups/files.rs`).
     let files_of = &format!("{filter} AND {}", super::groups::files::hidden(conn));
     delete_rows(conn, state_dir, |conn, files| {
-        let mut statement = conn.prepare(&format!("SELECT staged_path, partial_path FROM transfers WHERE {files_of}"))?;
+        let mut statement = conn.prepare_cached(&format!("SELECT staged_path, partial_path FROM transfers WHERE {files_of}"))?;
         let paths = statement.query_map([conversation], |r| Ok((r.get::<_, Option<String>>(0)?, r.get(1)?)))?;
         for row in paths {
             let (staged, partial): (Option<String>, Option<String>) = row?;
             files.extend(staged.into_iter().chain(partial).filter(|p| !p.is_empty()));
         }
-        let mut statement = conn.prepare(&format!(
+        let mut statement = conn.prepare_cached(&format!(
             "SELECT png_name FROM transfer_thumbnails WHERE transfer_id IN (SELECT transfer_id FROM transfers \
              WHERE {files_of})"
         ))?;
@@ -297,7 +298,7 @@ pub fn delete_history(conn: &Connection, state_dir: &Path, conversation: Option<
             files.push(format!("thumbnails/{}", name?));
         }
         // The app's own copies of what was sent, unless another chat still shows one.
-        let mut statement = conn.prepare(&format!(
+        let mut statement = conn.prepare_cached(&format!(
             "SELECT DISTINCT source_path FROM transfers t WHERE {files_of} AND replace(source_path, '\\', '/') GLOB '*/Outgoing/*' AND (?1 IS NULL \
              OR NOT EXISTS (SELECT 1 FROM transfers o WHERE o.source_path = t.source_path AND o.conversation_id <> ?1))"
         ))?;
@@ -350,7 +351,7 @@ pub(crate) fn note_chat_deleted(conn: &Connection, conversation: Option<&str>) -
 pub fn chat_deleted(conn: &Connection, conversation: &str) -> bool {
     let sql = "SELECT EXISTS(SELECT 1 FROM friends f JOIN meta m ON m.key = ?1 || f.conversation_id \
                WHERE f.conversation_id = ?2 AND CAST(m.value AS REAL) >= f.last_interaction_at)";
-    conn.query_row(sql, params![CHAT_DELETED, conversation], |r| r.get(0)).unwrap_or(false)
+    conn.often(sql, params![CHAT_DELETED, conversation], |r| r.get(0)).unwrap_or(false)
 }
 
 /// One item a deletion covers that arrived after it (or without its body): gone, and marked so it stays gone.
@@ -366,7 +367,7 @@ pub fn mark_deleted_item(
         return Err(StoreError::Invalid("bad item"));
     }
     let pair = [(conversation_id.to_owned(), item_id.to_owned())];
-    let present: i64 = conn.query_row(
+    let present: i64 = conn.often(
         "SELECT count(*) FROM messages WHERE conversation_id = ?1 AND item_id = ?2",
         [conversation_id, item_id],
         |r| r.get(0),
@@ -404,7 +405,7 @@ pub fn purge_events_of_author(
     }
     let mut touched = BTreeSet::new();
     delete_rows(conn, state_dir, |conn, files| {
-        let mut statement = conn.prepare(
+        let mut statement = conn.prepare_cached(
             "SELECT DISTINCT conversation_id, item_id FROM sync_origins o WHERE author = ?1 AND seq > ?2 \
              AND NOT EXISTS (SELECT 1 FROM sync_origins p WHERE p.conversation_id = o.conversation_id \
              AND p.item_id = o.item_id AND NOT (p.author = ?1 AND p.seq > ?2))",
@@ -453,10 +454,10 @@ pub fn incoming_item(conn: &Connection, conversation: &str, newer: u64) -> Resul
          AND NOT {quiet} AND NOT {} ORDER BY m.received_at DESC, m.item_id DESC LIMIT 1 OFFSET ?2",
         super::changes::gone_sql(conn, "m")
     );
-    Ok(conn.query_row(&sql, params![conversation, newer as i64], item_from_row).optional()?)
+    Ok(conn.often(&sql, params![conversation, newer as i64], item_from_row).optional()?)
 }
 
 pub fn item(conn: &Connection, conversation: &str, item_id: &str) -> Result<Option<SyncItem>> {
     let sql = format!("SELECT {ITEM_COLUMNS} FROM messages m WHERE m.conversation_id = ?1 AND m.item_id = ?2");
-    Ok(conn.query_row(&sql, [conversation, item_id], item_from_row).optional()?)
+    Ok(conn.often(&sql, [conversation, item_id], item_from_row).optional()?)
 }

@@ -2,6 +2,7 @@
 //! people with their routes and waiting offers, a conversation's history with each item's delivery or transfer
 //! state, and this person's own profile.
 
+use szfriends_core::store::often::Often;
 use std::collections::HashMap;
 
 use rusqlite::{params, OptionalExtension};
@@ -112,7 +113,7 @@ impl State {
         }
         let shown = szfriends_core::store::groups::files::hidden(conn);
         let waiting: Vec<String> = conn
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT file_name FROM transfers WHERE conversation_id = ?1 AND outgoing = 0 AND state = ?2 AND {shown} \
                  ORDER BY created_at DESC"
             ))
@@ -126,7 +127,7 @@ impl State {
         facts.offers_waiting = waiting.iter().filter(answers).count() as i64;
         facts.waiting_offer_name = waiting.iter().find(answers).cloned();
         facts.last_preview_item_id = conn
-            .query_row(
+            .often(
                 &format!(
                     "SELECT item_id FROM messages WHERE conversation_id = ?1 AND NOT {} \
                      ORDER BY sent_at DESC, seq DESC LIMIT 1",
@@ -142,7 +143,7 @@ impl State {
             self.last_message(&person.conversation_id);
         facts.last_call_item_id = self.last_call(&person.conversation_id, facts.last_message_item_id.as_deref());
         let verified: Option<(i64, Option<f64>)> = conn
-            .query_row(
+            .often(
                 "SELECT verified, verified_at FROM friends WHERE conversation_id = ?1",
                 [&person.conversation_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
@@ -155,7 +156,7 @@ impl State {
             facts.verified_at = at;
         }
         facts.received_file_count = conn
-            .query_row(
+            .often(
                 &format!(
                     "SELECT count(*) FROM transfers WHERE conversation_id = ?1 AND outgoing = 0 \
                      AND received_path IS NOT NULL AND {shown}"
@@ -210,7 +211,7 @@ impl State {
         if kind != ItemKind::Event {
             item.quote = szfriends_core::store::quotes::of(conn, &row.item_id).map(|quoted| {
                 let said: Option<(Option<String>, i64)> = conn
-                    .query_row(
+                    .often(
                         "SELECT coalesce(m.body,(SELECT file_name FROM transfers t WHERE t.transfer_id=m.transfer_id)),
                          m.direction FROM messages m WHERE m.conversation_id=?1 AND m.item_id=?2 AND m.cancelled=0",
                         params![row.conversation_id, quoted],
@@ -247,7 +248,7 @@ impl State {
         }
         if kind == ItemKind::Message && item.outgoing {
             let entry: Option<(i64, i64, Option<String>)> = conn
-                .query_row(
+                .often(
                     "SELECT state, attempts, failure_reason FROM outbox WHERE conversation_id = ?1 AND item_id = ?2",
                     params![row.conversation_id, row.item_id],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -319,7 +320,7 @@ impl State {
             item.transfer_route =
                 self.live_route(&transfer.conversation_id).map_or(RouteMethod::None, Self::view_route);
             let automatic: i64 = conn
-                .query_row(
+                .often(
                     "SELECT accepted_automatically FROM transfers WHERE transfer_id = ?1",
                     [&transfer.transfer_id],
                     |r| r.get(0),
@@ -416,7 +417,7 @@ impl State {
         if let Some(item) = anchor {
             let c = self.store.connection();
             let hidden = hidden_sql();
-            let newer = c.query_row(
+            let newer = c.often(
                 &format!("SELECT (SELECT count(*) FROM messages WHERE conversation_id=?1 AND NOT {hidden} AND
                  (sent_at,seq) > (a.sent_at,a.seq)) FROM messages a WHERE conversation_id=?1 AND item_id=?2"),
                 params![id, item], |r| r.get::<_, i64>(0)).optional().ok().flatten();
@@ -425,7 +426,7 @@ impl State {
                 let size = limit.min(300);
                 let sql = format!("SELECT {ITEM_COLUMNS} FROM messages WHERE conversation_id=?1 AND NOT {hidden}
                     ORDER BY sent_at DESC, seq DESC LIMIT ?2 OFFSET ?3");
-                if let Ok(mut stmt) = c.prepare(&sql) {
+                if let Ok(mut stmt) = c.prepare_cached(&sql) {
                     if let Ok(rows) = stmt.query_map(params![id, (size + 1) as i64, offset as i64], item_from_row) {
                         let mut items: Vec<_> = rows.filter_map(Result::ok).map(|r| self.item_facts(r)).collect();
                         let earlier = items.len() > size;
@@ -510,7 +511,7 @@ impl State {
         let conn = self.store.connection();
         type Row = (Option<String>, Option<String>, i64, Option<String>);
         let row: Option<Row> = conn
-            .query_row(
+            .often(
                 "SELECT name, friends_id, friends_id_state, previous_friends_id FROM profile WHERE id = 1",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -628,20 +629,20 @@ fn item_from_row(r: &rusqlite::Row) -> rusqlite::Result<ItemRow> {
 fn item_rows(store: &szfriends_core::store::Store, clause: &str, conversation_id: &str, limit: usize) -> Vec<ItemRow> {
     let hidden = hidden_sql();
     let sql = format!("SELECT {ITEM_COLUMNS} FROM messages {clause} AND NOT {hidden} ORDER BY sent_at DESC, seq DESC LIMIT ?2");
-    let Ok(mut statement) = store.connection().prepare(&sql) else { return Vec::new() };
+    let Ok(mut statement) = store.connection().prepare_cached(&sql) else { return Vec::new() };
     let rows = statement.query_map(params![conversation_id, limit as i64], item_from_row);
     rows.map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
 }
 
 pub fn item_row(store: &szfriends_core::store::Store, conversation_id: &str, item_id: &str) -> Option<ItemRow> {
     let sql = format!("SELECT {ITEM_COLUMNS} FROM messages WHERE conversation_id = ?1 AND item_id = ?2");
-    store.connection().query_row(&sql, params![conversation_id, item_id], item_from_row).optional().ok().flatten()
+    store.connection().often(&sql, params![conversation_id, item_id], item_from_row).optional().ok().flatten()
 }
 
 /// The message a linked app's item came in.
 pub(super) fn item_row_at(store: &szfriends_core::store::Store, seq: i64) -> Option<ItemRow> {
     let sql = format!("SELECT {ITEM_COLUMNS} FROM messages WHERE seq = ?1");
-    store.connection().query_row(&sql, [seq], item_from_row).optional().ok().flatten()
+    store.connection().often(&sql, [seq], item_from_row).optional().ok().flatten()
 }
 
 /// Draws a new profile's Friends ID: the ID and its stored state. Without online no host ever confirms it, so it is

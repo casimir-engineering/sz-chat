@@ -3,6 +3,7 @@
 //! [`append_event`] only after the sync area checked it. Every function takes the connection so that, inside
 //! [`atomically`], reads see the transaction's own writes.
 
+use crate::store::often::Often;
 use std::collections::BTreeMap;
 
 use rusqlite::types::Value;
@@ -79,13 +80,13 @@ fn clamp(value: u64) -> i64 {
 }
 
 fn events(conn: &Connection, tail: &str, binds: &[&dyn rusqlite::ToSql]) -> Result<Vec<LogEvent>> {
-    let mut statement = conn.prepare(&format!("SELECT {EVENT_COLUMNS} FROM sync_events {tail}"))?;
+    let mut statement = conn.prepare_cached(&format!("SELECT {EVENT_COLUMNS} FROM sync_events {tail}"))?;
     let rows = statement.query_map(binds, event_from_row)?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 pub fn vector(conn: &Connection) -> Result<Vector> {
-    let mut statement = conn.prepare("SELECT author, max(seq) FROM sync_events GROUP BY author")?;
+    let mut statement = conn.prepare_cached("SELECT author, max(seq) FROM sync_events GROUP BY author")?;
     let rows = statement.query_map([], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)))?;
     let mut vector = Vector::new();
     for row in rows {
@@ -103,7 +104,7 @@ pub const STATE_JOIN_CLOCK: &str = "join_clock";
 /// The highest Lamport clock in the log, or the one this device started from when it joined when that is higher; 0
 /// when both are absent.
 pub fn lamport(conn: &Connection) -> Result<u64> {
-    let logged = conn.query_row("SELECT coalesce(max(lamport), 0) FROM sync_events", [], |r| r.get::<_, i64>(0))?;
+    let logged = conn.often("SELECT coalesce(max(lamport), 0) FROM sync_events", [], |r| r.get::<_, i64>(0))?;
     let joined = match state(conn, STATE_JOIN_CLOCK)? {
         Value::Integer(clock) => clock,
         _ => 0,
@@ -112,7 +113,7 @@ pub fn lamport(conn: &Connection) -> Result<u64> {
 }
 
 pub fn event_count(conn: &Connection) -> Result<u64> {
-    Ok(conn.query_row("SELECT count(*) FROM sync_events", [], |r| r.get::<_, i64>(0))? as u64)
+    Ok(conn.often("SELECT count(*) FROM sync_events", [], |r| r.get::<_, i64>(0))? as u64)
 }
 
 /// Appends an event that follows its author's last one: `Ok(true)` appended, `Ok(false)` held already; a gap is
@@ -124,7 +125,7 @@ pub fn append_event(conn: &Connection, event: &LogEvent) -> Result<bool> {
     if event.header.is_empty() {
         return Err(StoreError::Invalid("bad sync event"));
     }
-    let last: i64 = conn.query_row(
+    let last: i64 = conn.often(
         "SELECT coalesce(max(seq), 0) FROM sync_events WHERE author = ?1",
         [event.author.to_vec()],
         |r| r.get(0),
@@ -188,7 +189,7 @@ pub fn events_of_kind(conn: &Connection, kind: i64) -> Result<Vec<LogEvent>> {
 }
 
 pub fn has_bodiless_event(conn: &Connection, kind: i64, subject: &str) -> Result<bool> {
-    let count: i64 = conn.query_row(
+    let count: i64 = conn.often(
         "SELECT count(*) FROM sync_events WHERE kind = ?1 AND subject = ?2 AND body IS NULL",
         params![kind, subject],
         |r| r.get(0),
@@ -241,7 +242,7 @@ fn registers_where(
     clause: &str,
     binds: &[&dyn rusqlite::ToSql],
 ) -> Result<BTreeMap<String, Register>> {
-    let mut statement = conn.prepare(&format!("SELECT key, lamport, author, value FROM sync_registers {clause}"))?;
+    let mut statement = conn.prepare_cached(&format!("SELECT key, lamport, author, value FROM sync_registers {clause}"))?;
     let rows = statement.query_map(binds, |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -269,7 +270,7 @@ pub fn set_register(conn: &Connection, key: &str, value: &Register) -> Result<()
 }
 
 pub fn state(conn: &Connection, key: &str) -> Result<Value> {
-    let value = conn.query_row("SELECT value FROM sync_state WHERE key = ?1", [key], |r| r.get(0)).optional()?;
+    let value = conn.often("SELECT value FROM sync_state WHERE key = ?1", [key], |r| r.get(0)).optional()?;
     Ok(value.unwrap_or(Value::Null))
 }
 
@@ -285,7 +286,7 @@ pub fn state_bytes(conn: &Connection, key: &str) -> Result<Option<Vec<u8>>> {
 pub fn states_with_prefix(conn: &Connection, prefix: &str) -> Result<Vec<(String, Value)>> {
     super::memo::kept(conn, "states_with_prefix", prefix.as_bytes(), || {
         let sql = "SELECT key, value FROM sync_state WHERE substr(key, 1, ?2) = ?1 ORDER BY key";
-        let mut statement = conn.prepare(sql)?;
+        let mut statement = conn.prepare_cached(sql)?;
         let rows = statement.query_map(params![prefix, prefix.len() as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     })
