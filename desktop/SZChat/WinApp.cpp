@@ -130,7 +130,10 @@ QString startCommand() {
 QString askedLink() {
 	const auto words = QCoreApplication::arguments();
 	const auto at = words.indexOf(u"--open"_q);
-	return at > 0 ? words.value(at + 1) : QString();
+	auto link = at > 0 ? words.value(at + 1) : QString();
+	// Windows puts a slash of its own before the question mark: szchat://connect/?v=1
+	if (const auto query = link.indexOf(u"/?"_q); query > 0 && query == link.indexOf(u'?') - 1) link.remove(query, 1);
+	return link;
 }
 
 // A link comes from anywhere, so nothing in it may end the program.
@@ -238,7 +241,7 @@ bool handOver(bool quiet) {
 		// Windows lets only the app in front bring a window forward. This start was the person's own click.
 		AllowSetForegroundWindow(ASFW_ANY);
 		const auto link = askedLink();
-		socket.write(link.isEmpty() ? QByteArray("show\n") : "open " + link.toUtf8().toPercentEncoding("%:/?&=.,-_~+") + '\n');
+		socket.write(link.isEmpty() ? QByteArray("show\n") : "open " + link.toUtf8().toBase64() + '\n');
 		socket.waitForBytesWritten(1000);
 		socket.waitForDisconnected(1000);
 	}
@@ -282,7 +285,7 @@ void install(ChatWindow *window) {
 					const auto word = socket->readAll();
 					socket->disconnectFromServer();
 					if (word.startsWith("show")) window->reopen();
-					else if (word.startsWith("open ")) window->useCode(QString::fromUtf8(word.mid(5).trimmed()));
+					else if (word.startsWith("open ")) window->useCode(QString::fromUtf8(QByteArray::fromBase64(word.mid(5).trimmed())));
 					else if (word.startsWith("quit")) QCoreApplication::quit();
 				});
 			}
