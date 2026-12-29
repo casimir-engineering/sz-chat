@@ -1,5 +1,6 @@
 //! The profile of one person: a member of a linked chat, or someone in the person's own chats and groups. Only what is
 //! known here; what is not known is left out.
+use szfriends_core::store::often::Often;
 use super::chats::{act, builder_for, unknown, App, Reader};
 use super::*;
 use szfriends_core::presentation::{IdState, LinkedChat};
@@ -30,7 +31,7 @@ struct Known {
 fn known(c: &Connection, app: &str, thread: &str, member: &str) -> Result<Option<Known>> {
     let mut out = Known::default();
     let mut q = c
-        .prepare(
+        .prepare_cached(
             "SELECT name,me,picture,username,phone,chat FROM szp_members WHERE app=?1 AND member=?2
             ORDER BY thread=?3 DESC,ts DESC",
         )
@@ -50,7 +51,7 @@ fn known(c: &Connection, app: &str, thread: &str, member: &str) -> Result<Option
     let wrote = format!("\"sender_id\":\"{member}\"");
     if !out.me {
         let more: Vec<String> = c
-            .prepare(
+            .prepare_cached(
                 "SELECT m.thread FROM szp_members m JOIN szp_threads t ON t.app=m.app AND t.thread=m.thread AND t.outgoing=0
                 WHERE m.app=?1 AND m.member=?2 AND m.me=0 AND t.grp=0
                 UNION SELECT thread FROM szp_items WHERE app=?1 AND kind=0 AND outgoing=0 AND mine=0 AND grp=0
@@ -63,7 +64,7 @@ fn known(c: &Connection, app: &str, thread: &str, member: &str) -> Result<Option
     if out.name.is_empty() {
         // Not on a list: as they signed their newest message.
         let signed: Option<String> = c
-            .query_row(
+            .often(
                 "SELECT sender FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0 AND mine=0
                 AND instr(extra,?3)>0 ORDER BY ts DESC,seq DESC LIMIT 1",
                 [app, thread, &wrote],
@@ -80,14 +81,14 @@ fn known(c: &Connection, app: &str, thread: &str, member: &str) -> Result<Option
 /// The member that a chat of two is with, when it is clear who that is.
 fn other(c: &Connection, app: &str, thread: &str) -> Result<Option<String>> {
     let mut listed: Vec<String> = c
-        .prepare("SELECT member FROM szp_members WHERE app=?1 AND thread=?2 AND me=0 AND gone=0 LIMIT 2")
+        .prepare_cached("SELECT member FROM szp_members WHERE app=?1 AND thread=?2 AND me=0 AND gone=0 LIMIT 2")
         .and_then(|mut q| q.query_map([app, thread], |r| r.get(0))?.collect())
         .map_err(internal)?;
     if !listed.is_empty() {
         return Ok(if listed.len() == 1 { listed.pop() } else { None });
     }
     let extra: Option<String> = c
-        .query_row(
+        .often(
             "SELECT extra FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0 AND mine=0
             AND instr(extra,'\"sender_id\":')>0 ORDER BY ts DESC,seq DESC LIMIT 1",
             [app, thread],
@@ -152,7 +153,7 @@ pub(super) fn of_app(state: &mut State, client: u64, app: &App, thread: &str, ch
     let mut details = Value::Null;
     if let Some((thread, _)) = &two {
         let extra: Option<String> = c
-            .query_row("SELECT extra FROM szp_threads WHERE app=?1 AND thread=?2 AND outgoing=0", [id, thread], |r| r.get(0))
+            .often("SELECT extra FROM szp_threads WHERE app=?1 AND thread=?2 AND outgoing=0", [id, thread], |r| r.get(0))
             .optional()
             .map_err(internal)?;
         let extra: Value = extra.and_then(|extra| serde_json::from_str(&extra).ok()).unwrap_or_default();

@@ -207,7 +207,7 @@ struct Kept {
 }
 
 fn known(c: &Connection) -> bool {
-    exists(c, "SELECT 1 FROM sqlite_master WHERE name='szp_imports'", []).unwrap_or(false)
+    szfriends_core::store::often::there(c, "szp_imports")
 }
 
 /// Only for an app that offers it.

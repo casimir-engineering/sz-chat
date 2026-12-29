@@ -465,7 +465,7 @@ impl Store {
             [],
         )?;
         let mut referenced = HashSet::new();
-        let mut statement = self.conn.prepare("SELECT staged_path, partial_path FROM transfers")?;
+        let mut statement = self.conn.prepare_cached("SELECT staged_path, partial_path FROM transfers")?;
         let paths =
             statement.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)))?;
         for (staged, partial) in paths.flatten() {

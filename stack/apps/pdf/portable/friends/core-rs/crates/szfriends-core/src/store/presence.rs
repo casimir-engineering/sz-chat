@@ -49,7 +49,7 @@ pub struct Told {
 
 pub fn told(conn: &Connection, conversation: &str) -> Told {
     // No table: nobody told anything yet.
-    let Ok(mut q) = conn.prepare("SELECT bits,read_to,last_seen FROM presence WHERE conversation_id=?1") else {
+    let Ok(mut q) = conn.prepare_cached("SELECT bits,read_to,last_seen FROM presence WHERE conversation_id=?1") else {
         return Told::default();
     };
     let row = q.query_row([conversation], |r| Ok(Told { bits: r.get(0)?, read_from: 0, read_to: r.get(1)?, last_seen: r.get(2)? }));
@@ -91,7 +91,7 @@ fn told_by(conn: &Connection, conversation: &str, device: &[u8; 32]) -> bool {
 fn sent_at(conn: &Connection, conversation: &str, at: i64) -> bool {
     let near = (at as f64 / 1000.0 - 0.002, at as f64 / 1000.0 + 0.002);
     let sql = "SELECT sent_at FROM messages WHERE conversation_id=?1 AND direction=1 AND sent_at BETWEEN ?2 AND ?3";
-    let Ok(mut q) = conn.prepare(sql) else { return false };
+    let Ok(mut q) = conn.prepare_cached(sql) else { return false };
     let found = q.query_map(params![conversation, near.0, near.1], |r| r.get::<_, f64>(0));
     found.is_ok_and(|mut rows| rows.any(|row| row.is_ok_and(|sent| millis(sent) == at)))
 }
@@ -209,7 +209,7 @@ pub fn notice_sharing(conn: &Connection, joined: f64) -> Result<()> {
         return Ok(());
     }
     let on = said & 1 == 1;
-    let mut chats = conn.prepare("SELECT conversation_id, identity_pk FROM friends WHERE identity_pk IS NOT NULL")?;
+    let mut chats = conn.prepare_cached("SELECT conversation_id, identity_pk FROM friends WHERE identity_pk IS NOT NULL")?;
     let chats: Vec<(String, [u8; 32])> =
         chats.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     for (chat, friend) in chats {

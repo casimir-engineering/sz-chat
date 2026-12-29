@@ -297,8 +297,7 @@ const LATER: [(&str, &str); 12] = [
 ];
 
 fn exists(store: &Store, table: &str) -> bool {
-    let sql = "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1";
-    store.connection().query_row(sql, [table], |_| Ok(())).optional().ok().flatten().is_some()
+    szfriends_core::store::often::there(store.connection(), table)
 }
 
 fn install(store: &Store) -> rusqlite::Result<()> {

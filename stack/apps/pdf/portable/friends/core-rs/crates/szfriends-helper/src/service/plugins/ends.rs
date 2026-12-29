@@ -1,6 +1,7 @@
 //! Messages of a linked app that disappear by themselves, and what was read over there (plugins/PROTOCOL.md, **Messages
 //! that disappear** and **Read in the other app**). At its end a message goes with everything it left here: words, files,
 //! reactions, every correction and the raw text it came in. Only its name stays for a while and keeps it away.
+use szfriends_core::store::often::Often;
 use super::chats::{self, App};
 use super::*;
 use std::collections::HashSet;
@@ -38,7 +39,7 @@ pub(super) fn of_chat(v: &Value) -> Option<i64> {
 pub(super) fn note(c: &Connection, app: &str, thread: &str, event: &str, time: Option<(i64, i64)>) -> Result<bool> {
     let key = params![app, thread, event];
     let gone: Option<i64> = c
-        .query_row("SELECT gone FROM szp_ends WHERE app=?1 AND thread=?2 AND event=?3", key, |r| r.get(0))
+        .often("SELECT gone FROM szp_ends WHERE app=?1 AND thread=?2 AND event=?3", key, |r| r.get(0))
         .optional()
         .map_err(internal)?;
     if gone.is_some_and(|gone| gone > 0) {
@@ -82,7 +83,7 @@ pub(super) fn take_can(c: &Connection, app: &str, v: &Value, names_too: bool) ->
 /// A message's `expires` for the views.
 pub(super) fn shown(state: &State, app: &str, thread: &str, names: [&str; 2]) -> Option<Value> {
     let c = state.store.connection();
-    c.query_row(
+    c.often(
         "SELECT min(after),max(at) FROM szp_ends WHERE app=?1 AND thread=?2 AND event IN(?3,?4) AND event<>''",
         params![app, thread, names[0], names[1]],
         |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?)),
@@ -104,7 +105,7 @@ pub(super) fn pass(state: &mut State) {
 
 fn settle(state: &mut State) -> Result<()> {
     let c = state.store.connection();
-    if !exists(c, "SELECT 1 FROM sqlite_master WHERE name='szp_ends'", [])? {
+    if !szfriends_core::store::often::there(c, "szp_ends") {
         return Ok(());
     }
     read_there(state)?;
@@ -123,7 +124,7 @@ fn settle(state: &mut State) -> Result<()> {
     .map_err(internal)?;
     c.execute("DELETE FROM szp_ends WHERE gone=1 AND at<?1", [clock - REMEMBERED]).map_err(internal)?;
     let over: Vec<(String, String, String)> = c
-        .prepare("SELECT app,thread,event FROM szp_ends WHERE gone=2 OR (gone=0 AND at>0 AND at<=?1) LIMIT 200")
+        .prepare_cached("SELECT app,thread,event FROM szp_ends WHERE gone=2 OR (gone=0 AND at>0 AND at<=?1) LIMIT 200")
         .and_then(|mut q| q.query_map([clock], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
         .map_err(internal)?;
     let mut chats: Vec<(String, String)> = vec![];
@@ -148,17 +149,17 @@ fn settle(state: &mut State) -> Result<()> {
         state.changed();
     }
     let next = "SELECT min(CASE WHEN gone=2 THEN 1 ELSE at END) FROM szp_ends WHERE gone=2 OR (gone=0 AND at>0)";
-    state.connects.ends.1 = state.store.connection().query_row(next, [], |r| r.get(0)).map_err(internal)?;
+    state.connects.ends.1 = state.store.connection().often(next, [], |r| r.get(0)).map_err(internal)?;
     Ok(())
 }
 
 fn end(state: &mut State, id: &str, thread: &str, event: &str) -> Result<()> {
     let c = state.store.connection();
     let (peer, source): (String, String) =
-        c.query_row("SELECT peer,source FROM szp_apps WHERE app=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(internal)?;
+        c.often("SELECT peer,source FROM szp_apps WHERE app=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(internal)?;
     let mut names = HashSet::from([event.to_owned()]);
     let twins: Vec<(String, String)> = c
-        .prepare("SELECT event,twin FROM szp_items WHERE app=?1 AND thread=?2 AND kind IN(0,1) AND (event=?3 OR twin=?3)")
+        .prepare_cached("SELECT event,twin FROM szp_items WHERE app=?1 AND thread=?2 AND kind IN(0,1) AND (event=?3 OR twin=?3)")
         .and_then(|mut q| q.query_map([id, thread, event], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
         .map_err(internal)?;
     names.extend(twins.into_iter().flat_map(|(a, b)| [a, b]).filter(|name| !name.is_empty()));
@@ -191,8 +192,8 @@ fn read_there(state: &mut State) -> Result<()> {
     let said: Vec<(String, String, i64, i64)> = state
         .store
         .connection()
-        .prepare(
-            "SELECT r.app,r.thread,i.ts,i.seq FROM szp_reads r JOIN szp_items i ON i.app=r.app AND i.thread=r.thread
+        .prepare_cached(
+            "SELECT r.app,r.thread,i.ts,i.seq FROM szp_reads r CROSS JOIN szp_items i ON i.app=r.app AND i.thread=r.thread
             AND ((i.kind=0 AND i.outgoing=0 AND i.event=r.event) OR (i.kind=1 AND i.outgoing=1 AND i.twin=r.event)) WHERE r.done=0",
         )
         .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect())
@@ -245,7 +246,7 @@ pub(super) fn forget(state: &State, wanted: bool, sent: &Value) -> Result<()> {
 fn sent(state: &State) -> Result<()> {
     let c = state.store.connection();
     let had: Vec<(String, String, String)> = c
-        .prepare(
+        .prepare_cached(
             "SELECT f.item,m.conversation_id,m.body FROM szp_forget f JOIN outbox o ON o.item_id=f.item
             JOIN messages m ON m.conversation_id=o.conversation_id AND m.item_id=f.item WHERE o.state=3 LIMIT 500",
         )
@@ -279,6 +280,6 @@ fn sent(state: &State) -> Result<()> {
         tx.execute_batch("INSERT INTO search(search) VALUES('rebuild')").map_err(internal)?;
     }
     tx.commit().map_err(internal)?;
-    let _ = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    let _ = c.often("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     Ok(())
 }

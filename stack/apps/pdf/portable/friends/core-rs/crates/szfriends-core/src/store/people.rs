@@ -2,6 +2,7 @@
 //! need today. Pictures, Friends ID attestations, requests by ID and devices arrive with the waves that use them; the
 //! columns exist already and keep their defaults.
 
+use crate::store::often::Often;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use super::{is_valid_identifier, new_identifier, unix_now, Result, Store, StoreError};
@@ -170,7 +171,7 @@ fn person_from_row(row: &Row) -> rusqlite::Result<Person> {
 
 pub(super) fn person_where(conn: &Connection, clause: &str, bind: &dyn rusqlite::ToSql) -> Result<Option<Person>> {
     let sql = format!("SELECT {PERSON_COLUMNS}, {PERSON_READ_COLUMNS} FROM friends WHERE {clause}");
-    Ok(conn.query_row(&sql, [bind], person_from_row).optional()?)
+    Ok(conn.often(&sql, [bind], person_from_row).optional()?)
 }
 
 /// One history entry. The id is the sender's 128-bit message id (hex) or a local id.
@@ -194,7 +195,7 @@ pub(super) fn insert_item(conn: &Connection, item: &Item) -> Result<bool> {
         return Err(StoreError::Invalid("bad history item"));
     }
     let known: i64 =
-        conn.query_row("SELECT count(*) FROM friends WHERE conversation_id = ?1", [&item.conversation_id], |r| {
+        conn.often("SELECT count(*) FROM friends WHERE conversation_id = ?1", [&item.conversation_id], |r| {
             r.get(0)
         })?;
     if known == 0 {
@@ -203,7 +204,7 @@ pub(super) fn insert_item(conn: &Connection, item: &Item) -> Result<bool> {
     if let Some(text) = &item.text {
         super::apart::hear(conn, &item.conversation_id, text)?;
     }
-    let exists: i64 = conn.query_row(
+    let exists: i64 = conn.often(
         "SELECT (SELECT count(*) FROM messages WHERE conversation_id = ?1 AND item_id = ?2) + \
          (SELECT count(*) FROM sync_deleted WHERE conversation_id = ?1 AND item_id = ?2)",
         [&item.conversation_id, &item.item_id],
@@ -218,7 +219,7 @@ pub(super) fn insert_item(conn: &Connection, item: &Item) -> Result<bool> {
     if item.kind == ItemKind::Transfer && body.is_none() {
         // A file's history row is found by its name, so the name is indexed with the messages.
         body = conn
-            .query_row("SELECT file_name FROM transfers WHERE transfer_id = ?1", [&item.transfer_id], |r| r.get(0))
+            .often("SELECT file_name FROM transfers WHERE transfer_id = ?1", [&item.transfer_id], |r| r.get(0))
             .optional()?;
     }
     // A message as a reader sees it, each mention as its "@Name" label (ADR 0007); a file's name as it is.
@@ -360,7 +361,7 @@ impl Store {
                 "SELECT {PERSON_COLUMNS}, {PERSON_READ_COLUMNS} FROM friends ORDER BY last_interaction_at DESC, \
                  conversation_id"
             );
-            let mut statement = self.conn.prepare(&sql)?;
+            let mut statement = self.conn.prepare_cached(&sql)?;
             let people = statement.query_map([], person_from_row)?.collect::<std::result::Result<_, _>>()?;
             Ok(people)
         })

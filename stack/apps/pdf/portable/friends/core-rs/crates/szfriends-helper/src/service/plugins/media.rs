@@ -398,7 +398,7 @@ pub(super) fn pass(state: &mut State) {
     let coming: Vec<(String, String, String, String)> = state
         .store
         .connection()
-        .prepare("SELECT app,media,part,transfer FROM szp_media WHERE state='wanted' AND transfer<>''")
+        .prepare_cached("SELECT app,media,part,transfer FROM szp_media WHERE state='wanted' AND transfer<>''")
         .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect())
         .unwrap_or_default();
     state.connects.copying.retain(|id, _| coming.iter().any(|(_, _, _, transfer)| transfer == id));
@@ -454,7 +454,7 @@ fn take_answers(state: &mut State) {
     let coming: Vec<String> = state
         .store
         .connection()
-        .prepare(
+        .prepare_cached(
             "SELECT i.extra FROM szp_items i WHERE i.kind=1 AND i.outgoing=0 AND i.extra LIKE '%\"media\":%'
             AND NOT EXISTS(SELECT 1 FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event
             AND r.kind=2 AND r.outgoing=1)",
@@ -477,7 +477,7 @@ pub(super) fn resume(state: &mut State) {
     let coming: Vec<(String, String, String)> = state
         .store
         .connection()
-        .prepare("SELECT media,part,transfer FROM szp_media WHERE state='wanted' AND transfer<>''")
+        .prepare_cached("SELECT media,part,transfer FROM szp_media WHERE state='wanted' AND transfer<>''")
         .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
         .unwrap_or_default();
     for (media, part, transfer) in coming {

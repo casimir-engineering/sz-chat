@@ -47,14 +47,14 @@ struct Chats {
 impl Chats {
     fn new(c: &Connection, app: &str) -> Result<Self> {
         let pairs = |sql: &str| -> Result<HashMap<String, String>> {
-            c.prepare(sql)
+            c.prepare_cached(sql)
                 .and_then(|mut q| q.query_map([app], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
                 .map_err(internal)
         };
         Ok(Self {
             all: pairs("SELECT thread,extra FROM szp_threads WHERE app=?1 AND outgoing=0 AND grp=0")?,
             here: c
-                .prepare(CONVERSATIONS)
+                .prepare_cached(CONVERSATIONS)
                 .and_then(|mut q| q.query_map([app], |r| r.get(0))?.collect())
                 .map_err(internal)?,
             with: pairs(
@@ -69,7 +69,7 @@ impl Chats {
 fn contacts(c: &Connection, app: &str, listed: &str, only: Option<&str>) -> Result<Vec<Contact>> {
     let chats = Chats::new(c, app)?;
     let mut q = c
-        .prepare(
+        .prepare_cached(
             "SELECT member,name,picture,chat,start,ts FROM szp_members
             WHERE app=?1 AND thread=?2 AND gone=0 AND me=0 AND (?3 IS NULL OR member=?3) ORDER BY member",
         )
@@ -117,7 +117,7 @@ pub(super) fn can_message(c: &Connection, app: &str, member: &str) -> bool {
 /// Without a list: whom the app has a chat of two with.
 fn from_chats(c: &Connection, app: &str) -> Result<Vec<Contact>> {
     let mut names: Vec<String> =
-        c.prepare(CONVERSATIONS).and_then(|mut q| q.query_map([app], |r| r.get(0))?.collect()).map_err(internal)?;
+        c.prepare_cached(CONVERSATIONS).and_then(|mut q| q.query_map([app], |r| r.get(0))?.collect()).map_err(internal)?;
     names.sort();
     let mut read = Threads::new(c)?;
     let mut out = vec![];
@@ -159,7 +159,7 @@ pub(super) fn list(state: &State, app: &str, req: &Value, strings: &Strings) -> 
         people = people.into_iter().skip(offset).take(PAGE).collect();
     }
     let mut record =
-        c.prepare("SELECT extra FROM szp_threads WHERE app=?1 AND thread=?2 AND outgoing=0").map_err(internal)?;
+        c.prepare_cached("SELECT extra FROM szp_threads WHERE app=?1 AND thread=?2 AND outgoing=0").map_err(internal)?;
     let builder = SnapshotBuilder::new(strings.audience().clone(), AnimalSet::bundled().cloned());
     let mut rows = vec![];
     for one in people {

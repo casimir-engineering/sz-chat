@@ -1,5 +1,6 @@
 //! A linked app's conversations and friend requests behind the ordinary calls and views (PROTOCOL.md § Linked chats
 //! are ordinary chats). Their IDs are `app:<app_id>:<thread_id>` and `request:<app_id>:<request_id>`.
+use szfriends_core::store::often::Often;
 use super::media::Look;
 use super::shelf::{self, Shelf};
 use super::*;
@@ -54,7 +55,7 @@ pub(super) fn icon(state: &State, app: &str, data: Option<String>, at: i64) -> O
 pub(super) fn linked_apps(state: &State, only: Option<&str>) -> Result<Vec<App>> {
     let c = state.store.connection();
     let mut q = c
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT a.app,a.name,a.source,a.icon,a.icon_ts,a.peer,a.scheme,a.no_ai FROM szp_apps a
             JOIN friends f ON f.conversation_id=a.peer WHERE a.linked=1 AND (?1 IS NULL OR a.app=?1) AND {USABLE}"
         ))
@@ -85,13 +86,13 @@ fn find(state: &State, id: &str) -> Result<(App, String)> {
 
 pub(super) struct Reader<'c> {
     threads: Threads<'c>,
-    extra: Statement<'c>,
-    mentioned: Statement<'c>,
-    newest: Statement<'c>,
+    extra: CachedStatement<'c>,
+    mentioned: CachedStatement<'c>,
+    newest: CachedStatement<'c>,
 }
 impl<'c> Reader<'c> {
     pub(super) fn new(c: &'c Connection) -> Result<Self> {
-        let prepare = |sql| c.prepare(sql).map_err(internal);
+        let prepare = |sql| c.prepare_cached(sql).map_err(internal);
         Ok(Self {
             threads: Threads::new(c)?,
             extra: prepare(
@@ -275,7 +276,7 @@ pub(in crate::service) fn split_quote(text: &str) -> Option<(String, &str)> {
 
 fn message_of(state: &State, app: &str, thread: &str, event: &str) -> Option<(String, String, String, bool)> {
     let c = state.store.connection();
-    c.query_row(
+    c.often(
         "SELECT m.item_id,i.sender,i.body,i.outgoing OR i.mine,i.extra FROM szp_items i JOIN messages m ON m.seq=i.seq
         WHERE i.app=?1 AND i.thread=?2 AND ((i.kind=0 AND i.outgoing=0 AND i.event=?3)
         OR (i.kind=1 AND i.outgoing=1 AND (i.twin=?3 OR i.event=?3))) LIMIT 1",
@@ -478,7 +479,7 @@ fn in_time(chat: &LinkedChat, ts: i64) -> bool {
 fn member_picture(state: &State, app: &str, thread: &str, member: &str) -> Option<String> {
     let c = state.store.connection();
     let id: Option<String> = c
-        .query_row(
+        .often(
             "SELECT picture FROM szp_members WHERE app=?1 AND member=?3 AND picture<>'' ORDER BY thread=?2 DESC LIMIT 1",
             [app, thread, member],
             |r| r.get(0),
@@ -493,7 +494,7 @@ fn member_picture(state: &State, app: &str, thread: &str, member: &str) -> Optio
 fn reactions(state: &State, app: &str, thread: &str, event: &str) -> Vec<Value> {
     let c = state.store.connection();
     let held: Option<(i64, String)> = c
-        .query_row(
+        .often(
             "SELECT rev,data FROM szp_reactions WHERE app=?1 AND thread=?2 AND event=?3",
             [app, thread, event],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -504,7 +505,7 @@ fn reactions(state: &State, app: &str, thread: &str, event: &str) -> Vec<Value> 
     let (rev, data) = held.unwrap_or_default();
     let mut all: Vec<Value> = serde_json::from_str(&data).unwrap_or_default();
     let own: Option<String> = c
-        .query_row(
+        .often(
             "SELECT data FROM szp_actions WHERE app=?1 AND thread=?2 AND event=?3 AND action='react' AND outgoing=1
             AND ts>?4 AND ts>?5 AND result NOT IN('failed','expired') ORDER BY ts DESC LIMIT 1",
             params![app, thread, event, rev, now() - PATIENCE],
@@ -539,7 +540,7 @@ fn page(state: &State, app: &str, thread: &str, limit: usize, highlight: Option<
     let (mut size, mut offset) = (limit, 0);
     let place: Option<(i64, i64)> = match highlight {
         Some(id) => c
-            .query_row(
+            .often(
                 "SELECT i.ts,i.seq FROM szp_items i JOIN messages m ON m.seq=i.seq
                 WHERE i.app=?1 AND i.thread=?2 AND m.item_id=?3 AND i.kind=i.outgoing",
                 [app, thread, id],
@@ -551,7 +552,7 @@ fn page(state: &State, app: &str, thread: &str, limit: usize, highlight: Option<
     };
     if let Some((ts, seq)) = place {
         let newer: i64 = c
-            .query_row(
+            .often(
                 "SELECT count(*) FROM szp_items WHERE app=?1 AND thread=?2 AND kind=outgoing AND (ts,seq)>(?3,?4)",
                 params![app, thread, ts, seq],
                 |r| r.get(0),
@@ -561,7 +562,7 @@ fn page(state: &State, app: &str, thread: &str, limit: usize, highlight: Option<
         size = limit.min(300);
     }
     let mut q = c
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "{ROW} WHERE i.app=?1 AND i.thread=?2 AND i.kind=i.outgoing ORDER BY i.ts DESC,i.seq DESC LIMIT ?3 OFFSET ?4"
         ))
         .map_err(internal)?;
@@ -580,7 +581,7 @@ fn page(state: &State, app: &str, thread: &str, limit: usize, highlight: Option<
 pub(super) fn kept_media(state: &State) -> Result<Vec<[String; 6]>> {
     let sql = "SELECT i.app,i.thread,s.media,s.path,i.extra FROM szp_media s JOIN szp_items i ON i.app=s.app
         AND i.kind=i.outgoing AND instr(i.extra,s.media)>0 WHERE s.part='original' AND s.state='done' AND s.path<>''";
-    let mut q = state.store.connection().prepare(sql).map_err(internal)?;
+    let mut q = state.store.connection().prepare_cached(sql).map_err(internal)?;
     let rows = q
         .query_map([], |r| {
             let text = |n| r.get::<_, String>(n);
@@ -617,7 +618,7 @@ pub(super) fn shelf(state: &State, builder: &SnapshotBuilder, id: &str, shelf: &
     let Ok((app, thread)) = find(state, id) else { return Ok(None) };
     let Some((chat, _)) = Reader::new(c)?.chat(state, &app, &thread)? else { return Ok(None) };
     let mut q = c
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "{ROW} WHERE i.app=?1 AND i.thread=?2 AND i.kind=i.outgoing AND (instr(i.body,'.')>0
             OR instr(i.extra,'\"media\":{{')>0 OR instr(i.extra,'\"card\":{{')>0)
             AND (?3 IS NULL OR (i.ts,i.seq)<(?3,?4)) ORDER BY i.ts DESC,i.seq DESC"
@@ -728,7 +729,7 @@ fn rows(state: &State, builder: &SnapshotBuilder, shown: &Subscription, time: f6
     for app in linked_apps(state, None)? {
         let id = &app.facts.id;
         let mut q = c
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT t.thread,COALESCE((SELECT max(ts) FROM szp_items WHERE app=?1 AND thread=t.thread AND kind=0
                 AND outgoing=0),0),COALESCE((SELECT max(ts) FROM szp_items WHERE app=?1 AND thread=t.thread AND kind=1
                 AND outgoing=1),0),EXISTS(SELECT 1 FROM szp_items WHERE app=?1 AND thread=t.thread AND seen=0)
@@ -779,7 +780,7 @@ fn requests(state: &State, only: Option<&str>) -> Result<Vec<LinkedRequest>> {
     for app in linked_apps(state, wanted.map(|(app, _)| app))? {
         let id = &app.facts.id;
         let mut q = c
-            .prepare(
+            .prepare_cached(
                 "SELECT event,name,picture,body,state,declines,thread,ts FROM szp_requests WHERE app=?1
                 AND (event=?2 OR (?2 IS NULL AND state='waiting')) ORDER BY ts DESC LIMIT 200",
             )
@@ -810,7 +811,7 @@ fn requests(state: &State, only: Option<&str>) -> Result<Vec<LinkedRequest>> {
             request.app = app.facts.clone();
             request.picture = media::picture(state, id, &picture);
             let last: Option<(String, i64, String)> = c
-                .query_row(
+                .often(
                     "SELECT action,ts,result FROM szp_actions WHERE app=?1 AND event=?2 AND outgoing=1
                     AND action IN('accept','decline') ORDER BY ts DESC,seq DESC LIMIT 1",
                     [id, &event],
@@ -867,7 +868,7 @@ fn read(state: &mut State, app: &App, thread: &str, opened: bool) -> Result<()> 
     let c = state.store.connection();
     let id = &app.facts.id;
     let newest: i64 = c
-        .query_row("SELECT COALESCE(max(ts),0) FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND seen=0", [id, thread], |r| {
+        .often("SELECT COALESCE(max(ts),0) FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND seen=0", [id, thread], |r| {
             r.get(0)
         })
         .map_err(internal)?;
@@ -963,7 +964,7 @@ fn name_between(key: &[u8; 32], source: &str, thread: &str) -> String {
 pub(super) fn heard_unread(state: &State) -> Result<HashMap<String, i64>> {
     let c = state.store.connection();
     let mut q = c
-        .prepare(
+        .prepare_cached(
             "SELECT i.app,i.thread,count(*),a.peer,a.source FROM szp_items i JOIN szp_apps a ON a.app=i.app
             WHERE i.seen=0 GROUP BY i.app,i.thread",
         )
@@ -992,7 +993,7 @@ pub(super) fn heard_unread(state: &State) -> Result<HashMap<String, i64>> {
 pub(super) fn settle_reads(state: &mut State) -> Result<()> {
     let c = state.store.connection();
     let unread: Vec<(String, String)> = c
-        .prepare("SELECT DISTINCT app,thread FROM szp_items WHERE seen=0")
+        .prepare_cached("SELECT DISTINCT app,thread FROM szp_items WHERE seen=0")
         .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
         .map_err(internal)?;
     if unread.is_empty() {
@@ -1036,13 +1037,13 @@ pub(super) fn settle_deleted(state: &mut State) -> Result<()> {
         return Ok(());
     }
     let newest: i64 =
-        c.query_row("SELECT COALESCE(max(seq),0) FROM szp_items", [], |r| r.get(0)).map_err(internal)?;
+        c.often("SELECT COALESCE(max(seq),0) FROM szp_items", [], |r| r.get(0)).map_err(internal)?;
     let since = match &state.connects.deleted {
         Some((before, seq)) if *before == marks => *seq,
         _ => -1,
     };
     let chats: Vec<(String, String)> = c
-        .prepare("SELECT DISTINCT app,thread FROM szp_items WHERE seq>?1")
+        .prepare_cached("SELECT DISTINCT app,thread FROM szp_items WHERE seq>?1")
         .and_then(|mut q| q.query_map([since], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
         .map_err(internal)?;
     let apps = linked_apps(state, None)?;
@@ -1099,7 +1100,7 @@ pub(super) fn greet(state: &mut State) -> Result<()> {
     };
     let begun = state.connects.begun(c)?.join(" ");
     let linked: Vec<(String, String, String, bool, bool, i64)> = c
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT a.app,a.peer,a.source,a.no_ai,EXISTS(SELECT 1 FROM szp_ends e WHERE e.app=a.app),a.told
             FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer WHERE a.linked=1 AND {USABLE}
             OR instr(?1,a.app)>0 AND f.relation=2 AND f.key_change_pending=0",
@@ -1140,7 +1141,7 @@ pub(super) fn greet(state: &mut State) -> Result<()> {
 fn own_item(state: &State, item_id: &str) -> Option<(App, String, Row)> {
     let c = state.store.connection();
     let (app, thread, seq): (String, String, i64) = c
-        .query_row(
+        .often(
             "SELECT i.app,i.thread,i.seq FROM szp_items i JOIN messages m ON m.seq=i.seq
             WHERE m.item_id=?1 AND i.kind=i.outgoing LIMIT 1",
             [item_id],
@@ -1150,7 +1151,7 @@ fn own_item(state: &State, item_id: &str) -> Option<(App, String, Row)> {
         .ok()
         .flatten()?;
     let app = linked_apps(state, Some(&app)).ok()?.pop()?;
-    let row = c.query_row(&format!("{ROW} WHERE i.seq=?1"), [seq], row).ok()?;
+    let row = c.often(&format!("{ROW} WHERE i.seq=?1"), [seq], row).ok()?;
     Some((app, thread, row))
 }
 fn item_in(state: &State, req: &Value, app: &App, thread: &str) -> Result<Row> {
@@ -1177,7 +1178,7 @@ fn mentions(c: &Connection, app: &str, thread: &str, text: &str, chosen: &Value)
         return Ok(vec![]);
     }
     let extra: Option<String> = c
-        .query_row("SELECT extra FROM szp_threads WHERE app=?1 AND thread=?2 AND outgoing=0", [app, thread], |r| r.get(0))
+        .often("SELECT extra FROM szp_threads WHERE app=?1 AND thread=?2 AND outgoing=0", [app, thread], |r| r.get(0))
         .optional()
         .map_err(internal)?;
     let extra: Value = serde_json::from_str(&extra.unwrap_or_default()).unwrap_or_default();
@@ -1185,7 +1186,7 @@ fn mentions(c: &Connection, app: &str, thread: &str, text: &str, chosen: &Value)
         return Ok(vec![]);
     }
     let members: Vec<(String, String)> = c
-        .prepare("SELECT member,name FROM szp_members WHERE app=?1 AND thread=?2 AND gone=0 AND me=0")
+        .prepare_cached("SELECT member,name FROM szp_members WHERE app=?1 AND thread=?2 AND gone=0 AND me=0")
         .and_then(|mut q| q.query_map([app, thread], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
         .map_err(internal)?;
     Ok(szfriends_core::store::groups::mentions::mentions_in(text, &members, chosen))
@@ -1313,7 +1314,7 @@ fn with_quote(state: &State, app: &App, thread: &str, chat: &LinkedChat, text: S
             let c = state.store.connection();
             let start: String = quote.chars().take(60).collect();
             let found: Vec<Row> = c
-                .prepare(&format!(
+                .prepare_cached(&format!(
                     "{ROW} WHERE i.app=?1 AND i.thread=?2 AND i.kind=i.outgoing ORDER BY i.ts DESC,i.seq DESC LIMIT 1000"
                 ))
                 .and_then(|mut q| q.query_map([&app.facts.id, thread], row)?.collect())
@@ -1704,7 +1705,7 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
             }
             let c = state.store.connection();
             let mut people: Vec<(String, String, bool, String)> = c
-                .prepare(
+                .prepare_cached(
                     "SELECT member,name,me,picture FROM szp_members WHERE app=?1 AND thread=?2 AND gone=0
                     ORDER BY me DESC,name COLLATE NOCASE,member LIMIT 101 OFFSET ?3",
                 )
@@ -1850,7 +1851,7 @@ pub(super) fn delete(
     {
         let quoted = format!("\"thread_id\":{}", json!(thread));
         let mut q = c
-            .prepare(
+            .prepare_cached(
                 "SELECT m.item_id,m.body FROM messages m WHERE m.conversation_id=?1 AND instr(m.body,?2)>0
                 AND m.seq NOT IN(SELECT seq FROM szp_threads)",
             )
@@ -1885,7 +1886,7 @@ pub(super) fn delete(
     }
     for file in &files {
         let paths: Vec<(String, String)> = c
-            .prepare("SELECT path,transfer FROM szp_media WHERE app=?1 AND media=?2")
+            .prepare_cached("SELECT path,transfer FROM szp_media WHERE app=?1 AND media=?2")
             .and_then(|mut q| q.query_map([id, file], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
             .map_err(internal)?;
         for (path, transfer) in paths {
@@ -1900,7 +1901,7 @@ pub(super) fn delete(
     }
     if let (None, Some(name)) = (&names, shared_name(state, app, thread)) {
         let newest = "SELECT COALESCE(max(ts),0) FROM szp_items WHERE app=?1 AND thread=?2";
-        let newest: i64 = c.query_row(newest, [id, thread], |r| r.get(0)).map_err(internal)?;
+        let newest: i64 = c.often(newest, [id, thread], |r| r.get(0)).map_err(internal)?;
         let at = through.unwrap_or(newest);
         if through.is_none() {
             linked::mark_read(c, &format!("{}{name}", linked::DELETED), at).map_err(internal)?;
@@ -2007,7 +2008,7 @@ fn search(state: &State, client: u64, req: &Value, only: Option<(&App, &str)>) -
             sql += " AND i.thread=?";
             binds.push(thread.to_owned());
         }
-        let mut q = c.prepare(&format!("{sql} AND m.conversation_id=? AND m.item_id=?")).map_err(internal)?;
+        let mut q = c.prepare_cached(&format!("{sql} AND m.conversation_id=? AND m.item_id=?")).map_err(internal)?;
         for one in again.values().filter(|one| app_named(&one.chat) == Some(app.facts.id.as_str())) {
             let mut binds = binds.clone();
             binds.extend([app.peer.clone(), one.item.clone()]);
@@ -2016,7 +2017,7 @@ fn search(state: &State, client: u64, req: &Value, only: Option<(&App, &str)>) -
         }
         sql += &format!(" AND {has_words} ORDER BY i.ts DESC,i.seq DESC");
         binds.extend(words.iter().flat_map(|word| [(*word).to_owned(), (*word).to_owned()]));
-        let mut q = c.prepare(&sql).map_err(internal)?;
+        let mut q = c.prepare_cached(&sql).map_err(internal)?;
         let rows = q.query_map(rusqlite::params_from_iter(binds), |r| read(index, r)).map_err(internal)?;
         for row in rows.filter_map(rusqlite::Result::transpose).take(offset + limit + 1) {
             found.push(row.map_err(internal)?);
@@ -2054,7 +2055,7 @@ pub(in crate::service) struct Note {
 pub(in crate::service) fn note(state: &State, builder: &SnapshotBuilder, seq: i64) -> Option<Note> {
     let c = state.store.connection();
     let (app, thread, seen): (String, String, bool) = c
-        .query_row("SELECT app,thread,seen FROM szp_items WHERE seq=?1 AND kind=0 AND outgoing=0", [seq], |r| {
+        .often("SELECT app,thread,seen FROM szp_items WHERE seq=?1 AND kind=0 AND outgoing=0", [seq], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .optional()
@@ -2062,7 +2063,7 @@ pub(in crate::service) fn note(state: &State, builder: &SnapshotBuilder, seq: i6
         .flatten()?;
     let app = linked_apps(state, Some(&app)).ok()?.pop()?;
     let (chat, _) = Reader::new(c).ok()?.chat(state, &app, &thread).ok()??;
-    let row = c.query_row(&format!("{ROW} WHERE i.seq=?1"), [seq], row).ok()?;
+    let row = c.often(&format!("{ROW} WHERE i.seq=?1"), [seq], row).ok()?;
     let sender = row.sender.clone();
     let quiet = seen || chat.muted || row.own() || needs::covers(state, &app.facts.id, &thread);
     let item = item(state, builder, &app, &thread, &chat, row, Look::Row)?;
@@ -2082,7 +2083,7 @@ pub(in crate::service) fn writer(state: &State, item: &str) -> Option<String> {
     let c = state.store.connection();
     let sql = "SELECT i.app,i.thread,i.extra FROM szp_items i JOIN messages m ON m.seq=i.seq WHERE m.item_id=?1 AND i.outgoing=0";
     let (app, thread, extra): (String, String, String) =
-        c.query_row(sql, [item], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?;
+        c.often(sql, [item], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?;
     let app = linked_apps(state, Some(&app)).ok()?.pop()?;
     let (chat, _) = Reader::new(c).ok()?.chat(state, &app, &thread).ok()??;
     let extra: Value = serde_json::from_str(&extra).ok().filter(|_| chat.group)?;
@@ -2100,7 +2101,7 @@ pub(in crate::service) fn taken_back(state: &State, peer: &str, body: &str) -> O
     let removed = || -> Option<String> {
         let sql = "SELECT m.item_id FROM szp_items i JOIN messages m ON m.seq=i.seq WHERE i.app=?1 AND i.thread=?2 AND i.event=?3
             AND i.outgoing=0 AND i.kind=?4";
-        state.store.connection().query_row(sql, params![app, thread, event, GONE], |r| r.get(0)).ok()
+        state.store.connection().often(sql, params![app, thread, event, GONE], |r| r.get(0)).ok()
     };
     let item = message_of(state, &app, thread, event).map(|(item, ..)| item).or_else(removed)?;
     Some((format!("{REF}{app}:{thread}"), item))
@@ -2112,7 +2113,7 @@ pub(in crate::service) fn is_settled(state: &State, seq: i64) -> Option<bool> {
     let c = state.store.connection();
     sync(c).ok()?;
     let row: Option<(String, String, bool)> = c
-        .query_row("SELECT app,thread,seen FROM szp_items WHERE seq=?1 AND kind=0", [seq], |r| {
+        .often("SELECT app,thread,seen FROM szp_items WHERE seq=?1 AND kind=0", [seq], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .optional()
@@ -2121,7 +2122,7 @@ pub(in crate::service) fn is_settled(state: &State, seq: i64) -> Option<bool> {
         let app = linked_apps(state, Some(&id)).ok()?.pop()?;
         return Some(seen || state.notify_focused(&format!("{REF}{id}:{thread}")) || is_muted(state, &app, &thread));
     }
-    let body: String = c.query_row("SELECT coalesce(body,'') FROM messages WHERE seq=?1", [seq], |r| r.get(0)).ok()?;
+    let body: String = c.often("SELECT coalesce(body,'') FROM messages WHERE seq=?1", [seq], |r| r.get(0)).ok()?;
     (linked::is_quiet(&body) && linked::is_news(&body)).then(|| {
         requests(state, None).is_ok_and(|all| all.iter().all(|r| r.busy || r.opened.is_some()))
     })
@@ -2163,7 +2164,7 @@ pub(in crate::service) fn is_app(state: &State, app: &str) -> bool {
 pub(in crate::service) fn given(state: &State, item: &str) -> Option<(String, String, String)> {
     let sql = "SELECT i.body,i.extra FROM szp_items i JOIN messages m ON m.seq=i.seq WHERE m.item_id=?1 AND i.outgoing=0
         AND i.kind=0 AND instr(i.extra,'\"translation\":{')>0";
-    let mut found = state.store.connection().prepare(sql).ok()?;
+    let mut found = state.store.connection().prepare_cached(sql).ok()?;
     let (body, extra): (String, String) = found.query_row([item], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
     let extra: Value = serde_json::from_str(&extra).ok()?;
     let said = |key: &str| extra["translation"][key].as_str().map(str::to_owned);
@@ -2174,7 +2175,7 @@ pub(in crate::service) fn given(state: &State, item: &str) -> Option<(String, St
 #[cfg(feature = "translate")]
 pub(in crate::service) fn said(state: &State, item: &str) -> Option<String> {
     let sql = "SELECT i.body FROM szp_items i JOIN messages m ON m.seq=i.seq WHERE m.item_id=?1 AND i.outgoing=0 AND i.kind=0";
-    state.store.connection().query_row(sql, [item], |r| r.get(0)).ok()
+    state.store.connection().often(sql, [item], |r| r.get(0)).ok()
 }
 
 /// Whether the app itself translates messages of this chat to a language that `reads` says yes to, as far as its newest
@@ -2183,7 +2184,7 @@ pub(in crate::service) fn said(state: &State, item: &str) -> Option<String> {
 pub(in crate::service) fn gives(state: &State, chat: &str, reads: impl Fn(&str) -> bool) -> bool {
     let Some((app, thread)) = chat.strip_prefix(REF).and_then(|rest| rest.split_once(':')) else { return false };
     let sql = "SELECT extra FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0 ORDER BY ts DESC LIMIT 100";
-    let Ok(mut q) = state.store.connection().prepare(sql) else { return false };
+    let Ok(mut q) = state.store.connection().prepare_cached(sql) else { return false };
     let Ok(rows) = q.query_map([app, thread], |r| r.get::<_, String>(0)) else { return false };
     let said = rows.flatten().filter(|extra| extra.contains("\"translation\":{")).any(|extra| {
         let extra: Value = serde_json::from_str(&extra).unwrap_or_default();
@@ -2198,7 +2199,7 @@ pub(in crate::service) fn given_with(state: &State, only: Option<&str>, holds: i
     let sql = "SELECT i.app,i.thread,m.item_id,i.extra FROM szp_items i JOIN messages m ON m.seq=i.seq
         JOIN szp_apps a ON a.app=i.app AND a.linked=1
         WHERE i.kind=0 AND i.outgoing=0 AND instr(i.extra,'\"translation\":{')>0";
-    let Ok(mut q) = state.store.connection().prepare(sql) else { return vec![] };
+    let Ok(mut q) = state.store.connection().prepare_cached(sql) else { return vec![] };
     let rows = q.query_map([], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
     });
@@ -2226,7 +2227,7 @@ pub(in crate::service) fn arrived(state: &State, seq: i64, peer: &str, body: &st
         message_of(state, &app, thread, v["event_id"].as_str()?).filter(|(.., own)| !own)?.0
     } else {
         let sql = "SELECT item_id FROM messages WHERE seq=?1";
-        state.store.connection().query_row(sql, [seq], |r| r.get(0)).ok()?
+        state.store.connection().often(sql, [seq], |r| r.get(0)).ok()?
     };
     Some((format!("{REF}{app}:{thread}"), item))
 }
@@ -2258,7 +2259,7 @@ pub(in crate::service) fn new_requests(state: &State) -> Vec<LinkedRequest> {
         return vec![];
     }
     let new: Vec<(String, String, i64)> = c
-        .prepare("SELECT app,event,ts FROM szp_requests WHERE said=0 AND state='waiting'")
+        .prepare_cached("SELECT app,event,ts FROM szp_requests WHERE said=0 AND state='waiting'")
         .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
         .unwrap_or_default();
     let mut out = vec![];
@@ -2320,7 +2321,7 @@ pub(in crate::service) fn muted_chats(state: &State) -> Vec<Muted> {
     }
     for app in linked_apps(state, None).unwrap_or_default() {
         let threads: Vec<(String, i64)> = c
-            .prepare("SELECT thread,max(ts) FROM szp_items WHERE app=?1 GROUP BY thread")
+            .prepare_cached("SELECT thread,max(ts) FROM szp_items WHERE app=?1 GROUP BY thread")
             .and_then(|mut q| q.query_map([&app.facts.id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
             .unwrap_or_default();
         for (thread, last) in threads {
