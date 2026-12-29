@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QtCore/QJsonObject>
+#include <QtCore/QUrl>
 #include <QtWidgets/QMainWindow>
 #include <memory>
 
@@ -16,6 +17,13 @@ public:
 	void reopen();
 	void restorePlace();
 	void notificationAction(QString token, QString action, QString text = {});
+	// A code or link that was clicked, here or in another app. Asks before it does anything.
+	void useCode(const QString &text);
+	// Whether it leads to a friend, a linked app or a channel.
+	[[nodiscard]] static bool isCode(const QString &text);
+
+public Q_SLOTS:
+	void openLink(const QUrl &link);
 
 Q_SIGNALS:
 	void ringingChanged(bool ringing);

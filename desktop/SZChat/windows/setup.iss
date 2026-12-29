@@ -52,6 +52,7 @@ Filename: "{app}\{#Exe}"; Flags: nowait; Check: Updating
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "SZ Chat"; Flags: uninsdeletevalue dontcreatekey
+Root: HKCU; Subkey: "Software\Classes\szchat"; Flags: uninsdeletekey dontcreatekey
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Shenzhen.SZChat"; Flags: uninsdeletekey dontcreatekey
 Root: HKCU; Subkey: "Software\Classes\CLSID\{{6F1C2F0E-52A4-4B0C-9D5B-0E4F5A621D70}"; Flags: uninsdeletekey dontcreatekey
 

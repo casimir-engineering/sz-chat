@@ -23,6 +23,7 @@ void ChatWindow::State::buildMessageSearch() {
 	finder.field->setClearButtonEnabled(true);
 	finder.field->setMinimumHeight(st::button);
 	finder.field->setMaxLength(200);
+	takesCodes(finder.field);
 	top->addWidget(finder.field, 1);
 	if (const auto scan = scanButton()) top->addWidget(scan);
 	top->addWidget(feedbackButton());

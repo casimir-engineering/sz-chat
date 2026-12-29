@@ -174,6 +174,10 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 		draft.original = on;
 		draft.nonce.clear();
 	});
+	codeSeen.use = control(u"useFoundCode"_q, tr("Use code"), [this] { useCodes(codeSeen.found, false, {}); });
+	codeSeen.use->setToolTip(tr("Use the QR code in this picture"));
+	codeSeen.use->hide();
+	files->addWidget(codeSeen.use);
 	files->addWidget(attachmentOriginal);
 	const auto clearFiles = iconButton(u"clearFiles"_q, tr("Remove files"), u"close"_q);
 	connect(clearFiles, &QPushButton::clicked, this, [this] {
@@ -360,6 +364,7 @@ void ChatWindow::State::refreshComposer() {
 		attachmentNames->setText(names.join(u" · "_q));
 		attachmentOriginal->setProperty("photos", std::any_of(draft.paths.begin(), draft.paths.end(), ChatOutgoing::isPhoto));
 	}
+	lookForCode(draft.paths);
 	attachmentOriginal->setVisible(linkedChat() && !channelChat() && attachmentOriginal->property("photos").toBool());
 	attachmentOriginal->setChecked(draft.original);
 	// Who can’t get them yet.

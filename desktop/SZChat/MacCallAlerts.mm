@@ -198,6 +198,11 @@ NSSet<UNNotificationCategory *> *categories() {
 
 void InstallMacCallAlerts(ChatWindow *window) {
 	qApp->setQuitOnLastWindowClosed(false);
+	// After an update in place, the system may not know yet that SZ Chat opens szchat links.
+	const auto place = NSBundle.mainBundle.bundleURL;
+	if ([place.path hasPrefix:@"/Applications/"] || [place.path hasPrefix:[NSHomeDirectory() stringByAppendingString:@"/Applications/"]]) {
+		LSRegisterURL((__bridge CFURLRef)place, true);
+	}
 	// Calls can come in at any time, also with the window closed. This keeps App Nap from
 	// delaying the ring until SZ Chat quits and still lets the Mac sleep.
 	static const auto awake = [NSProcessInfo.processInfo

@@ -104,6 +104,7 @@ void ChatWindow::State::buildAddPage() {
 	friendsId->setObjectName(u"friendsId"_q);
 	friendsId->setPlaceholderText(tr("Their Friends ID"));
 	friendsId->setMaxLength(120);
+	takesCodes(friendsId);
 	entry->addWidget(friendsId, 1);
 	const auto invite = control(u"add_by_id"_q, tr("Send request"), [this] {
 		const auto value = friendsId->text().trimmed();
