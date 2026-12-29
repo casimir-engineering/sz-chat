@@ -34,7 +34,7 @@ bool joins(char32_t sign) {
 bool missing(char32_t sign) {
 	if (joins(sign) || (sign >= 0x20000 && sign <= 0x3FFFF)) return false;
 	const auto kind = QChar::category(sign);
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	// Windows does find something for these, but in a font that means something else by them.
 	if (kind == QChar::Other_PrivateUse) return true;
 #else

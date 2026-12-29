@@ -215,7 +215,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QListWidget::item:selected { background: $wash; color: $text; }
 		QSplitter::handle { background: $edge; }
 	)"_q;
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	// Room at the sides moves the check box over the text there.
 	css.replace(u"QListWidget::item { padding: $gap; }"_q, u"QListWidget::item { padding: $gap 0; }"_q);
 	// Otherwise the arrow gets the raised edge of old Windows versions.

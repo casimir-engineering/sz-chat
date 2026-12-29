@@ -26,8 +26,12 @@
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QPushButton>
 
+#ifdef Q_OS_WIN
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include "LinuxUpdate.h"
+#endif
 
 #include <atomic>
 #include <limits>
@@ -114,6 +118,7 @@ QByteArray plainSignature(const QByteArray &der) {
 	return position == der.size() ? result : QByteArray();
 }
 
+#ifdef Q_OS_WIN
 // ECDSA on P-256 with SHA-256, checked by Windows.
 bool signedBy(const QByteArray &payload, const QByteArray &der, const QByteArray &publicKey) {
 	const auto signature = plainSignature(der);
@@ -133,6 +138,9 @@ bool signedBy(const QByteArray &payload, const QByteArray &der, const QByteArray
 	BCryptCloseAlgorithmProvider(algorithm, 0);
 	return good;
 }
+#else
+using LinuxUpdate::signedBy;
+#endif
 
 // Only a shortcut: whatever is wrong with it, the whole package is still there.
 std::optional<Change> changeIn(const QJsonObject &fields, qint64 most) {
@@ -556,6 +564,9 @@ public:
 	// After the window and the helper are gone. The installer waits for this process, then opens SZ Chat again.
 	void install() {
 		if (!_approved) return;
+#ifndef Q_OS_WIN
+		LinuxUpdate::install(_ready, _sha256, _release.build);
+#else
 		// Held open, so nothing can replace the file between the check and the start.
 		const auto path = QDir::toNativeSeparators(_ready);
 		const auto file = CreateFileW(reinterpret_cast<const wchar_t*>(path.utf16()), GENERIC_READ, FILE_SHARE_READ,
@@ -573,9 +584,11 @@ public:
 		}
 		if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
 		if (!started) run(QDir::toNativeSeparators(QCoreApplication::applicationFilePath()), {});
+#endif
 	}
 
 private:
+#ifdef Q_OS_WIN
 	static bool run(const QString &program, const QString &arguments) {
 		auto line = (u"\"%1\" "_q.arg(program) + arguments).toStdWString();
 		auto info = STARTUPINFOW();
@@ -587,6 +600,7 @@ private:
 		CloseHandle(process.hProcess);
 		return true;
 	}
+#endif
 
 	static int highest() {
 		return std::max(current(), QSettings().value(u"update/highest"_q).toInt());
@@ -652,6 +666,10 @@ void StartMacUpdates(
 		QPushButton *button,
 		std::function<bool(const QString &)> approve,
 		std::function<void(const QString &)> notify) {
+#ifndef Q_OS_WIN
+	// Somebody else keeps this copy up to date.
+	if (!LinuxUpdate::possible()) return button->hide();
+#endif
 	Instance = new Updater(qApp);
 	const auto weak = QPointer<QPushButton>(button);
 	const auto check = QObject::tr("Check for updates");

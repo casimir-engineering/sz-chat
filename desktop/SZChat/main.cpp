@@ -2,7 +2,7 @@
 #include "ChatWindow.h"
 #include "FriendsClient.h"
 #include "MacUpdate.h"
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 #include "WinApp.h"
 #endif
 
@@ -14,7 +14,7 @@ void InstallMacCallAlerts(ChatWindow *window);
 #endif
 
 int main(int argc, char *argv[]) {
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	WinApp::prepare();
 #endif
 	auto app = QApplication(argc, argv);
@@ -32,7 +32,7 @@ int main(int argc, char *argv[]) {
 	app.setApplicationVersion(QString::fromLatin1(SZCHAT_VERSION));
 	app.setWindowIcon(QIcon(u":/szchat/launcher.svg"_q));
 
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	WinApp::speakWindows();
 	const auto quiet = WinApp::startsQuietly();
 	if (WinApp::handOver(quiet)) return 0;
@@ -42,11 +42,11 @@ int main(int argc, char *argv[]) {
 #if defined(Q_OS_MACOS) && !defined(SZCHAT_LOCAL_ONLY)
 	if (app.platformName() == u"cocoa") InstallMacCallAlerts(&window);
 #endif
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	WinApp::install(&window);
 #endif
 	window.restorePlace();
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	if (!quiet)
 #endif
 	window.show();

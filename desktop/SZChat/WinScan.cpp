@@ -2,6 +2,9 @@
 #include "ChatImageScan.h"
 #include "WinFiles.h"
 
+#include <windows.h>
+#include <shellapi.h>
+#include <shlwapi.h>
 #include <roapi.h>
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
@@ -13,12 +16,14 @@
 
 #include <QtCore/QBuffer>
 #include <QtCore/QMimeData>
+#include <QtCore/QTimer>
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImageReader>
 #include <QtGui/QPainter>
 #include <QtGui/QPolygonF>
 #include <QtGui/QTransform>
+#include <QtWidgets/QWidget>
 
 #include <BitMatrix.h>
 #include <MultiFormatWriter.h>
@@ -26,6 +31,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <memory>
 #include <vector>
 
 using namespace winrt::Windows::Graphics::Imaging;
@@ -200,6 +206,49 @@ QImage code(const QString &text) {
 	} catch (const std::exception &) {
 		return {}; // Too long.
 	}
+}
+
+// The system's own snipping puts what was marked on the clipboard.
+void capture(QWidget *window, std::function<void(Taken, QByteArray)> done) {
+	wchar_t name[MAX_PATH];
+	auto size = DWORD(MAX_PATH);
+	if (FAILED(AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_FRIENDLYAPPNAME, L"ms-screenclip", nullptr, name, &size))) {
+		return done(Taken::Missing, {});
+	}
+	// The code is often behind this window. Not minimized: Windows doesn't tell when nothing was marked.
+	window->lower();
+	const auto waiting = new QObject(window);
+	const auto finish = [=](Taken taken, const QByteArray &bytes) {
+		waiting->deleteLater();
+		waiting->disconnect();
+		if (taken == Taken::Yes) {
+			window->raise();
+			window->activateWindow();
+		}
+		done(taken, bytes);
+	};
+	const auto clipboard = QGuiApplication::clipboard();
+	const auto over = std::make_shared<bool>(false);
+	QObject::connect(clipboard, &QClipboard::dataChanged, waiting, [=] {
+		const auto data = clipboard->mimeData();
+		if (*over || !data || !data->hasImage()) return;
+		*over = true;
+		auto bytes = QByteArray();
+		auto buffer = QBuffer(&bytes);
+		buffer.open(QIODevice::WriteOnly);
+		qvariant_cast<QImage>(data->imageData()).save(&buffer, "PNG", 90);
+		finish(Taken::Yes, bytes);
+	});
+	// The button works again when the person is back here without a picture.
+	QObject::connect(qApp, &QGuiApplication::applicationStateChanged, waiting, [=](Qt::ApplicationState state) {
+		if (state != Qt::ApplicationActive) return;
+		QTimer::singleShot(1500, waiting, [=] {
+			if (*over) return;
+			*over = true;
+			finish(Taken::No, {});
+		});
+	});
+	ShellExecuteW(nullptr, L"open", L"ms-screenclip:", nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 // Stays on this computer: not in the clipboard history, nor on the person's other computers.

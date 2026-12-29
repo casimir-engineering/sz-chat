@@ -1,0 +1,80 @@
+name: Linux
+on:
+  push:
+    branches: [linux-port]
+    paths-ignore: ["desktop/SZChat/linux/try/**", ".github/workflows/linux-try.yml"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  helper:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: built
+        with:
+          path: desktop/out/linux/szchat-helper
+          key: helper-linux-${{ hashFiles('stack/apps/pdf/portable/friends/core-rs/**', 'desktop/SZChat/helper/**', 'desktop/SZChat/Linux.cmake') }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.built.outputs.cache-hit != 'true'
+        with: { workspaces: "desktop/SZChat/helper -> ../../out/linux-helper" }
+      - name: Helper
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get -q update && sudo apt-get -qy install libdbus-1-dev libasound2-dev pkg-config cmake >/dev/null
+          mkdir -p desktop/out/linux
+          build=$(sed -n 's/^set(SZCHAT_BUILD \([0-9]*\))/\1/p' desktop/SZChat/Linux.cmake)
+          desktop/SZChat/helper/build.sh "$PWD/desktop/out/linux" OFF "$build" 0.5.0
+          strip --strip-unneeded desktop/out/linux/szchat-helper
+          ldd desktop/out/linux/szchat-helper
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: helper, path: desktop/out/linux/szchat-helper, retention-days: 7 }
+  app:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
+        with: { version: "6.8.3", arch: linux_gcc_64, modules: qtimageformats qtpdf, cache: true }
+      - name: Tools
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install ninja-build patchelf librsvg2-bin libssl-dev libtesseract-dev libwebrtc-audio-processing-dev \
+            tesseract-ocr-{eng,chi-sim,chi-tra,jpn,fra,deu,spa,rus} libgl-dev libxkbcommon-x11-0 libxkbcommon-dev \
+            libxcb-{cursor0,icccm4,image0,keysyms1,render-util0,xinerama0,xkb1,shape0,randr0} libegl-dev libvulkan-dev >/dev/null
+          mkdir -p tools
+          curl -fsSL -o tools/appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -fsSL -o tools/runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          sha256sum -c <<< "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  tools/appimagetool
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  tools/runtime"
+          chmod +x tools/appimagetool
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: ffmpeg
+        with: { path: ffmpeg, key: "ffmpeg-${{ hashFiles('desktop/SZChat/linux/ffmpeg.sh') }}" }
+      - if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: desktop/SZChat/linux/ffmpeg.sh "$PWD/ffmpeg"
+      - name: App
+        run: |
+          desktop/SZChat/linux/notices.sh >> desktop/SZChat/licenses-linux.txt
+          export CXX=g++-12 CC=gcc-12
+          cmake -S desktop -B desktop/out/linux -G Ninja -DSZCHAT_DESKTOP=ON -DCMAKE_BUILD_TYPE=Release -DSZCHAT_HELPER_READY=ON -DSZCHAT_FFMPEG="$PWD/ffmpeg"
+          cmake --build desktop/out/linux --target SZChat -- -k 0
+      - name: The helper
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          for i in $(seq 90); do
+            gh run download "$GITHUB_RUN_ID" -n helper -D helper 2>/dev/null && break
+            sleep 20
+          done
+          ls -la helper
+      - name: Package
+        run: desktop/SZChat/linux/package.sh "$PWD/desktop/out/linux" "$PWD/helper/szchat-helper" "$QT_ROOT_DIR" "$PWD/out" "$PWD/tools"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: package, path: "out/SZChat-linux-x64.*", retention-days: 7 }

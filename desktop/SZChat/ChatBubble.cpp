@@ -1644,8 +1644,9 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		}
 		const auto address = body ? body->linkAt(body->mapFrom(card, pos)) : QUrl();
 		if (!address.isEmpty()) {
-			menu->addAction(QObject::tr("Copy link"), card, [=] {
-				QApplication::clipboard()->setText(address.toString(QUrl::FullyEncoded));
+			const auto mail = address.scheme() == u"mailto";
+			menu->addAction(mail ? QObject::tr("Copy email address") : QObject::tr("Copy link"), card, [=] {
+				QApplication::clipboard()->setText(mail ? address.path() : address.toString(QUrl::FullyEncoded));
 			})->setObjectName(u"copyLinkAction"_q);
 		}
 		if (const auto link = str(shared, "url"); !link.isEmpty() && address.isEmpty()) {

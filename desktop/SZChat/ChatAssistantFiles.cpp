@@ -128,7 +128,10 @@ std::optional<QString> older(const QByteArray &bytes, bool chinese) {
 	MultiByteToWideChar(page, flags, bytes.constData(), int(bytes.size()), reinterpret_cast<wchar_t*>(result.data()), size);
 	return result;
 #else
-	return chinese ? std::nullopt : std::optional(QString::fromLatin1(bytes));
+	auto decode = QStringDecoder(chinese ? "GB18030" : "windows-1252");
+	if (!decode.isValid()) return chinese ? std::nullopt : std::optional(QString::fromLatin1(bytes));
+	const QString result = decode(bytes);
+	return decode.hasError() ? std::nullopt : std::optional(result);
 #endif
 }
 
@@ -348,7 +351,7 @@ QList<QByteArray> ChatUi::pdfPictures(const QByteArray &bytes, int count) {
 	return result;
 }
 
-#elif !defined(Q_OS_WIN)
+#elif !defined(Q_OS_WIN) && !defined(Q_OS_LINUX)
 
 int ChatUi::pdfPages(const QByteArray &) { throw Damaged(); }
 QList<QByteArray> ChatUi::pdfPictures(const QByteArray &, int) { throw Damaged(); }

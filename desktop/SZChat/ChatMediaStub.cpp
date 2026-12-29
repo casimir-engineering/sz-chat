@@ -1,6 +1,6 @@
 #include "ChatMedia.h"
 
-#if !defined(Q_OS_MAC) && !defined(Q_OS_WIN)
+#if !defined(Q_OS_MAC) && !defined(Q_OS_WIN) && !defined(Q_OS_LINUX)
 struct ChatMedia::State {};
 
 ChatMedia::ChatMedia(QObject *parent) : QObject(parent) {

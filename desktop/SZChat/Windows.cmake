@@ -32,7 +32,7 @@ find_package(Qt6 REQUIRED COMPONENTS ZlibPrivate)
 target_link_libraries(SZChatWidgets PRIVATE Qt6::ZlibPrivate)
 target_link_libraries(SZChatWidgets PUBLIC ZXing::ZXing
     user32 shell32 advapi32 crypt32 wtsapi32 ole32 oleaut32 bcrypt winmm windowscodecs runtimeobject
-    propsys mfplat mfreadwrite mfuuid wmcodecdspuuid dmoguids strmiids delayimp)
+    shlwapi propsys mfplat mfreadwrite mfuuid wmcodecdspuuid dmoguids strmiids delayimp)
 # Some editions of Windows don't have these two. The app still has to start there.
 target_link_options(SZChatWidgets PUBLIC /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
 set_source_files_properties(ChatFeedback.cpp PROPERTIES COMPILE_DEFINITIONS "SZCHAT_BUILD=${SZCHAT_BUILD}")

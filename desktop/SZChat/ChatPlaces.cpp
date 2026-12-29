@@ -5,7 +5,7 @@
 namespace ChatPlaces {
 namespace {
 
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 constexpr auto kMap = "https://www.bing.com/maps?";
 #else
 constexpr auto kMap = "https://maps.apple.com/?";
@@ -64,7 +64,7 @@ QList<Place> in(const QString &text, const QJsonArray &places) {
 		place.point = lat.isDouble() && lon.isDouble();
 		if (place.point) {
 			const auto both = QByteArray::number(lat.toDouble(), 'f', 6) + ',' + QByteArray::number(lon.toDouble(), 'f', 6);
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 			place.map = address("q=" + both);
 #else
 			place.map = address("ll=" + both + "&q=" + both);

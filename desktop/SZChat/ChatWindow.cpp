@@ -8,6 +8,8 @@
 #include <QtCore/QSettings>
 #include <QtCore/QSignalBlocker>
 #include <QtNetwork/QNetworkReply>
+#include <QtGui/QDesktopServices>
+#include <QtGui/QFileOpenEvent>
 #include <QtGui/QHideEvent>
 #include <QtGui/QShortcut>
 #include <QtGui/QStyleHints>
@@ -20,6 +22,29 @@
 #include <QtWidgets/QTabBar>
 
 using namespace ChatUi;
+
+namespace {
+
+// macOS hands over a link clicked in another app this way.
+class LinkEvents final : public QObject {
+public:
+	explicit LinkEvents(ChatWindow *window) : QObject(window), _window(window) {
+	}
+
+private:
+	bool eventFilter(QObject *, QEvent *event) override {
+		if (event->type() != QEvent::FileOpen) return false;
+		const auto link = static_cast<QFileOpenEvent*>(event)->url();
+		if (link.scheme() != u"szchat") return false;
+		_window->openLink(link);
+		return true;
+	}
+
+	ChatWindow *_window;
+
+};
+
+}
 
 ChatWindow::ChatWindow(FriendsClient *client, QWidget *parent)
 : QMainWindow(parent)
@@ -49,6 +74,10 @@ void ChatWindow::reopen() {
 	show();
 	raise();
 	activateWindow();
+}
+
+void ChatWindow::openLink(const QUrl &link) {
+	useCode(link.toString(QUrl::FullyEncoded));
 }
 
 void ChatWindow::closeEvent(QCloseEvent *event) {
@@ -180,6 +209,18 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 			chooseFolder(appTabs->tabData(index).toString());
 		});
 	}
+	QDesktopServices::setUrlHandler(u"szchat"_q, w, "openLink");
+	qApp->installEventFilter(new LinkEvents(w));
+	codeSeen.again.setSingleShot(true);
+	connect(&codeSeen.again, &QTimer::timeout, this, [this] { useLater(codeSeen.text); });
+	// The fields take it themselves. This is for a click on a chat or beside it.
+	connect(new QShortcut(QKeySequence::Paste, w), &QShortcut::activated, this, [this] {
+		const auto focus = QApplication::focusWidget();
+		if (composerBar->isVisible() && composer->isEnabled() && !(focus && sidebar->isAncestorOf(focus))) {
+			composer->setFocus();
+			composer->paste();
+		} else pasteCode();
+	});
 	connect(new QShortcut(QKeySequence::New, w), &QShortcut::activated,
 		this, &State::newGroup);
 	connect(pages, &QStackedWidget::currentChanged, this, [this] {
@@ -266,6 +307,7 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	connect(search, &QLineEdit::returnPressed, this, [this] {
 		if (!search->text().trimmed().isEmpty()) findMessages(true);
 	});
+	takesCodes(search);
 	top->addWidget(search, 1);
 	sortButton = iconButton(u"sortChats"_q, {}, u"unread"_q);
 	connect(sortButton, &QPushButton::clicked, this, [this] {

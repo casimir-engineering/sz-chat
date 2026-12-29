@@ -3,7 +3,8 @@
 #include "ChatPhotoText.h"
 #ifdef Q_OS_MACOS
 #include "ChatImageScan.h"
-#elif defined(Q_OS_WIN)
+#include "ChatWindow.h"
+#elif defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 #include "WinFiles.h"
 #endif
 
@@ -127,7 +128,7 @@ QByteArray readPrivate(const QString &path, int limit) {
 	}
 	const auto bytes = input.read(limit + 1);
 	return (bytes.size() == info.st_size) ? bytes : QByteArray();
-#elif defined(Q_OS_WIN)
+#elif defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	return WinFiles::readPrivate(path, limit);
 #else
 	return {};
@@ -197,13 +198,13 @@ QImage native(const QByteArray &bytes, int side, bool checked = false) {
 	if (!canvas) return {};
 	return clear ? result : result.convertToFormat(QImage::Format_RGB32);
 }
-#elif defined(Q_OS_WIN)
+#elif defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 QImage native(const QByteArray &bytes, int side, bool checked = false) {
 	return usual(WinFiles::decode(bytes, side, checked));
 }
 #endif
 
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 // WebP, and HEIC as phones make it. Qt has no reader for these in the app.
 bool nativeOnly(const QByteArray &bytes) {
 	if (bytes.startsWith("RIFF")) return bytes.mid(8, 4) == "WEBP";
@@ -213,7 +214,7 @@ bool nativeOnly(const QByteArray &bytes) {
 #endif
 
 QImage decode(QByteArray &bytes) {
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	if (nativeOnly(bytes)) return native(bytes, 1600, true);
 #endif
 	const auto png = bytes.startsWith("\x89PNG\r\n\x1a\n");
@@ -364,7 +365,7 @@ private:
 	double _most = 1.;
 };
 
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 bool copyLocal(QWidget *source, const QString &value) {
 #ifdef SZCHAT_LOCAL_ONLY
 	if (QApplication::platformName() == "offscreen") {
@@ -437,6 +438,12 @@ void showCode(QWidget *over, const QString &value, QPoint at) {
 		row->addWidget(item);
 	};
 	button("copyQR", QObject::tr("Copy"), [=] { copyLocal(over, value); });
+	if (ChatWindow::isCode(value)) button("useQR", QObject::tr("Use code"), [=] {
+		for (const auto one : QApplication::topLevelWidgets()) {
+			if (const auto chat = qobject_cast<ChatWindow*>(one)) chat->useCode(value.trimmed());
+		}
+		over->window()->close();
+	});
 	if (web) button("openQR", QObject::tr("Open link"), [=] { QDesktopServices::openUrl(QUrl::fromEncoded(address, QUrl::StrictMode)); });
 	box->addLayout(row);
 	popup->adjustSize();
@@ -602,7 +609,7 @@ Coming addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const
 		if (choice.wordsFor) varied->append({ item, choice.wordsFor });
 		QObject::connect(item, &QPushButton::clicked, view, [=, run = choice.run] { run(dialog, now()); });
 	}
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	*read = addRecognition(dialog, view, toolbar, bytes);
 #endif
 	button(QObject::tr("Close"), "Close", QKeySequence::Close, [=] { dialog->reject(); });
@@ -699,7 +706,7 @@ QImage chosen(const QString &path, int side, bool checked) {
 		reader.setScaledSize(size.scaled(side, side, Qt::KeepAspectRatio));
 	}
 	auto result = usual(reader.read());
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	if (result.isNull()) {
 		auto file = QFile(path);
 		if (file.open(QIODevice::ReadOnly)) result = native(file.readAll(), side, checked);
@@ -775,7 +782,7 @@ bool save(const QString &path, const QString &target) {
 	// As for any file that came from someone else, the Mac asks before running it.
 	const auto mark = QByteArray("0081;") + QByteArray::number(QDateTime::currentSecsSinceEpoch(), 16) + ";SZ Chat;";
 	setxattr(QFile::encodeName(target).constData(), "com.apple.quarantine", mark.constData(), size_t(mark.size()), 0, 0);
-#elif defined(Q_OS_WIN)
+#elif defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	WinFiles::mark(target);
 #endif
 	return true;

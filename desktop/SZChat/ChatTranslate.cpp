@@ -20,7 +20,7 @@
 
 using namespace ChatUi;
 
-#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN) && !defined(Q_OS_LINUX)
 namespace ChatSecret {
 
 bool kept() {
@@ -385,7 +385,7 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 	box->addWidget(label(tr("Messages in other languages appear in yours. You can always see the original."), u"meta"_q, true));
 
 	const auto more = new QWidget();
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	// A small notebook’s screen is lower than all of this.
 	const auto scroll = new QScrollArea();
 	scroll->setWidgetResizable(true);
@@ -534,7 +534,7 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 		chats->setVisible(translation.single ? !all->isChecked()
 			: engine != u"device" && (engine != str(now, "engine") || !now[u"chats"].toInt()));
 		findNever->refresh();
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 		const auto whole = rest->totalHeightForWidth(popup->width() - 2 * st::margin - st::gap);
 		scroll->setFixedHeight(std::min(whole, w->screen()->availableGeometry().height() - 4 * st::header));
 		scroll->setVisible(on->isChecked());

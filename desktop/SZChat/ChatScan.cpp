@@ -1,6 +1,6 @@
 #include "ChatWindowState.h"
 
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 
 #include "ChatImageScan.h"
 
@@ -14,6 +14,7 @@
 #include <QtGui/QClipboard>
 #include <QtGui/QDesktopServices>
 #include <QtGui/QDropEvent>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QShortcut>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QFileDialog>
@@ -76,6 +77,21 @@ private:
 	}
 
 	std::function<void(QByteArray)> _dropped;
+
+};
+
+// Pasting with the keys, before the field takes the words of it.
+class PasteKey final : public QObject {
+public:
+	PasteKey(QObject *parent, std::function<bool()> paste) : QObject(parent), _paste(std::move(paste)) {
+	}
+
+private:
+	bool eventFilter(QObject *, QEvent *event) override {
+		return event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->matches(QKeySequence::Paste) && _paste();
+	}
+
+	std::function<bool()> _paste;
 
 };
 
@@ -205,6 +221,8 @@ void ChatWindow::State::scanCode(QByteArray dropped, const QString &person) {
 	box->addWidget(problem);
 	const auto choices = new QHBoxLayout();
 	box->addLayout(choices);
+	const auto more = new QHBoxLayout();
+	box->addLayout(more);
 	const auto tell = [=](const QString &text) {
 		problem->setText(text);
 		problem->setVisible(!text.isEmpty());
@@ -231,7 +249,7 @@ void ChatWindow::State::scanCode(QByteArray dropped, const QString &person) {
 			}, Qt::QueuedConnection);
 		});
 	};
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_MACOS) || defined(Q_OS_LINUX)
 	const auto camera = std::make_shared<std::unique_ptr<ChatImageScan::Camera>>();
 	connect(popup, &QDialog::finished, popup, [=] { camera->reset(); });
 	const auto live = button(tr("Use camera"), u"scanCamera"_q);
@@ -274,18 +292,27 @@ void ChatWindow::State::scanCode(QByteArray dropped, const QString &person) {
 		else tell(tr("Copy a picture of the code first, then paste it here."));
 	});
 	connect(new QShortcut(QKeySequence::Paste, popup), &QShortcut::activated, paste, &QPushButton::click);
-	choices->addWidget(paste);
-	const auto help = label(tr("Is the code on this screen? Press ⌃⇧⌘4, drag across the code, then choose Paste picture."),
-		u"meta"_q, true);
-	help->setAlignment(Qt::AlignCenter);
-	box->addWidget(help);
+	more->addWidget(paste);
+	const auto grab = button(tr("Capture from screen"), u"scanCapture"_q);
+	connect(grab, &QPushButton::clicked, popup, [=, this] {
+		tell({});
+		grab->setEnabled(false);
+		ChatImageScan::capture(w, [=, guard = QPointer<QDialog>(popup)](ChatImageScan::Taken taken, const QByteArray &bytes) {
+			if (!guard) return;
+			grab->setEnabled(true);
+			if (taken == ChatImageScan::Taken::Yes) return read(bytes);
+			if (taken == ChatImageScan::Taken::NotAllowed) tell(tr("Allow SZ Chat under Screen & System Audio Recording in System Settings, then open SZ Chat again."));
+			if (taken == ChatImageScan::Taken::Missing) tell(tr("Press ⌃⇧⌘4, drag across the code, then choose Paste picture."));
+		});
+	});
+	more->addWidget(grab);
 	new PictureDrop(popup, read);
 	popup->show();
 	if (!dropped.isNull()) read(dropped);
 }
 
 void ChatWindow::State::useCodes(const QList<ChatImageScan::Code> &found, bool camera, const QString &whose) {
-	if (found.isEmpty()) return;
+	if (found.isEmpty() || (dialog && dialog->isVisible())) return;
 	auto codes = QStringList();
 	for (const auto &code : found) codes.append(code.text);
 	const auto ready = [this] {
@@ -320,6 +347,91 @@ void ChatWindow::State::useCodes(const QList<ChatImageScan::Code> &found, bool c
 		return;
 	}
 	if (confirm(tr("SZ Chat can’t use this code."), {}, tr("Copy"))) ChatImageScan::copy(codes.first());
+}
+
+bool ChatWindow::isCode(const QString &text) {
+	const auto words = text.trimmed();
+	return !friendsIdIn(words).isEmpty() || !connectionIn(words).isEmpty() || !channelIn(words).isEmpty();
+}
+
+void ChatWindow::useCode(const QString &text) {
+	reopen();
+	if (_state) _state->useCode(text);
+}
+
+void ChatWindow::State::useCode(const QString &text) {
+	codeSeen.since.start();
+	useLater(text);
+}
+
+// SZ Chat may just be starting, or something else may be open that has to be answered first.
+void ChatWindow::State::useLater(const QString &text) {
+	codeSeen.text = text;
+	if (codeSeen.since.elapsed() > 60000) return codeSeen.text.clear();
+	if (!online || inbox.isEmpty() || dialog || QApplication::activeModalWidget()) return codeSeen.again.start(200);
+	codeSeen.text.clear();
+	useCodes({ { text, {}, {} } }, false, {});
+}
+
+bool ChatWindow::State::pasteCode() {
+	const auto data = QGuiApplication::clipboard()->mimeData();
+	if (!data) return false;
+	const auto words = data->text().trimmed();
+	if (words.startsWith(u"szchat://"_q, Qt::CaseInsensitive) || (words.startsWith(u'@') && !friendsIdIn(words).isEmpty())) {
+		w->useCode(words);
+		return true;
+	}
+	// A picture copied in a browser may bring its address along. Other words win over their picture.
+	const auto path = localFile(data);
+	const auto address = data->urls().size() == 1 && data->urls().front() == QUrl(words);
+	if (path.isEmpty() ? !data->hasImage() || (!words.isEmpty() && !address) : !pictureFile(path)) return false;
+	QThreadPool::globalInstance()->start([this, bytes = picture(data), guard = QPointer<QObject>(this)] {
+		const auto result = ChatImageScan::recognize(bytes, false);
+		QMetaObject::invokeMethod(qApp, [=, this] {
+			if (!guard) return;
+			if (!result.places.isEmpty()) useCodes(result.places, false, {});
+			else notify(result.failed ? tr("Couldn’t open this picture.") : tr("No readable QR code in this picture. Try a larger or sharper one."));
+		}, Qt::QueuedConnection);
+	});
+	return true;
+}
+
+void ChatWindow::State::takesCodes(QLineEdit *field) {
+	field->installEventFilter(new PasteKey(field, [this] { return pasteCode(); }));
+	// Pasted with the menu or typed. The field may have cut it.
+	connect(field, &QLineEdit::textChanged, field, [=, this](const QString &text) {
+		if (!text.trimmed().startsWith(u"szchat://"_q, Qt::CaseInsensitive)) return;
+		const auto copied = QGuiApplication::clipboard()->text().trimmed();
+		if (!copied.startsWith(text.trimmed())) return;
+		QTimer::singleShot(0, field, [=, this] {
+			field->clear();
+			w->useCode(copied);
+		});
+	});
+}
+
+// Offers the code in a picture that is about to be sent.
+void ChatWindow::State::lookForCode(const QStringList &paths) {
+	if (paths == codeSeen.paths) return;
+	codeSeen.paths = paths;
+	codeSeen.found.clear();
+	codeSeen.use->hide();
+	auto pictures = QStringList();
+	for (const auto &path : paths) if (pictureFile(path) && pictures.size() < 10) pictures.append(path);
+	if (pictures.isEmpty()) return;
+	QThreadPool::globalInstance()->start([=, this, guard = QPointer<QObject>(this)] {
+		auto found = QList<ChatImageScan::Code>();
+		for (const auto &path : pictures) {
+			if (const auto bytes = readPicture(path); !bytes.isEmpty()) found = ChatImageScan::recognize(bytes, false).places;
+			if (!found.isEmpty()) break;
+		}
+		if (found.isEmpty()) return;
+		QMetaObject::invokeMethod(qApp, [=, this] {
+			if (!guard || codeSeen.paths != paths) return;
+			codeSeen.found = found;
+			codeSeen.use->show();
+		}, Qt::QueuedConnection);
+	});
 }
 
 void ChatWindow::State::showLink(const QString &address) {

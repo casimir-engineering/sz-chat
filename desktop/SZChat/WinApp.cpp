@@ -42,8 +42,8 @@ public:
 			{ "Share…", u"Show in folder"_q },
 			{ "Allow SZ Chat under System Settings › Privacy & Security › Microphone to record voice messages.",
 				u"To record voice messages, turn on “Let desktop apps access your microphone” in Windows Settings › Privacy & security › Microphone."_q },
-			{ "Is the code on this screen? Press ⌃⇧⌘4, drag across the code, then choose Paste picture.",
-				u"Is the code on this screen? Press Windows+Shift+S, drag across the code, then choose Paste picture."_q },
+			{ "Press ⌃⇧⌘4, drag across the code, then choose Paste picture.",
+				u"Press Windows+Shift+S, drag across the code, then choose Paste picture."_q },
 			{ "This goes to the people who make SZ Chat, with the screen you were on, your language, "
 				"your Mac model, and your SZ Chat and macOS versions.",
 				u"This goes to the people who make SZ Chat, with the screen you were on, your language, "
@@ -124,6 +124,25 @@ private:
 
 QString startCommand() {
 	return u"\"%1\" --quiet"_q.arg(QDir::toNativeSeparators(QCoreApplication::applicationFilePath()));
+}
+
+// The link that this start is for.
+QString askedLink() {
+	const auto words = QCoreApplication::arguments();
+	const auto at = words.indexOf(u"--open"_q);
+	return at > 0 ? words.value(at + 1) : QString();
+}
+
+// So that a browser hands over the links of linked apps. Written at every start: the program may be in another place now.
+void takeLinks() {
+#ifndef SZCHAT_LOCAL_ONLY
+	auto links = QSettings(u"HKEY_CURRENT_USER\\Software\\Classes\\szchat"_q, QSettings::NativeFormat);
+	const auto command = u"\"%1\" --open \"%2\""_q.arg(QDir::toNativeSeparators(QCoreApplication::applicationFilePath()), u"%1"_q);
+	if (links.value(u"shell/open/command/."_q) == command) return;
+	links.setValue(u"."_q, u"URL:SZ Chat"_q);
+	links.setValue(u"URL Protocol"_q, QString());
+	links.setValue(u"shell/open/command/."_q, command);
+#endif
 }
 
 QIcon trayIcon(bool unread) {
@@ -212,7 +231,8 @@ bool handOver(bool quiet) {
 	} else if (!quiet) {
 		// Windows lets only the app in front bring a window forward. This start was the person's own click.
 		AllowSetForegroundWindow(ASFW_ANY);
-		socket.write("show\n");
+		const auto link = askedLink();
+		socket.write(link.isEmpty() ? QByteArray("show\n") : "open " + link.toUtf8().toPercentEncoding("%:/?&=.,-_~+") + '\n');
 		socket.waitForBytesWritten(1000);
 		socket.waitForDisconnected(1000);
 	}
@@ -256,11 +276,14 @@ void install(ChatWindow *window) {
 					const auto word = socket->readAll();
 					socket->disconnectFromServer();
 					if (word.startsWith("show")) window->reopen();
+					else if (word.startsWith("open ")) window->useCode(QString::fromUtf8(word.mid(5).trimmed()));
 					else if (word.startsWith("quit")) QCoreApplication::quit();
 				});
 			}
 		});
 	}
+	takeLinks();
+	if (const auto link = askedLink(); !link.isEmpty()) QTimer::singleShot(0, window, [=] { window->useCode(link); });
 	// On a small screen the window would reach under the taskbar, and the message field with it.
 	const auto free = window->screen()->availableGeometry();
 	const auto title = window->style()->pixelMetric(QStyle::PM_TitleBarHeight) + 8;

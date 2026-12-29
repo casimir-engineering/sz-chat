@@ -17,7 +17,7 @@
 
 using namespace ChatUi;
 
-#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN) // Windows has its own.
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN) && !defined(Q_OS_LINUX) // These have their own.
 QString ChatUi::spokenName(const QString &name) {
 	auto spoken = name.normalized(QString::NormalizationForm_D);
 	spoken.removeIf([](QChar c) { return c.category() == QChar::Mark_NonSpacing; });
@@ -174,6 +174,7 @@ void ChatWindow::State::buildContacts() {
 	book.search->setMinimumHeight(st::button);
 	book.search->setMaxLength(120);
 	connect(book.search, &QLineEdit::textChanged, this, [this] { renderContacts(); });
+	takesCodes(book.search);
 	box->addWidget(book.search);
 	book.tabs = new QTabBar();
 	book.tabs->setObjectName(u"contactTabs"_q);

@@ -106,6 +106,35 @@ bool copy(const QString &value) {
 	return [board setString:value.toNSString() forType:NSPasteboardTypeString];
 }
 
+void capture(QWidget *, std::function<void(Taken, QByteArray)> done) {
+	if (!CGPreflightScreenCaptureAccess()) {
+		CGRequestScreenCaptureAccess();
+		return done(Taken::NotAllowed, {});
+	}
+	auto *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"szchat-%@.png", NSUUID.UUID.UUIDString]];
+	auto *task = [NSTask new];
+	task.executableURL = [NSURL fileURLWithPath:@"/usr/sbin/screencapture"];
+	task.arguments = @[ @"-i", @"-x", path ];
+	task.terminationHandler = ^(NSTask *) {
+		auto *data = [NSData dataWithContentsOfFile:path];
+		[NSFileManager.defaultManager removeItemAtPath:path error:nil];
+		const auto bytes = data ? QByteArray::fromNSData(data) : QByteArray();
+		dispatch_async(dispatch_get_main_queue(), ^{
+			[NSApp unhide:nil];
+			[NSApp activateIgnoringOtherApps:YES];
+			done(bytes.isEmpty() ? Taken::No : Taken::Yes, bytes); // Esc leaves no file.
+		});
+	};
+	// The code is often behind this window.
+	[NSApp hide:nil];
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+		if ([task launchAndReturnError:nil]) return;
+		[NSApp unhide:nil];
+		done(Taken::Missing, {});
+	});
+}
+
 QImage code(const QString &text) {
 	@autoreleasepool {
 		auto *filter = [CIFilter filterWithName:@"CIQRCodeGenerator"];

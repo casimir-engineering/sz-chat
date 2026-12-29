@@ -3,7 +3,7 @@
 #include "ChatRows.h"
 #include "ChatWindowState.h"
 #include "MacUpdate.h"
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 #include "WinApp.h"
 #endif
 
@@ -128,7 +128,7 @@ void ChatWindow::State::showProfile() {
 	more->addWidget(presence.button);
 	more->addStretch();
 	info->addLayout(more);
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	const auto start = settingCheck(info, u"startWithWindows"_q, tr("Open SZ Chat when I sign in to Windows"), WinApp::startsAtSignIn());
 	connect(start, &QCheckBox::clicked, this, [](bool on) { WinApp::setStartsAtSignIn(on); });
 #endif

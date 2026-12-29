@@ -1,6 +1,6 @@
 #include "ChatRows.h"
 #include "ChatWindowState.h"
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 #include "WinFiles.h"
 #endif
 
@@ -104,6 +104,7 @@ void ChatWindow::State::buildAddPage() {
 	friendsId->setObjectName(u"friendsId"_q);
 	friendsId->setPlaceholderText(tr("Their Friends ID"));
 	friendsId->setMaxLength(120);
+	takesCodes(friendsId);
 	entry->addWidget(friendsId, 1);
 	const auto invite = control(u"add_by_id"_q, tr("Send request"), [this] {
 		const auto value = friendsId->text().trimmed();
@@ -364,7 +365,7 @@ void ChatWindow::State::addControl(const QJsonObject &data) {
 				if (!returningFromSettings) notify(tr("Couldn’t open System Settings."));
 			}), 0, Qt::AlignLeft);
 		}
-#elif defined(Q_OS_WIN)
+#elif defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	} else if (command == u"open_settings") {
 		const auto action = obj(data, "action");
 		const auto target = str(action, "settings_target");

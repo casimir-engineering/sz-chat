@@ -19,7 +19,7 @@
 
 // Its header also declares a struct named label.
 extern "C" int sysctlbyname(const char *, void *, size_t *, void *, size_t);
-#elif defined(Q_OS_WIN)
+#elif defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 #include "WinFiles.h"
 #endif
 
@@ -106,7 +106,7 @@ void addDevice(QJsonObject &fields) {
 	if (build && CFGetTypeID(build) == CFStringGetTypeID()) {
 		fields.insert(u"build"_q, QString::fromCFString(static_cast<CFStringRef>(build)));
 	}
-#elif defined(Q_OS_WIN)
+#elif defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	if (const auto model = WinFiles::model(); !model.isEmpty()) fields.insert(u"device"_q, model);
 	fields.insert(u"build"_q, QString::number(SZCHAT_BUILD));
 #endif

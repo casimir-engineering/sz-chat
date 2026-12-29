@@ -73,7 +73,7 @@ QList<SettingsEntry> ChatWindow::State::settingsTable() {
 	const auto called = str(profileToken.isEmpty() ? obj(inbox, "footer") : obj(profileData, "name"), profileToken.isEmpty() ? "name" : "value");
 	add(P::Profile, called.isEmpty() ? tr("Set name") : tr("Edit name"), { me }, u"rename change nickname display"_q, u"editName"_q);
 	add(P::Profile, tr("Add friends"), { me }, u"new contact invite link id people"_q, u"profileAdd"_q);
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	add(P::Profile, tr("Open SZ Chat when I sign in to Windows"), { me }, u"start startup autostart automatic boot login"_q, u"startWithWindows"_q);
 #endif
 

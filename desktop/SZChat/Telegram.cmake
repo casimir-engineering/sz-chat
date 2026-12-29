@@ -73,10 +73,17 @@ endforeach()
 # The licenses shown in the profile: on the Mac of everything in the app, elsewhere of what the library contains.
 if(APPLE)
     szchat_resource("${CMAKE_CURRENT_LIST_DIR}/licenses-mac.txt" "notices.txt")
+elseif(UNIX)
+    szchat_resource("${CMAKE_CURRENT_LIST_DIR}/licenses-linux.txt" "notices.txt")
 elseif(WIN32)
     szchat_resource("${CMAKE_CURRENT_LIST_DIR}/licenses-windows.txt" "notices.txt")
 else()
     szchat_resource("${CMAKE_CURRENT_LIST_DIR}/../../stack/apps/pdf/portable/friends/ACKNOWLEDGEMENTS.txt" "notices.txt")
+endif()
+
+# Linux has no sound of its own for a call.
+if(UNIX AND NOT APPLE)
+    szchat_resource("${_td_resources}/sounds/call_incoming.mp3" call_incoming.mp3)
 endif()
 
 function(szchat_telegram target)

@@ -1,6 +1,6 @@
 #include "ChatVoice.h"
 
-#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN) && !defined(Q_OS_LINUX)
 
 namespace ChatVoice {
 
