@@ -1,8 +1,6 @@
 # What only the Linux client has. Included by CMakeLists.txt.
 include(FetchContent)
 find_package(PkgConfig REQUIRED)
-# There are no modules here, and looking for them needs one more program.
-set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 # Linux has a number of its own: it isn't released with every version for the Mac.
 set(SZCHAT_BUILD 99)
