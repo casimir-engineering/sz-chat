@@ -163,7 +163,9 @@ bool writeFile(const QString &kind, const QString &owner, const QByteArray &valu
 	const auto path = place(kind, owner);
 	const auto folder = QFileInfo(path).path();
 	constexpr auto own = QFile::ReadOwner | QFile::WriteOwner;
-	if (!QDir().mkpath(folder) || !QFile::setPermissions(folder, own | QFile::ExeOwner)) return false;
+	// The folder around it is the profile's too, which only opens when nobody else can look inside.
+	if (!QDir().mkpath(folder) || !QFile::setPermissions(QFileInfo(folder).path(), own | QFile::ExeOwner)
+		|| !QFile::setPermissions(folder, own | QFile::ExeOwner)) return false;
 	auto file = QSaveFile(path);
 	return file.open(QIODevice::WriteOnly) && file.setPermissions(own) && file.write(value) == value.size() && file.commit();
 }

@@ -45,8 +45,11 @@ jobs:
         with: { version: "6.8.3", arch: linux_gcc_64, modules: qtimageformats qtpdf, cache: true }
       - name: Tools
         run: |
+          # GCC 12 stops with an error of its own on some of these files. The newer GCC would need newer systems to run on.
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc >/dev/null
+          echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
           sudo apt-get -q update
-          sudo apt-get -qy install ninja-build patchelf librsvg2-bin libssl-dev libtesseract-dev libwebrtc-audio-processing-dev \
+          sudo apt-get -qy install clang-18 g++-12 ninja-build patchelf librsvg2-bin libssl-dev libtesseract-dev libwebrtc-audio-processing-dev \
             tesseract-ocr-{eng,chi-sim,chi-tra,jpn,fra,deu,spa,rus} libgl-dev libxkbcommon-x11-0 libxkbcommon-dev \
             libxcb-{cursor0,icccm4,image0,keysyms1,render-util0,xinerama0,xkb1,shape0,randr0} libegl-dev libvulkan-dev >/dev/null
           mkdir -p tools
@@ -63,7 +66,7 @@ jobs:
       - name: App
         run: |
           desktop/SZChat/linux/notices.sh >> desktop/SZChat/licenses-linux.txt
-          export CXX=g++-12 CC=gcc-12
+          export CXX=clang++-18 CC=clang-18
           cmake -S desktop -B desktop/out/linux -G Ninja -DSZCHAT_DESKTOP=ON -DCMAKE_BUILD_TYPE=Release -DSZCHAT_HELPER_READY=ON -DSZCHAT_FFMPEG="$PWD/ffmpeg"
           cmake --build desktop/out/linux --target SZChat -- -k 0
       - name: The helper
