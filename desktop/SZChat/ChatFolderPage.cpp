@@ -335,6 +335,7 @@ void ChatWindow::State::linkedApps() {
 	box->setSpacing(st::inset);
 	// These ask something in a window of their own, once this one is really gone. Until then it counts as open.
 	const auto leave = [=, this](std::function<void()> run) {
+		leaveSettings(); // Or they would come back in between.
 		connect(popup, &QObject::destroyed, this, std::move(run), Qt::QueuedConnection);
 		popup->reject();
 	};

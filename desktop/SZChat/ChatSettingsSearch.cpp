@@ -476,6 +476,6 @@ bool ChatWindow::State::backToSettings() {
 
 // The person went on to something else.
 void ChatWindow::State::leaveSettings() {
-	sought.page = false;
+	sought.page = sought.opening = false;
 	if (const auto home = std::exchange(sought.home, nullptr)) home->deleteLater();
 }

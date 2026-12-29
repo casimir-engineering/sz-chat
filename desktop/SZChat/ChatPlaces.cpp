@@ -59,7 +59,7 @@ QList<Place> in(const QString &text, const QJsonArray &places) {
 		}
 		if (at < 0) continue;
 		next = at + words.size();
-		auto place = Place{ int(at), int(words.size()), value[u"query"].toString(words) };
+		auto place = Place{ int(at), int(words.size()), {}, value[u"query"].toString(words) };
 		const auto lat = value[u"lat"], lon = value[u"lon"];
 		place.point = lat.isDouble() && lon.isDouble();
 		if (place.point) {
@@ -75,10 +75,11 @@ QList<Place> in(const QString &text, const QJsonArray &places) {
 				const auto before = result.takeLast();
 				place.start = before.start;
 				place.length += before.length;
-				place.copy.prepend(before.copy);
+				place.query.prepend(before.query);
 			}
-			place.map = map(place.copy);
+			place.map = map(place.query);
 		}
+		place.copy = text.mid(place.start, place.length);
 		result.append(place);
 	}
 	return result;

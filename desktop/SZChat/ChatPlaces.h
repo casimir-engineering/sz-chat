@@ -9,7 +9,8 @@ namespace ChatPlaces {
 
 struct Place {
 	int start = 0, length = 0; // In the words that are shown.
-	QString copy; // The address, or the coordinates.
+	QString copy; // As it stands there.
+	QString query; // What the map is asked for. In a translation that is the original’s address.
 	bool point = false; // It is coordinates.
 	QUrl map;
 };
