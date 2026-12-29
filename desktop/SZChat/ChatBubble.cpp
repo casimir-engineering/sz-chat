@@ -2,6 +2,7 @@
 #include "ChatCard.h"
 #include "ChatComing.h"
 #include "ChatItems.h"
+#include "ChatPlaces.h"
 #include "ChatPreview.h"
 #include "ChatWords.h"
 #include "TelegramUi.h"
@@ -386,7 +387,8 @@ private:
 
 class MessageText final : public QLabel, public ChatHide::Personal {
 public:
-	explicit MessageText(QString raw) : _raw(std::move(raw)), _words(ChatWords::read(_raw)) {
+	explicit MessageText(QString raw, const QJsonArray &places = {}) : _raw(std::move(raw)), _words(ChatWords::read(_raw)) {
+		findPlaces(places);
 		setTextFormat(Qt::PlainText);
 		setWordWrap(true);
 		setMinimumWidth(st::gap);
@@ -482,6 +484,7 @@ public:
 	void setArriving() {
 		_arriving = true;
 		_links.clear();
+		_places.clear();
 		setAccessibleName(QObject::tr("New message"));
 	}
 
@@ -501,6 +504,15 @@ public:
 		if (_found == found) return;
 		_found = found;
 		update();
+	}
+
+	std::optional<ChatPlaces::Place> addressAt(QPoint point) const {
+		if (_places.isEmpty()) return {};
+		const auto at = letterAt(point);
+		for (const auto &one : _places) {
+			if (at >= one.start && at < one.start + one.length && !coveredIn(one.start, one.length)) return one;
+		}
+		return {};
 	}
 
 	QUrl linkAt(QPoint point) const {
@@ -536,12 +548,14 @@ protected:
 		painter.setPen(ink);
 		auto area = QTextLayout();
 		auto formats = QList<QTextLayout::FormatRange>();
-		for (const auto &link : _links) {
+		const auto drawLink = [&](int start, int length) {
 			auto format = QTextCharFormat();
 			format.setForeground(QColor(ink.lightness() > 140 ? 0x8CC8FF : 0x156BA4));
 			format.setFontUnderline(true);
-			formats.append({ link.start, link.length, format });
-		}
+			formats.append({ start, length, format });
+		};
+		for (const auto &link : _links) drawLink(link.start, link.length);
+		for (const auto &place : _places) if (!coveredIn(place.start, place.length)) drawLink(place.start, place.length);
 		for (const auto &[from, length] : _found) {
 			auto format = QTextCharFormat();
 			auto wash = QColor(ink.lightness() > 140 ? 0x6AB3F3 : 0x156BA4);
@@ -604,7 +618,7 @@ protected:
 			}
 			return;
 		}
-		setCursor(linkAt(event->pos()).isEmpty() && !hiddenAt(event->pos()) ? Qt::IBeamCursor : Qt::PointingHandCursor);
+		setCursor(opensAt(event->pos()).isEmpty() && !hiddenAt(event->pos()) ? Qt::IBeamCursor : Qt::PointingHandCursor);
 		event->ignore();
 	}
 
@@ -616,7 +630,7 @@ protected:
 			_sinceWord.invalidate();
 			return choose(0, int(text().size()));
 		}
-		_pressed = linkAt(event->pos());
+		_pressed = opensAt(event->pos());
 		_uncovers = hiddenAt(event->pos());
 		_downAt = event->pos();
 		const auto at = placeAt(event->pos());
@@ -643,10 +657,37 @@ protected:
 		_dragging = false;
 		const auto pressed = std::exchange(_pressed, {});
 		if (std::exchange(_uncovers, false) && _from == _to && hiddenAt(event->pos())) return uncover();
-		if (!pressed.isEmpty() && linkAt(event->pos()) == pressed) QDesktopServices::openUrl(pressed);
+		if (!pressed.isEmpty() && opensAt(event->pos()) == pressed) QDesktopServices::openUrl(pressed);
 	}
 
 private:
+	// What a click there opens.
+	QUrl opensAt(QPoint point) const {
+		if (const auto link = linkAt(point); !link.isEmpty()) return link;
+		const auto place = addressAt(point);
+		return place ? place->map : QUrl();
+	}
+
+	// Not in a link, and not in code.
+	void findPlaces(const QJsonArray &places) {
+		if (places.isEmpty()) return;
+		_places = ChatPlaces::in(_words.text, places);
+		_places.removeIf([&](const ChatPlaces::Place &place) {
+			const auto meets = [&](int from, int to) { return from < place.start + place.length && place.start < to; };
+			return std::any_of(_words.links.begin(), _words.links.end(), [&](const ChatWords::Link &link) { return meets(link.start, link.start + link.length); })
+				|| std::any_of(_words.marks.begin(), _words.marks.end(), [&](const ChatWords::Marked &one) {
+					return (one.mark == ChatWords::Mark::Code || one.mark == ChatWords::Mark::Block) && meets(one.start, one.end);
+				});
+		});
+	}
+
+	// Whether some of it is hidden until the person wants to see it.
+	bool coveredIn(int start, int length) const {
+		return covered() && std::any_of(_words.marks.begin(), _words.marks.end(), [&](const ChatWords::Marked &one) {
+			return one.mark == ChatWords::Mark::Hidden && one.start < start + length && start < one.end;
+		});
+	}
+
 	// Between which letters the pointer is. Above the words is their start, below them their end.
 	int placeAt(QPoint point, QTextLine::CursorPosition how = QTextLine::CursorBetweenCharacters) const {
 		auto area = QTextLayout();
@@ -685,11 +726,7 @@ private:
 		setText(closed ? _words.masked() : _words.text);
 		setAccessibleName(closed ? ChatWords::spoken(text()) : QString());
 		_links = _words.links;
-		if (closed) _links.removeIf([&](const ChatWords::Link &link) {
-			return std::any_of(_words.marks.begin(), _words.marks.end(), [&](const ChatWords::Marked &one) {
-				return one.mark == ChatWords::Mark::Hidden && one.start < link.start + link.length && link.start < one.end;
-			});
-		});
+		if (closed) _links.removeIf([&](const ChatWords::Link &link) { return coveredIn(link.start, link.length); });
 		_styles.clear();
 		// So many would make every drawing slow.
 		if (_words.marks.size() > 1000) return;
@@ -724,6 +761,7 @@ private:
 	const ChatWords::Words _words;
 	QList<QTextLayout::FormatRange> _styles;
 	QList<ChatWords::Link> _links;
+	QList<ChatPlaces::Place> _places;
 	QList<QPair<int, int>> _found; // Where the words somebody searches for stand.
 	QUrl _pressed;
 	bool _uncovers = false;
@@ -1530,7 +1568,8 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	const auto meaning = translated(item);
 	const auto doubtful = flag(obj(item, "translation"), "uncertain");
 	const auto switched = !meaning.isEmpty() && !doubtful && !options.original;
-	const auto body = words.isEmpty() || !large.isEmpty() ? nullptr : new MessageText(switched ? meaning : words);
+	const auto body = words.isEmpty() || !large.isEmpty() ? nullptr : new MessageText(switched ? meaning : words,
+		switched ? obj(item, "translation")[u"places"].toArray() : said.isEmpty() ? item[u"places"].toArray() : QJsonArray());
 	if (body) column->addWidget(body);
 	if (!large.isEmpty()) column->addWidget(new LargeEmoji(large), 0, bare && mine ? Qt::AlignRight : Qt::AlignLeft);
 	if (body && waits) body->setArriving();
@@ -1582,6 +1621,15 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 			const auto entry = menu->addAction(title, card, [=] { action(command, {{ u"path"_q, path }}); });
 			entry->setObjectName(command + u"Action"_q);
 		};
+		const auto part = MessageText::Chosen && card->isAncestorOf(MessageText::Chosen) ? MessageText::Chosen.data() : nullptr;
+		const auto spot = body ? body->addressAt(body->mapFrom(card, pos)) : std::nullopt;
+		if (spot) {
+			menu->addAction(QObject::tr("Open in maps"), card, [=] { QDesktopServices::openUrl(spot->map); })->setObjectName(u"openMapAction"_q);
+			menu->addAction(spot->point ? QObject::tr("Copy coordinates") : QObject::tr("Copy address"), card, [=] {
+				QApplication::clipboard()->setText(spot->copy);
+			})->setObjectName(u"copyAddressAction"_q);
+			menu->addSeparator();
+		}
 		if (!tile && !album && canGoAgain(item)) add(QObject::tr("Try again"), u"retry_item"_q);
 		if (options.reply) add(QObject::tr("Reply"), u"reply"_q);
 		if (!options.mark.isEmpty()) {
@@ -1605,8 +1653,12 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 				QApplication::clipboard()->setText(link);
 			})->setObjectName(u"copyLinkAction"_q);
 		}
-		if (const auto part = MessageText::Chosen; part && card->isAncestorOf(part)) {
+		if (part) {
 			menu->addAction(QObject::tr("Copy selected text"), part, [] { copyPicked(); })->setObjectName(u"copySelectedAction"_q);
+			const auto words = part->chosen().simplified();
+			if (!spot && !words.isEmpty() && words.size() <= ChatPlaces::kLongest && !words.contains(ChatWords::kCovered)) {
+				menu->addAction(QObject::tr("Open in maps"), part, [=] { QDesktopServices::openUrl(ChatPlaces::map(words)); })->setObjectName(u"openMapAction"_q);
+			}
 		}
 		if (body && !waits && body->covered()) {
 			menu->addAction(QObject::tr("Show hidden text"), body, [=] { body->uncover(); })->setObjectName(u"uncoverAction"_q);

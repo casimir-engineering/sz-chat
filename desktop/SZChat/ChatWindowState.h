@@ -8,6 +8,7 @@
 #include "ChatListener.h"
 #include "ChatPictures.h"
 #include "ChatPreview.h"
+#include "ChatSettingsSearch.h"
 #include "ChatMesh.h"
 #include "FriendsClient.h"
 #include "TelegramUi.h"
@@ -708,6 +709,22 @@ private:
 	void profile();
 	void showProfile();
 	void meshSettings();
+	// The search in there: see ChatSettingsTable.cpp for what it finds.
+	[[nodiscard]] QList<SettingsEntry> settingsTable();
+	void searchSettings(QDialog *popup, QVBoxLayout *box, QWidget *form);
+	void openSetting(const SettingsEntry &entry);
+	void markSetting(QWidget *in, const SettingsEntry &entry, int left = 50);
+	void settingsAgain();
+	bool backToSettings();
+	void leaveSettings();
+	void countStoredChats(std::function<void(int)> done);
+	struct {
+		QPointer<QDialog> home; // The settings, out of sight while a page that was found is open.
+		bool page = false; // That page is the profile, in the window itself.
+		bool opening = false;
+		int chats = -1; // With photos or files that can be deleted. Not known yet: -1.
+		std::function<void()> refresh, form;
+	} sought;
 	bool joining() const;
 	QPushButton *existingButton();
 	void startOver(bool join);

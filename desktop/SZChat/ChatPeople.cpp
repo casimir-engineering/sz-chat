@@ -19,7 +19,7 @@ void ChatWindow::State::showProfile() {
 	column->setContentsMargins(st::margin, st::inset, st::margin, st::inset);
 	const auto top = new QHBoxLayout();
 	const auto back = iconButton(u"closeProfile"_q, tr("Back"), u"back"_q);
-	connect(back, &QPushButton::clicked, this, &State::closeConversation);
+	connect(back, &QPushButton::clicked, this, [this] { if (!backToSettings()) closeConversation(); });
 	top->addWidget(back);
 	top->addWidget(label(tr("My profile"), u"title"_q));
 	top->addStretch();

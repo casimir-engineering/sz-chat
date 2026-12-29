@@ -18,6 +18,7 @@ void ChatWindow::State::applyMesh(const QJsonObject &settings) {
 
 void ChatWindow::State::meshSettings() {
 	if (!online || dialog || meshOptions.isEmpty() || (!currentCall.isEmpty() && !compact)) return;
+	leaveSettings();
 	const auto initial = meshOptions;
 	const auto popup = new QDialog(w);
 	dialog = popup;
@@ -26,9 +27,14 @@ void ChatWindow::State::meshSettings() {
 	popup->setWindowTitle(tr("Settings"));
 	popup->setWindowModality(Qt::WindowModal);
 	popup->setMinimumWidth(st::sideWidth);
-	const auto box = new QVBoxLayout(popup);
-	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
+	const auto whole = new QVBoxLayout(popup);
+	whole->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
+	whole->setSpacing(st::inset);
+	const auto form = new QWidget();
+	const auto box = new QVBoxLayout(form);
+	box->setContentsMargins(0, 0, 0, 0);
 	box->setSpacing(st::inset);
+	searchSettings(popup, whole, form);
 	const auto looks = new QComboBox();
 	looks->setObjectName(u"appearance"_q);
 	looks->setAccessibleName(tr("Appearance"));
@@ -116,7 +122,7 @@ void ChatWindow::State::meshSettings() {
 	const auto save = button(tr("Save"), u"saveMesh"_q, u"primary"_q);
 	save->setDefault(true);
 	actions->addWidget(save);
-	box->addLayout(actions);
+	whole->addLayout(actions);
 	connect(save, &QPushButton::clicked, popup, [=, this] {
 		if (!online || dialog != popup || meshOptions.isEmpty()) return;
 		if (looks->currentIndex() != QSettings().value(u"appearance"_q, 0).toInt()) {

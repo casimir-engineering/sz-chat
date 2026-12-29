@@ -182,6 +182,9 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	}
 	connect(new QShortcut(QKeySequence::New, w), &QShortcut::activated,
 		this, &State::newGroup);
+	connect(pages, &QStackedWidget::currentChanged, this, [this] {
+		if (sought.page && pages->currentWidget() != profilePage) leaveSettings();
+	});
 	connect(new QShortcut(QKeySequence::Find, w), &QShortcut::activated,
 		this, [this] {
 			if (!currentCall.isEmpty() && !compact) return;
@@ -211,6 +214,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 			else if (sidebar->currentIndex()) closeSearch(true);
 			else if (extraBar->isVisible()) stopExtras();
 			else if (!search->text().isEmpty()) search->clear();
+			else if (backToSettings()) return;
 			else if (pages->currentWidget() != welcomePage) closeConversation();
 			else closeSearch();
 		});
@@ -568,6 +572,7 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	deferredAlertThread.clear();
 	endCall();
 	if (translation.question) translation.question->reject();
+	leaveSettings();
 	// Joining gives this Mac another account. Its page stays to say so.
 	if (dialog && (keepDrafts || dialog != linking.sheet)) dialog->done(QDialog::Rejected);
 	if (folderDialog) folderDialog->done(QDialog::Rejected);

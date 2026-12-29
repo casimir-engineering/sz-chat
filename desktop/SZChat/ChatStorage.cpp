@@ -51,6 +51,14 @@ void ChatWindow::State::applyFiles(const QJsonObject &settings) {
 	filesButton->setVisible(storage || !autoFiles.isEmpty());
 }
 
+// How many chats have photos or files that can be deleted.
+void ChatWindow::State::countStoredChats(std::function<void(int)> done) {
+	askQuietly(u"storage"_q, {}, [=](bool ok, QJsonObject data) {
+		const auto chats = data[u"chats"].toArray();
+		done(!ok ? 0 : int(std::count_if(chats.begin(), chats.end(), [](const QJsonValue &chat) { return bytesOf(chat.toObject()) > 0; })));
+	});
+}
+
 void ChatWindow::State::filesPage() {
 	if (!online || dialog || (!currentCall.isEmpty() && !compact)) return;
 	const auto popup = new QDialog(w);
