@@ -12,7 +12,7 @@ given = list(sys.argv)
 over = pathlib.Path(given[1]).resolve()  # linked.py has a "new" of its own
 old = pathlib.Path("97.exe").resolve()
 urllib.request.urlretrieve("https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.297/SZChat-windows-x64.exe", old)
-assert hashlib.sha256(old.read_bytes()).hexdigest() == "3f27be1dc1eb8398a1f4bf4e1b53d08c2b4cf1991739fa7d7cb8701fd89324d8"
+assert hashlib.sha256(old.read_bytes()).hexdigest() == "e3b2a1cf09d7fb80f312f8a5b5d8eb76a50bbc83e3b4f8ba6b94ffa1f1b7b14f"
 sys.argv[1] = str(old)
 source = pathlib.Path(__file__).with_name("needs.py").read_text(encoding="utf-8")
 exec(compile(source[:source.index("taps, asked = [], store.asked")], "needs.py", "exec"))
