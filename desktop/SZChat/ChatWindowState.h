@@ -4,6 +4,7 @@
 #include "ChatVoiceViews.h"
 #include "ChatWindow.h"
 #include "ChatFind.h"
+#include "ChatImageScan.h"
 #include "ChatItems.h"
 #include "ChatListener.h"
 #include "ChatPictures.h"
@@ -29,7 +30,6 @@
 
 class QTabBar;
 class ChatCallEngine;
-namespace ChatImageScan { struct Code; }
 class ChatCallPanel;
 class QCheckBox;
 class QHBoxLayout;
@@ -40,6 +40,7 @@ public:
 	State(ChatWindow *window, FriendsClient *client);
 	~State() override { saveDrafts(); }
 	void suspendCallVideo();
+	void useCode(const QString &text);
 	void leaveCompare();
 	void endCall();
 	void focusAlerts();
@@ -491,6 +492,20 @@ private:
 	// `person`: a friend whose code it should be.
 	void scanCode(QByteArray picture = {}, const QString &person = {});
 	void useCodes(const QList<ChatImageScan::Code> &codes, bool camera, const QString &person);
+	// A picture of a code, a link or an ID from the clipboard. False if it is none of these.
+	bool pasteCode();
+	// Lets a search field take what `pasteCode` does.
+	void takesCodes(QLineEdit *field);
+	void useLater(const QString &text);
+	void lookForCode(const QStringList &paths);
+	struct {
+		QString text; // Clicked, and waiting until it can be asked about.
+		QElapsedTimer since;
+		QTimer again;
+		QStringList paths; // The pictures about to be sent, and the code in them.
+		QList<ChatImageScan::Code> found;
+		QPushButton *use = nullptr;
+	} codeSeen;
 	// Whether a friend is really who they say.
 	void scannedPerson(const ChatImageScan::Code &code, bool camera, const QString &ref);
 	QWidget *scanQuestion(const QJsonObject &question);

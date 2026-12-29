@@ -1,4 +1,5 @@
 #include "ChatPreview.h"
+#include "ChatWindow.h"
 
 #include "ChatPhotoText.h"
 #ifdef Q_OS_MACOS
@@ -437,6 +438,13 @@ void showCode(QWidget *over, const QString &value, QPoint at) {
 		row->addWidget(item);
 	};
 	button("copyQR", QObject::tr("Copy"), [=] { copyLocal(over, value); });
+	if (ChatWindow::isCode(value)) button("useQR", QObject::tr("Use code"), [=] {
+		// Only once the picture has gone: using it may ask something first.
+		QTimer::singleShot(0, over->window(), &QWidget::close);
+		for (const auto one : QApplication::topLevelWidgets()) {
+			if (const auto chat = qobject_cast<ChatWindow*>(one)) QTimer::singleShot(0, chat, [=] { chat->useCode(value.trimmed()); });
+		}
+	});
 	if (web) button("openQR", QObject::tr("Open link"), [=] { QDesktopServices::openUrl(QUrl::fromEncoded(address, QUrl::StrictMode)); });
 	box->addLayout(row);
 	popup->adjustSize();

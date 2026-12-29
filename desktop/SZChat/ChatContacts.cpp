@@ -174,6 +174,7 @@ void ChatWindow::State::buildContacts() {
 	book.search->setMinimumHeight(st::button);
 	book.search->setMaxLength(120);
 	connect(book.search, &QLineEdit::textChanged, this, [this] { renderContacts(); });
+	takesCodes(book.search);
 	box->addWidget(book.search);
 	book.tabs = new QTabBar();
 	book.tabs->setObjectName(u"contactTabs"_q);
