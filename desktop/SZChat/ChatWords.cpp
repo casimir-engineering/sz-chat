@@ -69,9 +69,10 @@ QString mask(QString text, int from, int to) {
 
 QList<Link> links(const QString &text) {
 	static const auto known = QRegularExpression(
-		// Chinese text often stands around a link without a space: a link starts after a Chinese sign and ends at the next.
+		// Chinese text often stands around a link without a space: a link ends at the first Chinese sign,
+		// and a full address may start right after one. A bare name may not: “海报v2.ai” is no website.
 		// A mail address is tried once from its first sign and a website has 20 parts at most, or long texts would take seconds.
-		QString(u"(?<!(?![\\p{Han}\\p{Hiragana}\\p{Katakana}])[\\p{L}\\p{N}@./_-])(?:(?:https?://|www\\.)%1+|szchat://[!-~]+|"
+		QString(u"(?<!(?!\\p{Han})[\\p{L}\\p{N}@./_-])(?:https?://|www\\.)%1+|(?<![\\p{L}\\p{N}@./_-])(?:szchat://[!-~]+|"
 			"(?<![%+])[a-z0-9._%+-]+@(?:[a-z0-9-]+\\.)+[a-z]{2,}|"
 			"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.){1,20}(?:com|cn|org|net|io|dev|app|ai|inc|co|me|hk|fr|de|eu|uk|us)(?![a-z0-9.-]*[a-z0-9@])(?:[/?#]%1*)?)"_s)
 			.replace(u"%1"_s, u"[^\\s<>\"\\x{AB}\\x{BB}\\p{Han}\\x{3000}-\\x{303F}\\x{FF00}-\\x{FFEF}\\x{2018}-\\x{201F}]"_s),
