@@ -115,7 +115,7 @@ internal fun TranslationSettings(back: () -> Unit) {
                     "Left of the paperclip. It puts your message into the other person’s language. You see it before you send it.", button::set)
             }
             HorizontalDivider(thickness = .5.dp)
-            Text("Translated by", Modifier.padding(start = 18.dp, top = 14.dp, bottom = 4.dp), color = colors.primary, fontSize = 15.sp)
+            Text("Translated by", Modifier.findable("Translated by").padding(start = 18.dp, top = 14.dp, bottom = 4.dp), color = colors.primary, fontSize = 15.sp)
             for (choice in engines) {
                 EngineRow(choice, choice == engine, !busy) { if (choice != engine) proceed(Setup(choice, model, false)) }
                 if (choice == "openrouter" && choice == engine) {
@@ -192,7 +192,7 @@ internal fun SendToUs(close: () -> Unit, agree: () -> Unit) = AlertDialog(onDism
 
 @Composable
 private fun SettingRow(title: String, value: String, enabled: Boolean, open: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = open).heightIn(min = 58.dp)
+    Column(Modifier.findable(title).fillMaxWidth().clickable(enabled = enabled, onClick = open).heightIn(min = 58.dp)
         .padding(horizontal = 18.dp, vertical = 9.dp), Arrangement.Center) {
         Text(title, fontSize = 17.sp)
         Text(value, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

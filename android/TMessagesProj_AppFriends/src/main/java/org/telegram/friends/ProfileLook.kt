@@ -72,7 +72,7 @@ internal enum class ProfileSign(val day: Int, val night: Int) {
 internal fun RowScope.ProfileButton(sign: ProfileSign, word: String, enabled: Boolean = true, first: Boolean = false, press: () -> Unit) {
     val color = if (first) MaterialTheme.colorScheme.onPrimary else Tones.profileButton.now
     Column(Modifier.weight(1f).fillMaxHeight().heightIn(min = Sizes.profileButton).clip(RoundedCornerShape(Sizes.cardCorner)).background(if (first) MaterialTheme.colorScheme.primary else Tones.card.now)
-        .clickable(enabled, role = Role.Button, onClick = press).alpha(if (enabled) 1f else .5f).padding(horizontal = 1.dp, vertical = 7.dp),
+        .findable(word).clickable(enabled, role = Role.Button, onClick = press).alpha(if (enabled) 1f else .5f).padding(horizontal = 1.dp, vertical = 7.dp),
         Arrangement.spacedBy(2.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         Icon(painterResource(if (LocalAppearance.current.dark) sign.night else sign.day), null, Modifier.size(24.dp), tint = color)
         Text(word, style = Texts.profileButton, color = color, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)

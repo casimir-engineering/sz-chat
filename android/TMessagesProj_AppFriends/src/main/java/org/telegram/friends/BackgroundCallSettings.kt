@@ -135,7 +135,7 @@ internal fun BackgroundSettings() {
             delay(3_000)
         }
     }
-    if (allowed) Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 13.dp)) {
+    if (allowed) Column(Modifier.findable("While SZ Chat is closed").fillMaxWidth().padding(horizontal = 18.dp, vertical = 13.dp)) {
         Text("While SZ Chat is closed", fontSize = 17.sp)
         Text(words(standing), Modifier.padding(top = 2.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
     }
@@ -162,7 +162,7 @@ internal fun BackgroundSettings() {
         always = it
         hide = it && showStatus
     }
-    if (always) Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { openConnection(activity) }.padding(horizontal = 18.dp, vertical = 12.dp)) {
+    if (always) Column(Modifier.findable("Connection status").fillMaxWidth().clickable(role = Role.Button) { openConnection(activity) }.padding(horizontal = 18.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Connection status", Modifier.weight(1f), fontSize = 17.sp)
             Text(if (showStatus) "Shown" else "Hidden", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
@@ -175,7 +175,7 @@ internal fun BackgroundSettings() {
 
 @Composable
 private fun Needed(label: String, note: String = "", action: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = action).heightIn(min = 48.dp)
+    Column(Modifier.findable(label).fillMaxWidth().clickable(role = Role.Button, onClick = action).heightIn(min = 48.dp)
         .padding(horizontal = 18.dp, vertical = 13.dp)) {
         Text(label, color = MaterialTheme.colorScheme.primary, fontSize = 17.sp)
         if (note.isNotBlank()) Text(note, Modifier.padding(top = 2.dp, end = 60.dp),

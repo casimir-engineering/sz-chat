@@ -66,6 +66,9 @@ internal fun deviceIntent(action: JSONObject, owner: String = ""): DeviceIntent?
     return DeviceIntent(name, fields)
 }
 
+/** The states of linking this device in which it can go on. */
+internal val JOINING = setOf("waiting", "checking", "wrong_code", "not_reached", "denied", "expired", "too_many_attempts")
+
 private data class DeviceConfirmation(val words: JSONObject, val intent: DeviceIntent, val openJoin: Boolean = false)
 
 @Composable
@@ -171,7 +174,7 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, link: Bo
                         devices.optJSONObject("files")?.let { files ->
                             val action = files.optJSONObject("action")
                             val intent = action?.let { deviceIntent(it) }?.takeIf { it.name == "copy_from_devices" }
-                            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                            Row(Modifier.findable(files.string("label")).fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                                 Text(files.string("label"), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 if (intent != null) TextButton({ submit(intent) }, enabled = ready && !busy) { Text(action.string("label")) }
                             }
@@ -188,8 +191,8 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, link: Bo
                         }
                     }
                     when {
-                        joinState in listOf("waiting", "checking", "wrong_code", "not_reached", "denied", "expired", "too_many_attempts") ->
-                            Button(onClick = { linking = true }, modifier = Modifier.fillMaxWidth()) {
+                        joinState in JOINING ->
+                            Button(onClick = { linking = true }, modifier = Modifier.findable("Continue linking").fillMaxWidth()) {
                                 Text("Continue linking")
                             }
                         joinOffer != null -> {
@@ -203,7 +206,7 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, link: Bo
                                         if (words != null && intent?.name == "reset_friends")
                                             confirmation = DeviceConfirmation(words, intent, openJoin = true)
                                     }
-                                }, enabled = ready && !busy, modifier = Modifier.fillMaxWidth()) {
+                                }, enabled = ready && !busy, modifier = Modifier.findable(action.string("label").ifBlank { "Use my existing profile" }).fillMaxWidth()) {
                                     Text(action.string("label").ifBlank { "Use my existing profile" })
                                 }
                             }
@@ -266,7 +269,7 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, link: Bo
 
 @Composable
 private fun DeviceHeading(text: String) {
-    if (text.isNotBlank()) Text(text, style = MaterialTheme.typography.titleMedium,
+    if (text.isNotBlank()) Text(text, Modifier.findable(text), style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
 }
 

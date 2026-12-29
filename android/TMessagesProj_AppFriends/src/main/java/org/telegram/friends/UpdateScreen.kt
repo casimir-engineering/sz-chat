@@ -105,12 +105,12 @@ internal fun UpdateScreen(back: (() -> Unit)? = null) {
                         Text(if (state.ready) "Install update" else if (state.resumes) "Continue now" else if (begun != null) "Continue download" else "Download update")
                     }
                 }
-                TextButton(onClick = { Updates.manual() }, modifier = Modifier.padding(vertical = 8.dp)) {
+                TextButton(onClick = { Updates.manual() }, modifier = Modifier.padding(vertical = 8.dp).findable("Check for updates")) {
                     Text("Check for updates")
                 }
             }
             HorizontalDivider()
-            Row(Modifier.fillMaxWidth().heightIn(min = 62.dp).toggleable(automatic, role = Role.Switch,
+            Row(Modifier.findable("Auto-download").fillMaxWidth().heightIn(min = 62.dp).toggleable(automatic, role = Role.Switch,
                 onValueChange = Updates::automatic), verticalAlignment = Alignment.CenterVertically) {
                 Text("Auto-download", Modifier.weight(1f), fontSize = 17.sp)
                 Switch(checked = automatic, onCheckedChange = null)

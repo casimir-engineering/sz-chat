@@ -20,12 +20,12 @@ internal fun AutoFiles(settings: JSONObject?) {
     val run = settingsAction()
     var open by remember { mutableStateOf<String?>(null) }
     Column {
-        Text(sizes.string("label").asLabel(), Modifier.padding(start = 18.dp, top = 18.dp, end = 18.dp, bottom = 4.dp),
+        Text(sizes.string("label").asLabel(), Modifier.findable(sizes.string("label")).padding(start = 18.dp, top = 18.dp, end = 18.dp, bottom = 4.dp),
             color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
         Text(sizes.string("note").asLabel(), Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
         for (field in listOf("mobile", "wifi")) {
             val row = sizes.optJSONObject(field) ?: continue
-            Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { open = field }.padding(horizontal = 18.dp, vertical = 12.dp)) {
+            Column(Modifier.findable(row.string("label")).fillMaxWidth().clickable(role = Role.Button) { open = field }.padding(horizontal = 18.dp, vertical = 12.dp)) {
                 Text(row.string("label").asLabel(), fontSize = 17.sp)
                 Text(row.string("value_label").asLabel(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
             }

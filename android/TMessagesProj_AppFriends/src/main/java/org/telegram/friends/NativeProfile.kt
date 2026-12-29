@@ -105,6 +105,9 @@ internal fun NativeProfile(data: JSONObject?, back: (() -> Unit)?, devices: () -
         FriendsHost.call("set_picture", JSONObject().put("picture", image))
     }
     val scroll = rememberLazyListState()
+    LaunchedEffect(FoundRow.title, data != null) {
+        when (FoundRow.title) { "Copy invite link", "Reset link" -> scroll.scrollToItem(1); "Download links" -> scroll.scrollToItem(if (url.isBlank()) 1 else 2) }
+    }
     ProfilePage(name.ifBlank { "Profile" }, remember { derivedStateOf { scroll.firstVisibleItemIndex > 0 } }.value, back) {
         if (busy || data == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (data == null) return@ProfilePage
@@ -141,7 +144,7 @@ internal fun NativeProfile(data: JSONObject?, back: (() -> Unit)?, devices: () -
                 }
             }
             if (downloads.isNotEmpty()) {
-                item { Text("Download links", Modifier.padding(start = 30.dp, top = 14.dp, bottom = 6.dp).semantics { heading() }, style = Texts.heading, color = Tones.heading.now) }
+                item { Text("Download links", Modifier.findable("Download links").padding(start = 30.dp, top = 14.dp, bottom = 6.dp).semantics { heading() }, style = Texts.heading, color = Tones.heading.now) }
                 item { ListSearch(query, downloads.size, Modifier.padding(horizontal = Sizes.cardSide, vertical = 4.dp)) { query = it } }
                 val shown = downloads.filter { found(query, it.string("file_name")) }
                 if (shown.isEmpty()) item { NothingFound(Modifier.padding(horizontal = 30.dp)) }

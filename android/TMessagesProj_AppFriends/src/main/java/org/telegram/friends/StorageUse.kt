@@ -96,6 +96,13 @@ internal fun CardPart(first: Boolean = false, last: Boolean = false, content: @C
         shape = RoundedCornerShape(top, top, bottom, bottom), color = Tones.card.now, contentColor = Tones.text.now) { Column(content = content) }
 }
 
+/** How many parts of the list [storageUse] makes. */
+internal val StorageUse?.parts get() = when {
+    this?.data == null -> 0
+    chats.isEmpty() -> 1
+    else -> 2 + (if (all || chats.size <= 5) chats.size else 6)
+}
+
 internal fun LazyListScope.storageUse(use: StorageUse?) {
     val data = use?.data ?: return
     val chats = use.chats

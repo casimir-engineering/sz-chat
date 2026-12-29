@@ -141,7 +141,7 @@ internal fun FolderTreePage(tree: FolderTree, plugins: PluginStore, library: Cha
                 .dragFolders(tree, backwards) { id, at -> menu = id to at }, tree.list,
                 PaddingValues(start = Sizes.cardSide, end = Sizes.cardSide, bottom = 96.dp)) {
                 item(key = "new") {
-                    Row(cards.at("new").fillMaxWidth().padding(bottom = 12.dp).clip(RoundedCornerShape(Sizes.cardCorner)).background(card)
+                    Row(cards.at("new").fillMaxWidth().padding(bottom = 12.dp).clip(RoundedCornerShape(Sizes.cardCorner)).background(card).findable("New folder")
                         .clickable(role = Role.Button) { create(null) }.heightIn(min = Sizes.row).padding(horizontal = Sizes.rowSide), verticalAlignment = Alignment.CenterVertically) {
                         Icon(painterResource(R.drawable.folder_new), null, Modifier.size(24.dp), tint = Tones.accent.now)
                         Text("New folder", Modifier.padding(start = Sizes.tileText), color = Tones.accent.now, style = Texts.row)

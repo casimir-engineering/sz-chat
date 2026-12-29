@@ -65,26 +65,26 @@ private fun AssistantSettings(session: AssistantSession, agent: Agent, agents: (
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Text(agent.name, color = colors.primary, fontWeight = FontWeight.SemiBold)
             Text(agent.model, color = colors.onSurfaceVariant)
-            TextButton(agents) { Text("Manage agents and models") }
+            TextButton(agents, Modifier.findable("Manage agents and models")) { Text("Manage agents and models") }
             val off = remember(agent) { rights.off }
-            Column(Modifier.fillMaxWidth().clickable(onClick = abilities).padding(vertical = 8.dp)) {
+            Column(Modifier.findable("What it can do").fillMaxWidth().clickable(onClick = abilities).padding(vertical = 8.dp)) {
                 Text("What it can do")
                 Text(if (off.isEmpty()) "Everything" else "Turned off: " + Ability.entries.filter { it in off }.joinToString { it.label.replaceFirstChar(Char::lowercase) }, color = colors.onSurfaceVariant)
             }
-            if (Ability.READ !in off) Column(Modifier.fillMaxWidth().clickable(onClick = access).padding(vertical = 8.dp)) {
+            if (Ability.READ !in off) Column(Modifier.findable("What it can read").fillMaxWidth().clickable(onClick = access).padding(vertical = 8.dp)) {
                 Text("What it can read")
                 Text(reading(context, session.account, agent), color = colors.onSurfaceVariant)
             }
-            if (allowed.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            if (allowed.isNotEmpty()) Column(Modifier.findable("Allowed without asking you").fillMaxWidth().padding(vertical = 8.dp)) {
                 Text("Allowed without asking you")
                 Text(allowed.joinToString().replaceFirstChar { it.uppercase() }, color = colors.onSurfaceVariant)
                 TextButton({ rights.clear(); allowed = emptyList() }, contentPadding = PaddingValues(0.dp)) { Text("Ask me again") }
             }
-            Column(Modifier.fillMaxWidth().clickable(onClick = key).padding(vertical = 8.dp)) {
+            Column(Modifier.findable("OpenRouter key").fillMaxWidth().clickable(onClick = key).padding(vertical = 8.dp)) {
                 Text("OpenRouter key")
                 Text(keyState(), color = colors.onSurfaceVariant)
             }
-            if (session.turns.isNotEmpty()) TextButton({ session.clear(); close() }) { Text("Clear assistant chat") }
+            if (session.turns.isNotEmpty()) TextButton({ session.clear(); close() }, Modifier.findable("Clear assistant chat")) { Text("Clear assistant chat") }
         }
     }, confirmButton = { TextButton(close) { Text("Close") } })
 }
@@ -115,7 +115,9 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
     val colors = MaterialTheme.colorScheme
     val base = store.state
     val canUndo = base?.canUndo == true || library.state.assistantEdits.isNotEmpty()
-    var settings by remember { mutableStateOf(false) }
+    // The search of the settings leads straight to them, and closing them leads back to it.
+    var led by remember { mutableStateOf(FoundRow.leadsTo(SettingsPlace.ASSISTANT_SETTINGS)) }
+    var settings by remember { mutableStateOf(led) }
     // Null: nobody asks for the key. True: what needs it goes on afterwards.
     var asking by remember { mutableStateOf<Boolean?>(null) }
     // Choosing chats: false for the next message only, true for what the agent can always read.
@@ -253,7 +255,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
     if (agents) AgentPicker(session) { agents = false }
     if (changing) AgentPicker(session, profile) { changing = false }
     if (settings) AssistantSettings(session, profile, { settings = false; agents = true }, { settings = false; changing = true },
-        { settings = false; context = true }, { settings = false; asking = false }) { settings = false }
+        { settings = false; context = true }, { settings = false; asking = false }) { settings = false; if (led) back() }
     if (looking != null) SendPreview(session.draft, looking, edits, false, false, { looking = null }, send = if (enabled && reading == 0 && !waits) ({ _ -> looking = null; send() }) else null)
     AttachSheet(attaching, (MOST_FILES - session.draft.value.files.size).coerceAtLeast(1), { attaching = false }, ::attach, { session.notice = it },
         "What you attach goes to OpenRouter and the company that runs the model, also with your next questions.", videos = false, take = ::attach)
@@ -293,7 +295,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
             Header(profile.name, status, { if (!busy) back() }) {
                 TelegramButton(R.drawable.msg_bot, "Choose agent", enabled = !thinking && !busy) { agents = true }
                 if (canUndo) TelegramButton(R.drawable.chats_undo, "Undo earlier assistant changes", enabled = enabled) { undo = true }
-                TelegramButton(R.drawable.msg_settings, "Assistant settings", enabled = !thinking && !busy) { settings = true }
+                TelegramButton(R.drawable.msg_settings, "Assistant settings", enabled = !thinking && !busy) { led = false; settings = true }
             }
             Box(Modifier.fillMaxWidth().weight(1f).chatBackground(window = true)) {
                 ChatPattern()

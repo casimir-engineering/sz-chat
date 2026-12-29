@@ -557,8 +557,43 @@ private fun MessengerScreens() {
         dismissInput()
         page = if (fromContacts) Page.Contacts else Page.Chats
     }
+    // The page that a result of the search of the settings opened. Back leads from it to the results.
+    val settingsSearch = remember(account) { SettingsSearch() }
+    var led by remember { mutableStateOf<Page?>(null) }
+    LaunchedEffect(page) {
+        if (page != led) { FoundRow.forget(); if (page == Page.Settings) led = null }
+        if (page == Page.Chats || page == Page.Contacts) { led = null; settingsSearch.edit("") }
+    }
+    fun openSetting(place: SettingsPlace, row: String?) {
+        dismissInput()
+        FoundRow.look(place, row)
+        val from = Page.Settings
+        when (place) {
+            SettingsPlace.MAIN -> return
+            SettingsPlace.PROFILE -> page = Page.Profile
+            SettingsPlace.CALLS -> page = Page.Calls
+            SettingsPlace.APPEARANCE -> page = Page.Appearance
+            SettingsPlace.BACKGROUND -> page = Page.ChatBackground
+            SettingsPlace.PRIVACY -> page = Page.Privacy
+            SettingsPlace.FRIENDS_SEE -> page = Page.FriendsSee(from)
+            SettingsPlace.LOCK -> page = Page.Lock
+            SettingsPlace.NOTIFICATIONS -> page = Page.Notifications
+            SettingsPlace.STORAGE -> page = Page.Storage
+            SettingsPlace.FOLDERS -> page = Page.Folders(account, from)
+            SettingsPlace.APPS -> page = Page.LinkedApps(from)
+            SettingsPlace.DEVICES -> page = Page.Devices(from)
+            SettingsPlace.TRANSLATION -> page = Page.Translation(from)
+            SettingsPlace.MESH -> page = Page.Mesh
+            SettingsPlace.ASSISTANT, SettingsPlace.ASSISTANT_SETTINGS -> launchAssistant(from, emptySet())
+            SettingsPlace.PHONE_ASSISTANT -> page = Page.PhoneAssistant
+            SettingsPlace.UPDATES -> page = Page.Updates
+            SettingsPlace.LICENSES -> page = Page.Licenses
+        }
+        led = page
+    }
     val back = {
-        when (val current = page) {
+        if (page == led) { dismissInput(); page = Page.Settings }
+        else when (val current = page) {
             is Page.Details -> page = current.from
             is Page.GroupInfo -> page = current.from
             is Page.Person -> page = current.from
@@ -698,7 +733,8 @@ private fun MessengerScreens() {
                             { page = Page.Updates }, { page = Page.Devices(current) }, { page = Page.Notifications },
                             { page = Page.Storage }, { page = Page.Mesh },
                             { page = Page.Folders(account, current) }, { page = Page.LinkedApps(current) }, { launchAssistant(current, emptySet()) },
-                            { page = Page.PhoneAssistant }, { page = Page.Translation(current) }, { page = Page.Privacy }, { page = Page.Lock }, { page = Page.Calls }, { page = Page.Licenses })
+                            { page = Page.PhoneAssistant }, { page = Page.Translation(current) }, { page = Page.Privacy }, { page = Page.Lock }, { page = Page.Calls }, { page = Page.Licenses },
+                            settingsSearch, page == current) { SettingsResults(settingsSearch, profileData, settingsData, assistant, ::openSetting) }
                     }
                     Page.Privacy -> key(account) { PrivacySettings(settingsData, { page = Page.FriendsSee(current) }, back) }
                     is Page.FriendsSee -> key(account) { PresenceSettings(settingsData, page == current, back) }

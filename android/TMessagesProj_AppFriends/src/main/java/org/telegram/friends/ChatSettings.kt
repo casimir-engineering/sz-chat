@@ -75,7 +75,8 @@ internal suspend fun watchNativeView(view: String, account: String, params: JSON
 @Composable
 internal fun ChatSettings(back: (() -> Unit)?, profile: () -> Unit, appearance: () -> Unit, updates: () -> Unit,
                           devices: () -> Unit, notifications: () -> Unit, storage: () -> Unit, mesh: () -> Unit, folders: () -> Unit, apps: () -> Unit, assistant: () -> Unit,
-                          phoneAssistant: () -> Unit, translation: () -> Unit, privacy: () -> Unit, lock: () -> Unit, calls: () -> Unit, licenses: () -> Unit) {
+                          phoneAssistant: () -> Unit, translation: () -> Unit, privacy: () -> Unit, lock: () -> Unit, calls: () -> Unit, licenses: () -> Unit,
+                          search: SettingsSearch, shown: Boolean, results: @Composable () -> Unit) {
     val context = LocalContext.current
     val list by FriendsHost.list.collectAsState()
     val footer = list?.optJSONObject("footer")
@@ -87,7 +88,11 @@ internal fun ChatSettings(back: (() -> Unit)?, profile: () -> Unit, appearance: 
     val activity = androidx.activity.compose.LocalActivity.current
     val assistantAvailable by produceState(false) { value = PhoneAssistant.available(context.applicationContext) }
     val capabilities = FriendsHost.helperCapabilities()
-    SettingsPage("Settings", back, { ThemeToggle() }) {
+    val scroll = rememberScrollState()
+    val searching = search.active && !search.showing
+    LocalBar.current?.Hide(searching)
+    SettingsPage("Settings", back, { ThemeToggle() }, if (searching) search.scroll else scroll, { SettingsSearchField(search, shown) }) {
+        if (searching) { results(); return@SettingsPage }
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.clip(CircleShape).clickable(onClickLabel = "Profile", onClick = profile)) { FriendsAvatar(footer?.optJSONObject("avatar"), Sizes.ownPicture) }
             Text(footer?.string("name").orEmpty().ifBlank { "My profile" }, Modifier.padding(top = 12.dp), fontSize = 22.sp, fontWeight = Texts.strong,
@@ -226,7 +231,21 @@ internal fun StorageSettings(settings: JSONObject?, back: () -> Unit) {
     val use = rememberStorageUse()
     Column(Modifier.fillMaxSize().background(Tones.page.now)) {
         CompositionLocalProvider(LocalHeaderLine provides false) { Header("Data and storage", back = back) }
-        LazyColumn(contentPadding = PaddingValues(bottom = Sizes.cardGap + barSpace)) {
+        val rows = rememberLazyListState()
+        // What the chats take comes a moment later, above the rest.
+        val above = use.parts
+        val media = settings?.optJSONObject("auto_files")
+        LaunchedEffect(FoundRow.title, above, settings != null) {
+            rows.scrollToItem(when (FoundRow.title) {
+                null -> return@LaunchedEffect
+                "Photos and files by chat" -> 1
+                media?.string("label"), media?.optJSONObject("mobile")?.string("label"), media?.optJSONObject("wifi")?.string("label") -> above
+                auto?.string("label") -> above + 1
+                "Delete history", "Reset account" -> Int.MAX_VALUE / 2
+                else -> 0
+            })
+        }
+        LazyColumn(state = rows, contentPadding = PaddingValues(bottom = Sizes.cardGap + barSpace)) {
             storageUse(use)
             item { AutoFiles(settings) }
             if (auto != null) {
@@ -301,9 +320,8 @@ internal fun MeshSettings(settings: JSONObject?, back: () -> Unit) {
             Preference("SZ Chat", mesh.friends) { set("friends", it) }
             Preference("Other apps nearby", mesh.bitChat, "Bluetooth only") { set("bitchat", it) }
             if (mesh.bitChat && !MeshRelay.granted(context)) {
-                val access = if (android.os.Build.VERSION.SDK_INT >= 31) "Nearby devices" else "Location"
-                Text("To relay over Bluetooth, allow $access in Android settings.",
-                    Modifier.fillMaxWidth().clickable {
+                Text(meshAccess(),
+                    Modifier.findable(meshAccess()).fillMaxWidth().clickable {
                         val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             android.net.Uri.fromParts("package", context.packageName, null))
                         if (details.resolveActivity(context.packageManager) != null) context.startActivity(details)
@@ -320,6 +338,10 @@ internal fun MeshSettings(settings: JSONObject?, back: () -> Unit) {
     }
 }
 
+/** What the phone still has to allow. */
+internal fun meshAccess() = if (android.os.Build.VERSION.SDK_INT >= 31) "To relay over Bluetooth, allow Nearby devices in Android settings."
+    else "To relay over Bluetooth, allow Location in Android settings."
+
 private fun meshBytes(kib: Int) = when {
     kib == 0 -> "Off"
     kib % 1024 == 0 -> "${kib / 1024} MiB"
@@ -330,7 +352,7 @@ private fun meshBytes(kib: Int) = when {
 private fun MeshLimit(title: String, value: Int, options: List<Int>, label: (Int) -> String, set: (Int) -> Unit) {
     val choices = remember(value) { (options + value).distinct().sorted() }
     var index by remember(value) { mutableIntStateOf(choices.indexOf(value)) }
-    Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
+    Column(Modifier.findable(title).padding(horizontal = 18.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), fontSize = 17.sp)
             Text(label(choices[index]), color = MaterialTheme.colorScheme.primary)

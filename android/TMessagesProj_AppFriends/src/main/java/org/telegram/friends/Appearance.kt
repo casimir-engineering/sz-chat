@@ -224,7 +224,7 @@ private fun ModeChoice(choice: DisplayMode, style: Appearance, modifier: Modifie
         DisplayMode.SYSTEM -> Brush.linearGradient(0.49f to day, 0.51f to night)
     }
     val border by animateColorAsState(if (active) blue else Color.Transparent, label = "Selection")
-    Column(modifier.selectable(active, role = Role.RadioButton) { style.switch(choice) }.padding(3.dp),
+    Column(modifier.findable(choice.title).selectable(active, role = Role.RadioButton) { style.switch(choice) }.padding(3.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.fillMaxWidth().height(96.dp).border(2.dp, border, RoundedCornerShape(15.dp))
             .padding(4.dp).clip(RoundedCornerShape(11.dp)).background(bg).padding(7.dp)) {
@@ -256,14 +256,14 @@ internal fun AppearanceScreen(back: () -> Unit, background: () -> Unit, cities: 
                 }
             }
             HorizontalDivider(thickness = 0.5.dp)
-            Text("Color theme", Modifier.padding(start = 20.dp, top = 18.dp, bottom = 9.dp),
+            Text("Color theme", Modifier.findable("Color theme").padding(start = 20.dp, top = 18.dp, bottom = 9.dp),
                 fontWeight = FontWeight.SemiBold, color = colors.primary)
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
                 DisplayMode.entries.forEach { ModeChoice(it, style, Modifier.weight(1f)) }
             }
             androidx.compose.animation.AnimatedVisibility(style.mode == DisplayMode.SUNSET) {
                 Column {
-                    Row(Modifier.fillMaxWidth().clickable(onClick = cities).padding(horizontal = 20.dp, vertical = 16.dp)) {
+                    Row(Modifier.findable("Follow the sun in").fillMaxWidth().clickable(onClick = cities).padding(horizontal = 20.dp, vertical = 16.dp)) {
                         Text("Follow the sun in", Modifier.weight(1f), fontSize = 16.sp)
                         // Says where the person is.
                         Text(style.city.name, color = colors.primary, fontSize = 16.sp, shown = false)
@@ -273,13 +273,13 @@ internal fun AppearanceScreen(back: () -> Unit, background: () -> Unit, cities: 
                         fontSize = 14.sp, color = colors.onSurfaceVariant)
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
+            Row(Modifier.findable("Message text size").fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
                 Text("Message text size", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = colors.primary)
                 Text(style.textSize.toString().asLabel(), color = colors.primary)
             }
             Slider(value = style.textSize.toFloat(), onValueChange = { style.resize(it.roundToInt()) },
                 valueRange = 12f..24f, steps = 11, modifier = Modifier.padding(horizontal = 20.dp))
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
+            Row(Modifier.findable("Message corners").fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
                 Text("Message corners", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = colors.primary)
                 Text(style.radius.toString().asLabel(), color = colors.primary)
             }

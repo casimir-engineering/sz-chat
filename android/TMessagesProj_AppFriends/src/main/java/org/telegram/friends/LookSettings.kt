@@ -1,5 +1,6 @@
 package org.telegram.friends
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -29,12 +30,14 @@ import androidx.compose.ui.unit.dp
 /** Off on pages where the bar on top has no line below it. */
 internal val LocalHeaderLine = staticCompositionLocalOf { true }
 
-/** A gray page under [title] that scrolls. Its parts stand 12 apart. */
+/** A gray page under [title] that scrolls. Its parts stand 12 apart. [top] stays above them. */
 @Composable
-internal fun SettingsPage(title: String, back: (() -> Unit)?, actions: @Composable RowScope.() -> Unit = {}, content: @Composable ColumnScope.() -> Unit) =
+internal fun SettingsPage(title: String, back: (() -> Unit)?, actions: @Composable RowScope.() -> Unit = {},
+    scroll: ScrollState = rememberScrollState(), top: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) =
     Column(Modifier.fillMaxSize().background(Tones.page.now)) {
         CompositionLocalProvider(LocalHeaderLine provides false) { Header(title, back = back, actions = actions) }
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = Sizes.cardGap + barSpace),
+        top()
+        Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(bottom = Sizes.cardGap + barSpace),
             verticalArrangement = Arrangement.spacedBy(Sizes.cardGap), content = content)
     }
 
@@ -45,7 +48,7 @@ internal fun SettingsCard(modifier: Modifier = Modifier, content: @Composable Co
 
 /** What the rows of a card are about: the first line in it. */
 @Composable
-internal fun SettingsHeading(text: String) = Text(text, Modifier.padding(start = Sizes.rowSide, end = Sizes.rowSide, top = 14.dp, bottom = 6.dp)
+internal fun SettingsHeading(text: String) = Text(text, Modifier.findable(text).padding(start = Sizes.rowSide, end = Sizes.rowSide, top = 14.dp, bottom = 6.dp)
     .semantics { heading() }, style = Texts.heading, color = Tones.heading.now)
 
 /** What a card does, below it and outside of it. */
@@ -62,7 +65,7 @@ internal fun SettingsTile(icon: Int, tile: Tile) = Box(Modifier.size(Sizes.tile)
 
 @Composable
 private fun Line(modifier: Modifier, icon: Int?, tile: Tile?, title: String, note: String, color: Color, enabled: Boolean, end: @Composable () -> Unit) =
-    Row(modifier.fillMaxWidth().heightIn(min = if (note.isBlank()) Sizes.row else Sizes.rowTwoLines).alpha(if (enabled) 1f else .5f)
+    Row(modifier.findable(title).fillMaxWidth().heightIn(min = if (note.isBlank()) Sizes.row else Sizes.rowTwoLines).alpha(if (enabled) 1f else .5f)
         .padding(horizontal = Sizes.rowSide, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) {
             if (tile != null) SettingsTile(icon, tile) else Icon(painterResource(icon), null, Modifier.size(Sizes.tileIcon), tint = if (color == Tones.text.now) Tones.rowIcon.now else color)
