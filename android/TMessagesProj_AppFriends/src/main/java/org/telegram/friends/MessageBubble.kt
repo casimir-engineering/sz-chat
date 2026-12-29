@@ -179,6 +179,8 @@ internal fun MessageBubble(
     val offered = supportedActions(item).size + transferOptions(item).size
     val hasMenu = extra.isNotEmpty() || copyText(item).isNotBlank() || onDelete != null || onReact != null || onInfo != null || replyAction != null || forwardAction != null || offered > 0
     var menu by remember { mutableStateOf(false) }
+    var heldPlace by remember { mutableStateOf<MessagePlace?>(null) }
+    val hold = { place: MessagePlace -> heldPlace = place; menu = hasMenu }
     val haptic = LocalHapticFeedback.current
     val currentReply by rememberUpdatedState(replyAction)
     var distance by remember { mutableFloatStateOf(0f) }
@@ -233,7 +235,10 @@ internal fun MessageBubble(
     val quotedWords = quoted?.string("text").orEmpty().ifBlank { quote?.quote.orEmpty() }
     val key = item.string("item_id")
     val shown = wordsShown(key)
-    val links = remember(read, shown) { messageParts(read).flatMap { part -> part.links.filter { shown || !part.hides(it) } } }
+    val places = remember(item) { placesOf(item) }
+    val placesInYours = remember(item) { placesOf(translation) }
+    val placesRead = if (inYours.isEmpty() || both || original) places else placesInYours
+    val links = remember(read, placesRead, shown) { messageParts(read, placesRead).flatMap { part -> part.links.filter { shown || !part.hides(it) } } }
     val context = androidx.compose.ui.platform.LocalContext.current
     val opening = actions.firstOrNull { canRunInline(it) && (it.string("action") in setOf("open", "open_file") || it.string("action") in downloads) }
     // A picture opens, or comes first. Its menu is for a long press.
@@ -244,10 +249,12 @@ internal fun MessageBubble(
     val remove = onDelete?.takeIf { selected == null }
     if (inAlbum) {
         val asked = LocalAlbumMenu.current
+        val place = LocalAlbumPlace.current
         Box {
             AlbumPhoto(item, selected, onSelect, tap) { menu = hasMenu }
             if (notSent(item)) FailedMark(Modifier.align(Alignment.TopEnd).padding(6.dp), resend, remove)
-            ActionMenu(menu || hasMenu && asked?.value == key, { menu = false; asked?.value = null }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect, extra, choices)
+            ActionMenu(menu || hasMenu && asked?.value == key, { menu = false; asked?.value = null; place?.value = null }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect, extra, choices,
+                place?.value)
         }
         return
     }
@@ -302,7 +309,7 @@ internal fun MessageBubble(
                             onInfo?.let { CustomAccessibilityAction("Info") { it(); true } },
                             replyAction?.let { CustomAccessibilityAction("Reply") { it(); true } },
                             forwardAction?.let { CustomAccessibilityAction("Forward") { it(); true } },
-                        ) + links.map { CustomAccessibilityAction(if (it.address.startsWith("tel:")) "Call ${it.address.drop(4)}" else "Open ${doubtful(it.address) ?: it.address}") { openLink(context, it.address); true } }
+                        ) + links.map { link -> link.place?.let { place -> CustomAccessibilityAction("Open ${place.text} in maps") { openPlace(context, place); true } } ?: link.let { CustomAccessibilityAction(if (it.address.startsWith("tel:")) "Call ${it.address.drop(4)}" else "Open ${doubtful(it.address) ?: it.address}") { openLink(context, it.address); true } } }
                     }
                     .combinedClickable(touch, LocalIndication.current, enabled = hasMenu, onClickLabel = if (tap != null) "Open" else if (seen) null else "Message options",
                         onLongClickLabel = "Message options", onLongClick = { menu = true },
@@ -314,7 +321,7 @@ internal fun MessageBubble(
                     val said = @Composable { Box(Modifier.arriving(arriving, messageSize)) {
                         if (call != null) WrittenCallLine(call, outgoing)
                         else if (large != null) Text(large.text, fontSize = large.size.sp)
-                        else MessageWords(read, key, messageSize, outgoing, if (ending) last else null, found?.takeIf { it.within(read) }) { menu = hasMenu }
+                        else MessageWords(read, key, messageSize, outgoing, if (ending) last else null, found?.takeIf { it.within(read) }, placesRead, hold) { menu = hasMenu }
                     } }
                     WithTime(if (timed) last else null, { MessageEnd(item, outgoing) }) {
                     item.string("sender").takeIf { it.isNotBlank() && place.first }?.let { name ->
@@ -351,7 +358,7 @@ internal fun MessageBubble(
                     }
                     if (both && inYours.isNotEmpty()) {
                         HorizontalDivider(Modifier.padding(vertical = 6.dp), thickness = .5.dp, color = LocalContentColor.current.copy(alpha = .3f))
-                        MessageWords(inYours, key, messageSize, outgoing, found = found?.takeIf { it.within(inYours) }) { menu = hasMenu }
+                        MessageWords(inYours, key, messageSize, outgoing, found = found?.takeIf { it.within(inYours) }, places = placesInYours, hold = hold) { menu = hasMenu }
                     }
                     if (translation != null && !quiet) TranslationLine(translation, original, ::flip) { onTranslate?.invoke() }
                     if (voice && chat.isNotEmpty()) VoiceLine(chat, item)
@@ -391,9 +398,9 @@ internal fun MessageBubble(
                 }
             }
             val turn = MenuChoice(if (original) "Show translation" else "Show original", R.drawable.msg_translate, ::flip)
-            ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect,
+            ActionMenu(menu, { menu = false; heldPlace = null }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect,
                 if (inYours.isEmpty()) listOfNotNull(turn.takeIf { chatTranslated && translation == null && quoteInYours.isNotEmpty() }) + extra else listOfNotNull(MenuChoice("Copy translation", R.drawable.msg_copy) { copyPrivateText(context, "Message", plainWords(inYours)) },
-                    if (quiet) turn else null) + extra, choices)
+                    if (quiet) turn else null) + extra, choices, heldPlace)
         }
         // Over everything, so that no link or picture opens meanwhile.
         if (selected != null) Box(Modifier.matchParentSize().semantics { contentDescription = excerpt }.toggleable(selected) { onSelect?.invoke() })

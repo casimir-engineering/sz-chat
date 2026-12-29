@@ -51,6 +51,8 @@ internal fun ActionMenu(
     extra: List<MenuChoice> = emptyList(),
     // What can be put on the message. Null: any emoji.
     reactions: List<String>? = null,
+    // The place in the message that was held.
+    place: MessagePlace? = null,
 ) {
     var part by remember { mutableStateOf<String?>(null) }
     part?.let { CopyPart(it) { part = null } }
@@ -70,10 +72,14 @@ internal fun ActionMenu(
         if (react != null) QuickReactions(item, reactions, { close(); picking = true }) { close(); react(it) }
         // What the sign under the message stands for.
         signMeaning(item)?.let { Text(it.asKnownLabel(), Modifier.padding(horizontal = Sizes.menuSide, vertical = 6.dp), style = Texts.rowDetail, color = Tones.textGray.now) }
+        if (place != null) {
+            MenuEntry("Open in maps", R.drawable.msg_location) { close(); openPlace(context, place) }
+            MenuEntry(if (place.point != null) "Copy coordinates" else "Copy address", null) { close(); copyPrivateText(context, "Address", place.text) }
+        }
         if (reply != null) MenuEntry("Reply", R.drawable.msg_reply_small) { close(); reply() }
         if (forward != null) MenuEntry("Forward", R.drawable.msg_forward) { close(); forward() }
         if (words.isNotBlank()) MenuEntry("Copy", null) { close(); copyPrivateText(context, "Message", plainWords(words)) }
-        if (words.trim().any(Char::isWhitespace) || words.length > 12) MenuEntry("Copy part", null) { close(); part = wordsToCopy(item.string("item_id"), words) }
+        if (words.trim().let { it.any(Char::isWhitespace) || it.length > 12 || it.length > 2 && it.any { sign -> sign.code in 0x3040..0x9fff || sign.code in 0xac00..0xd7a3 } }) MenuEntry("Copy part", null) { close(); part = wordsToCopy(item.string("item_id"), words) }
         val address = sharedCard(item)?.let(::cardAddress).orEmpty()
         if (address.isNotEmpty()) MenuEntry("Copy link", R.drawable.msg_link) { close(); copyPrivateText(context, "Link", address) }
         for (choice in extra) MenuEntry(choice.title, choice.icon, enabled = choice.run != null) { close(); choice.run?.invoke() }

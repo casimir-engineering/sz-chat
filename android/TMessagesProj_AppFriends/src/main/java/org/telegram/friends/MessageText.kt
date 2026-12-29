@@ -65,10 +65,13 @@ internal class WordsPart(val text: String, val marks: List<Marked>, val links: L
     }.toString()
 }
 
-private val read = LruCache<String, List<WordsPart>>(400)
+private val read = LruCache<Any, List<WordsPart>>(400)
 
 /** The words of a message without the marks in it, and what those say. */
-internal fun messageParts(raw: String): List<WordsPart> = read.get(raw) ?: WordsReader(clean(raw)).parts().also { read.put(raw, it) }
+internal fun messageParts(raw: String, places: List<MessagePlace> = emptyList()): List<WordsPart> {
+    val key: Any = if (places.isEmpty()) raw else raw to places
+    return read.get(key) ?: WordsReader(clean(raw), places = places).parts().also { read.put(key, it) }
+}
 
 /** A style as it is written: its sign from [start], the words from [from] to [to], and the sign again up to [end]. */
 internal class Written(val mark: Mark, val start: Int, val from: Int, val to: Int, val end: Int)
@@ -124,7 +127,7 @@ private fun clean(raw: String) = if (raw.any(::turns)) raw.filterNot(::turns) el
 private val languages = setOf("bash", "c", "cpp", "css", "go", "html", "java", "javascript", "js", "json", "kotlin", "python", "rust",
     "sh", "sql", "swift", "text", "ts", "typescript", "xml", "yaml")
 
-private class WordsReader(private val raw: String, private val cut: Boolean = false) {
+private class WordsReader(private val raw: String, private val cut: Boolean = false, private val places: List<MessagePlace> = emptyList()) {
     private val parts = mutableListOf<WordsPart>()
     private var words = StringBuilder()
     private var marks = mutableListOf<Marked>()
@@ -136,6 +139,7 @@ private class WordsReader(private val raw: String, private val cut: Boolean = fa
         link.start until end
     }
     private var next = 0
+    private var placed = 0
     val written = mutableListOf<Written>()
 
     fun parts(): List<WordsPart> {
@@ -228,15 +232,45 @@ private class WordsReader(private val raw: String, private val cut: Boolean = fa
                 words.substring(first, end)
             } else words.toString()
         }
-        if (text.isNotEmpty()) parts += if (block) WordsPart(text, emptyList(), emptyList(), true) else part(text, marks)
+        if (text.isNotEmpty()) {
+            val here = placesIn(text)
+            parts += if (block) WordsPart(text, emptyList(), emptyList(), true) else part(text, marks, here)
+        }
         words = StringBuilder()
         marks = mutableListOf()
     }
 
-    private fun part(text: String, marks: List<Marked>): WordsPart {
+    /** Where the next places stand in [text], each after the one before it. One that isn't in it may be in the next part, or in a quote that stands apart. */
+    private fun placesIn(text: String): List<MessageLink> {
+        var at = 0
+        val found = mutableListOf<MessageLink>()
+        for (index in placed until places.size) {
+            val place = places[index]
+            var words = clean(place.text)
+            var start = placeIn(text, words, at)
+            if (start < 0 && Mark.entries.any { it.sign in words }) {
+                words = plainWords(words)
+                start = if (words.isBlank()) -1 else placeIn(text, words, at)
+            }
+            if (start < 0) continue
+            at = start + words.length
+            placed = index + 1
+            // Two with nothing between them are one address, such as a park and the street in it.
+            val before = found.lastOrNull()?.takeIf { it.end == start && it.place?.point == null && place.point == null }
+            if (before == null) found += MessageLink(start, at, place.query, place)
+            else {
+                val whole = MessagePlace(text.substring(before.start, at), before.address + place.query)
+                found[found.lastIndex] = MessageLink(before.start, at, whole.query, whole)
+            }
+        }
+        return found
+    }
+
+    private fun part(text: String, marks: List<Marked>, places: List<MessageLink>): WordsPart {
         val code = marks.filter { it.mark == Mark.CODE }
         val web = messageLinks(text)
-        val links = (web + phoneNumbers(text).filter { phone -> web.none { it.start < phone.end && phone.start < it.end } })
+        val sure = web + places.filter { place -> web.none { it.start < place.end && place.start < it.end } }
+        val links = (sure + phoneNumbers(text).filter { phone -> sure.none { it.start < phone.end && phone.start < it.end } })
             .filter { link -> code.none { it.start < link.end && link.start < it.end } }.sortedBy { it.start }
         if (links.isEmpty()) return WordsPart(text, marks, links)
         // A link looks the same from its first letter to its last, and is hidden as a whole or not at all.
@@ -297,20 +331,21 @@ private const val MANY = 100
 internal fun wordsShown(item: String) = item in unhidden
 
 /** What a tap on a part of a text does. */
-private class Spot(val start: Int, val end: Int, val run: () -> Unit)
+private class Spot(val start: Int, val end: Int, val hold: (() -> Unit)? = null, val run: () -> Unit)
 
-/** The words of a message. Only a link, a phone number and hidden words take a tap. Everything else is the bubble's. */
+/** The words of a message. [hold]: for a long press on a place, for which the menu has more. Only a link, a phone number, a place and hidden words take a tap. Everything else is the bubble's. */
 @Composable
-internal fun MessageWords(raw: String, item: String, size: Int, outgoing: Boolean, last: LastLine? = null, found: Found? = null, menu: () -> Unit) {
-    val parts = remember(raw) { messageParts(raw) }
+internal fun MessageWords(raw: String, item: String, size: Int, outgoing: Boolean, last: LastLine? = null, found: Found? = null,
+    places: List<MessagePlace> = emptyList(), hold: (MessagePlace) -> Unit = {}, menu: () -> Unit) {
+    val parts = remember(raw, places) { messageParts(raw, places) }
     var asking by remember { mutableStateOf<Pair<String, String>?>(null) }
     val context = LocalContext.current
     val open = remember(context) { { address: String ->
         val server = doubtful(address)
         if (server == null) openLink(context, address) else asking = address to server
     } }
-    parts.singleOrNull()?.takeIf { !it.block }?.let { PlainPart(it, item, size, outgoing, open, last, found, menu) } ?: Column {
-        for (part in parts) if (part.block) CodeBlock(part.text, size) else PlainPart(part, item, size, outgoing, open, null, found, menu)
+    parts.singleOrNull()?.takeIf { !it.block }?.let { PlainPart(it, item, size, outgoing, open, hold, last, found, menu) } ?: Column {
+        for (part in parts) if (part.block) CodeBlock(part.text, size) else PlainPart(part, item, size, outgoing, open, hold, null, found, menu)
     }
     asking?.let { (address, server) -> DoubtfulLink(address, server) { asking = null } }
 }
@@ -348,11 +383,13 @@ private fun styled(part: WordsPart, color: Color, ink: Color, size: Int, covered
 }
 
 @Composable
-private fun PlainPart(part: WordsPart, item: String, size: Int, outgoing: Boolean, open: (String) -> Unit, last: LastLine?, found: Found?, menu: () -> Unit) {
+private fun PlainPart(part: WordsPart, item: String, size: Int, outgoing: Boolean, open: (String) -> Unit, hold: (MessagePlace) -> Unit,
+    last: LastLine?, found: Found?, menu: () -> Unit) {
     val line = (size + 5).sp
     val places = remember(part, found) { found?.places(part.text).orEmpty() }
     if (part.links.isEmpty() && part.marks.isEmpty() && places.isEmpty()) return Text(remember(part) { AnnotatedString(part.text) }, fontSize = size.sp, lineHeight = line, onTextLayout = { last?.of(it) })
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
     val ink = LocalContentColor.current
     val color = if (outgoing) Tones.linkOut.now else Tones.linkIn.now
     val covered = part.hidden.isNotEmpty() && item !in unhidden
@@ -360,11 +397,14 @@ private fun PlainPart(part: WordsPart, item: String, size: Int, outgoing: Boolea
     val words = remember(part, color, ink, size, covered, places, mark) { styled(part, color, ink, size, covered, places, mark) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val showMenu by rememberUpdatedState(menu)
-    val spots = remember(part, covered, open) {
+    val showPlace by rememberUpdatedState(hold)
+    val spots = remember(part, covered, open, context) {
         // First what covers a link.
         val shows = { unhidden[item] = Unit }
-        (if (!covered) emptyList() else if (part.hidden.size > MANY) listOf(Spot(0, part.text.length, shows)) else part.hidden.map { Spot(it.start, it.end, shows) }) +
-            part.links.filter { !covered || !part.hides(it) }.map { link -> Spot(link.start, link.end) { open(link.address) } }
+        (if (!covered) emptyList() else if (part.hidden.size > MANY) listOf(Spot(0, part.text.length, run = shows)) else part.hidden.map { Spot(it.start, it.end, run = shows) }) +
+            part.links.filter { !covered || !part.hides(it) }.map { link ->
+                link.place?.let { place -> Spot(link.start, link.end, { showPlace(place) }) { openPlace(context, place) } } ?: Spot(link.start, link.end) { open(link.address) }
+            }
     }
     val taps = if (spots.isEmpty()) Modifier else Modifier.pointerInput(spots) {
         awaitEachGesture {
@@ -382,7 +422,7 @@ private fun PlainPart(part: WordsPart, item: String, size: Int, outgoing: Boolea
                     ?.takeIf { (it.position - at).getDistance() < viewConfiguration.touchSlop }?.let { it.consume(); spot.run() }
             } catch (_: PointerEventTimeoutCancellationException) {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                showMenu()
+                spot.hold?.invoke() ?: showMenu()
                 do { val event = awaitPointerEvent(); event.changes.forEach { it.consume() } } while (event.changes.any { it.pressed })
             }
         }
@@ -451,5 +491,9 @@ internal fun CopyPart(text: String, close: () -> Unit) {
             }
         },
         dismissButton = { TextButton(close) { Text("Cancel") } },
-        confirmButton = { TextButton({ copyPrivateText(context, "Message", chosen); close() }, enabled = chosen.isNotBlank()) { Text("Copy") } })
+        confirmButton = {
+            val place = chosenPlace(chosen)
+            TextButton({ place?.let { openPlace(context, it) }; close() }, enabled = place != null) { Text("Open in maps") }
+            TextButton({ copyPrivateText(context, "Message", chosen); close() }, enabled = chosen.isNotBlank()) { Text("Copy") }
+        })
 }

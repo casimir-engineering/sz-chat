@@ -128,6 +128,7 @@ internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender
                     .then(if (person == null) Modifier else Modifier.clickable(onClickLabel = "Show profile", onClick = person)),
                     fontWeight = Texts.strong, color = personColor(row), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val menu = remember { mutableStateOf<String?>(null) }
+                val held = remember { mutableStateOf<MessagePlace?>(null) }
                 photos.firstOrNull { it.optJSONObject("quote") != null }?.let { answer ->
                     val quote = answer.getJSONObject("quote")
                     val options = { menu.value = answer.string("item_id") }
@@ -135,7 +136,7 @@ internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender
                         QuotedText(quote.string("text"), sender = quote.string("sender"), outgoing = outgoing, open = quoteTap(answer, onQuote, findQuote, options), menu = options)
                     }
                 }
-                Layout({ CompositionLocalProvider(LocalAlbumMenu provides menu) { for (photo in photos) key(photo.string("item_id")) { bubble(photo, true) } } }, Modifier.clip(RoundedCornerShape(12.dp))) { parts, room ->
+                Layout({ CompositionLocalProvider(LocalAlbumMenu provides menu, LocalAlbumPlace provides held) { for (photo in photos) key(photo.string("item_id")) { bubble(photo, true) } } }, Modifier.clip(RoundedCornerShape(12.dp))) { parts, room ->
                     val width = room.maxWidth
                     val placed = parts.mapIndexed { at, part ->
                         val spot = spots[at]
@@ -148,7 +149,10 @@ internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender
                 val last = photos.last()
                 photos.firstOrNull { it.string("caption").isNotBlank() }?.let { said ->
                     Box(Modifier.padding(start = 8.dp, top = 5.dp, end = 8.dp)) {
-                        MessageWords(translated(said).ifEmpty { said.string("caption") }, said.string("item_id"), LocalAppearance.current.textSize, outgoing) {}
+                        val inYours = translated(said)
+                        MessageWords(inYours.ifEmpty { said.string("caption") }, said.string("item_id"), LocalAppearance.current.textSize, outgoing,
+                            places = remember(said) { placesOf(if (inYours.isEmpty()) said else said.optJSONObject("translation")) },
+                            hold = { held.value = it; menu.value = said.string("item_id") }) { menu.value = said.string("item_id") }
                     }
                 }
                 MessageEnd(last, outgoing, Modifier.align(Alignment.End).padding(end = 8.dp, top = 2.dp))

@@ -152,7 +152,7 @@ internal fun groupBubbles(snapshot: JSONObject): List<JSONObject> {
                 .put("sent", outgoing && row.string("state") == "accepted_by_owner"))
             .put("time_label", clockLabel(sentAt)).put("sent_ms", row.optLong("sent_at") * 1000)
             .put("edited", row.optBoolean("edited")).putOpt("reactions", row.optJSONArray("reactions"))
-            .putOpt("translation", row.optJSONObject("translation"))
+            .putOpt("translation", row.optJSONObject("translation")).putOpt("places", row.optJSONArray("places"))
             .apply {
                 if (event) put("label", row.string("label"))
                 // They name the message by its local handle.

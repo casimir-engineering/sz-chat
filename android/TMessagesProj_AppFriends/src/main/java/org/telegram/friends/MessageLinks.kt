@@ -6,7 +6,8 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 
-internal data class MessageLink(val start: Int, val end: Int, val address: String)
+/** With a [place] it leads to a map, and [address] is only what the place is asked for. */
+internal data class MessageLink(val start: Int, val end: Int, val address: String, val place: MessagePlace? = null)
 
 // Chinese text often follows a link without a space, so a link ends at the first Chinese character or mark.
 private const val PART = """[^\s<>"“”‘’«»\p{IsHan}\u3000-\u303f\uff00-\uffef]"""

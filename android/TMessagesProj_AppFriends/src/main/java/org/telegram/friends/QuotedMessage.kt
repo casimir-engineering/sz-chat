@@ -133,3 +133,6 @@ internal fun quoteTap(item: JSONObject, show: (String) -> Unit, find: (suspend (
 
 /** Which photo of an album shows its menu, asked for from outside the photo. */
 internal val LocalAlbumMenu = compositionLocalOf<MutableState<String?>?> { null }
+
+/** The place in the words under them that was held for that menu. */
+internal val LocalAlbumPlace = compositionLocalOf<MutableState<MessagePlace?>?> { null }

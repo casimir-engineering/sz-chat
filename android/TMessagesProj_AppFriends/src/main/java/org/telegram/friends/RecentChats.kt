@@ -68,6 +68,7 @@ internal class RecentChats {
                 left -= it.string("text").length
                 row.put("translation", it)
             }
+            item.optJSONArray("places")?.let { left -= it.toString().length; row.put("places", it) }
             // What a voice message says, once it was written down.
             item.optJSONObject("transcript")?.let { left -= it.string("text").length; row.put("transcript", it) }
             item.string("quote_translation").takeIf { it.isNotEmpty() }?.let { left -= it.length; row.put("quote_translation", it) }
