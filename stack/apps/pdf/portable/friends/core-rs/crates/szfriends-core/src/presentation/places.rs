@@ -73,7 +73,7 @@ fn coordinates(text: &str, found: &mut Vec<Place>) {
             let whole = |half: &Half| if half.value.abs() >= 100.0 { 3 } else { 1 + usize::from(half.value.abs() >= 10.0) };
             let list = text[..at].trim_end_matches([' ', '-']).strip_suffix([',', '，']).is_some_and(|rest| rest.ends_with(|c: char| c.is_ascii_digit()))
                 || text[end..].strip_prefix([',', '，']).is_some_and(|rest| rest.trim_start_matches([' ', '-']).starts_with(|c: char| c.is_ascii_digit()));
-            let sure = lat.marked && lon.marked || comma && !list && lat.decimals >= 5 && lon.decimals >= 5 && whole(&lat) + whole(&lon) >= 3;
+            let sure = lat.marked && lon.marked || comma && !list && lat.decimals >= 4 && lon.decimals >= 4 && whole(&lat) + whole(&lon) >= 3;
             let alone = !text[end..].starts_with(|c: char| c.is_alphanumeric() || matches!(c, '%' | '€' | '$'))
                 && !text[end..].strip_prefix(['.', ',']).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
             (sure && alone && !between.is_empty() && lat.value.abs() <= 90.0 && lon.value.abs() <= 180.0).then_some((lat.value, lon.value, end))
@@ -171,7 +171,7 @@ fn gap(chars: &Chars, at: usize) -> usize {
 const ROADS: &[&str] = &["路", "街", "大道", "道", "大街", "巷", "胡同", "弄"];
 /// No streets, though they end like one.
 const NO_ROADS: &[&str] = &[
-    "思路", "套路", "电路", "電路", "线路", "線路", "网路", "網路", "铁路", "鐵路", "道路", "出路", "半路", "走路", "问路", "迷路", "高速公路", "知道", "味道", "频道", "頻道", "渠道", "通道", "报道", "報道", "街道", "跑道", "轨道", "管道", "隧道", "地道",
+    "思路", "套路", "电路", "電路", "线路", "線路", "网路", "網路", "铁路", "鐵路", "道路", "出路", "半路", "走路", "问路", "迷路", "高速公路", "水泥路", "柏油路", "近路", "绕路", "水路", "陆路", "知道", "味道", "频道", "頻道", "渠道", "通道", "报道", "報道", "街道", "跑道", "食道", "柔道", "赤道", "茶道", "车道", "河道", "赛道", "弯道", "人行道", "轨道", "管道", "隧道", "地道",
 ];
 /// Nor these by themselves, but "沪青平公路" and "高新南一路" are.
 const NO_ROADS_ALONE: &[&str] = &["公路", "马路", "馬路", "一路", "这条街", "那条街", "逛街", "上街"];
@@ -191,12 +191,14 @@ const LEADS: &[&str] = &[
     "在", "到", "去", "住", "是", "来", "來", "往", "从", "從", "寄", "送", "见", "約", "约", "至", "给", "給", "把", "说", "說", "找", "离", "離", "叫", "了", "的", "我", "你", "您", "他", "她", "它",
     "们", "們", "请", "請", "就", "有", "放", "点", "點", "半", "分", "搬", "过", "過", "回", "于", "於", "和", "跟", "及", "或", "也", "还", "還", "这", "這", "那", "址", "位于", "位於", "今天", "明天", "后天", "昨天", "上午", "下午", "中午", "晚上", "早上", "今晚",
     "明晚", "公司", "附近", "家", "取", "拿", "等", "看", "走", "住址", "收货", "先", "再", "都", "会", "會", "要",
-    "或者", "以及", "还有", "還有", "然后", "如果", "因为", "所以", "但是", "可以", "直接", "前往", "开车", "打车", "坐车", "停车", "导航", "一下", "出发", "麻烦", "新址", "门口", "上门", "下车", "面试", "集合", "目的地",
+    "或者", "以及", "还有", "還有", "然后", "如果", "因为", "所以", "但是", "可以", "直接", "前往", "开车", "打车", "坐车", "停车", "导航", "一下", "出发", "麻烦", "新址", "门口", "旁边", "对面", "隔壁", "新开", "地址", "地點", "地点", "收件", "上门", "下车", "面试", "集合", "目的地",
 ];
 /// Names that begin with one of those.
 const NAMES: &[&str] = &[
+    "转塘", "转角", "修文", "修水", "修武", "修德", "进修", "走廊", "三家店", "三家村", "五家渠", "各庄",
+    "乐从", "樂從", "丰收", "不夜城", "比亚迪", "个旧", "离岛", "離島", "大有", "富有", "有为", "有信", "永有",
     "来宾", "從化", "从化", "从江", "于都", "于洪", "于田", "和平", "和田", "和县", "和顺", "和龙", "分宜", "都匀", "都江堰", "会宁", "会昌", "会展", "会东", "会理", "会同", "会泽", "回民", "回龙", "过境", "到滘", "发展", "先锋", "先烈", "家园", "点军", "还地桥", "成都", "昌都", "於潜",
-    "丰都", "江都", "新都", "都昌", "花都", "武都", "于家", "太和", "仁和", "义和", "协和", "平和", "天和", "泰和", "人和", "同和", "三和", "宜都", "望都", "中和", "永和", "雍和", "景和", "祥和", "融和", "谐和", "谢家", "石家庄", "张家", "李家", "王家", "徐家", "陆家", "万家", "国家", "周家", "刘家",
+    "家具", "家居", "家私", "家电", "家電", "家纺", "家饰", "家装", "家和", "家乐", "家樂", "家福", "会所", "來福", "来福", "和谐", "和諧", "和兴", "和興", "和美", "和信", "和园", "和成", "和丰", "有色", "国际会", "半岛", "过街", "先科", "先进", "都会", "都會", "都荟", "都市", "丰都", "江都", "新都", "都昌", "花都", "武都", "于家", "太和", "仁和", "义和", "协和", "平和", "天和", "泰和", "人和", "同和", "三和", "宜都", "望都", "中和", "永和", "雍和", "景和", "祥和", "融和", "谐和", "谢家", "石家庄", "张家", "李家", "王家", "徐家", "陆家", "万家", "国家", "周家", "刘家",
     "陈家", "马家", "杨家", "赵家", "黄家", "吴家", "董家", "郑家", "高家", "皇家", "半山", "分水", "看丹", "走马", "等等",
 ];
 const FLOORS: &[&str] = &[
@@ -236,7 +238,7 @@ fn regions(chars: &Chars, start: usize) -> (usize, bool) {
     // More than six there never are; a hostile text could go on.
     for _ in 0..6 {
         let end = if start > 0 && chars[start - 1].1 == ' ' { start - 1 } else { start };
-        let Some(unit) = word_before(chars, end, REGIONS).filter(|_| word_before(chars, end, NO_REGIONS).is_none()) else {
+        let Some(unit) = word_before(chars, end, REGIONS).filter(|unit| word_before(chars, *unit, KNOWN).is_some() || word_before(chars, end, NO_REGIONS).is_none()) else {
             return (start, any);
         };
         let Some(name) = name_start(chars, unit, 0).filter(|name| unit - name >= 1) else { return (start, any) };
@@ -245,48 +247,306 @@ fn regions(chars: &Chars, start: usize) -> (usize, bool) {
     (start, any)
 }
 
-/// Buildings, floors and rooms from `at` on; their end.
-fn inside(chars: &Chars, mut at: usize) -> usize {
-    loop {
-        let from = gap(chars, at);
-        let letter = from + usize::from(chars.get(from).is_some_and(|(_, c)| c.is_ascii_uppercase()));
-        let count = number(chars, letter, 5).unwrap_or(letter);
-        if count > from {
-            if let Some(end) = word_at(chars, count, FLOORS) {
-                at = end;
-                // "3单元502", "A座1203"
-                if let Some(room) = number(chars, at, 4).filter(|room| room - at >= 3 && is_digit(chars[at].1)) {
-                    let next = chars.get(room).map(|(_, c)| *c);
-                    if next.is_none_or(|c| !c.is_alphanumeric()) {
-                        at = room;
-                    }
-                }
-                continue;
+/// What parts of an address end with, beside `REGIONS` and `ROADS`: a place with a name of its own.
+const PLACES: &[&str] = &[
+    "城", "市场", "市場", "村", "苑", "府", "湾", "灣", "里", "园", "園", "轩", "軒", "阁", "閣", "庭", "山庄", "山莊", "庄园", "别墅", "公馆", "家园", "家園", "豪庭", "华庭", "商厦", "商廈", "写字楼", "商场", "商場", "百货", "基地", "创业园",
+    "物流园", "交易中心", "电子世界", "学校", "中学", "小学", "学院", "幼儿园", "博物馆", "图书馆", "体育馆", "汽车站", "客运站", "码头", "厂房", "小區", "酒樓", "酒楼", "工業區", "產業園", "創意園", "科技園", "廣場", "賓館",
+];
+/// Of those, what ends many other words too: only with a number after it.
+const RARE_PLACES: &[&str] = &["府", "里", "轩", "軒", "阁", "閣", "庭"];
+/// No places, though they end like one.
+const NO_PLACES: &[&str] = &[
+    "这里", "那里", "哪里", "家里", "店里", "公里", "手里", "心里", "城里", "村里", "夜里", "屋里", "房里", "车里", "包里", "箱里", "柜里", "厂里", "楼里", "库里", "院里", "群里", "班里", "圈里", "海里", "山里", "水里", "嘴里", "眼里", "袋里", "盒里", "英里", "邻里", "司里",
+    "嘴里", "镇里", "市里", "区里", "校里", "网里", "图里", "這里", "底里", "政府", "首府", "学府", "官府", "台湾", "臺灣", "台灣", "海湾", "港湾", "长城", "進城", "进城", "出城", "全城", "同城", "县城", "省城", "倾城", "满城", "农村", "農村", "乡村", "新农村", "公园里", "家庭", "法庭", "开庭",
+    "内阁", "菜市场", "股票市场", "二手市场", "人才市场", "国内市场", "海外市场", "美国市场", "中国市场", "国际市场", "欧洲市场", "目标市场",
+];
+/// These say what kind, not which: only between other parts of an address.
+const KINDS: &[&str] = &[
+    "家具", "家居", "批发", "批發", "购物", "購物", "农贸", "農貿", "建材", "电子", "電子", "服装", "服裝", "工业", "商业", "旧货", "二手", "水果", "海鲜", "花鸟", "美食", "美容", "健身", "培训", "维修", "客服", "售后", "研发", "控制", "帮助", "通知", "数据", "人才", "交易", "手机", "个人",
+    "老旧", "大型", "小型", "高端", "高档", "热门", "重点", "民办", "公办", "公立", "私立", "中小", "普通", "著名", "当地", "周边", "住宅", "新建", "在建", "豪华", "连锁", "三甲", "智慧", "网络", "开发者", "用户", "技术", "幼儿", "动物", "植物", "主题", "整个", "生产", "劳动", "金融", "资本", "消费", "全球", "汽车", "本地", "国内", "海外", "国际",
+];
+/// The first character is a unit's in the parts of an address, not in these words.
+const NO_UNITS: &[&str] = &[
+    "市场", "市場", "市民", "市内", "市长", "市中心", "市面", "市价", "市值", "区域", "區域", "区块", "区别", "区分", "区间", "村民", "村里", "村口", "镇上", "镇江", "县城", "城市", "城里", "城区", "城中", "城际", "路上", "路过", "路边", "路线", "路由", "路程", "路况", "街上", "街边", "街拍",
+    "道理", "道歉", "道具", "道德", "道路", "园区", "园林", "园丁", "里面", "里边", "里程", "里有", "府上", "湾区", "乡下", "乡亲", "巷口", "省钱", "省电", "省事", "省得", "省心", "省时", "弄好", "弄完", "弄坏", "弄错", "弄丢", "弄个", "庭审", "庭院", "苑里",
+];
+/// Whole cities and provinces, as they stand before an address without their unit.
+const KNOWN: &[&str] = &[
+    "广东", "廣東", "广西", "福建", "江西", "湖南", "湖北", "海南", "浙江", "江苏", "江蘇", "山东", "山西", "河南", "河北", "四川", "云南", "贵州", "陕西", "甘肃", "安徽", "辽宁", "吉林", "黑龙江", "中国", "中國", "北京", "上海", "天津", "重庆", "重慶", "深圳", "广州", "廣州", "东莞", "東莞", "佛山", "惠州",
+    "珠海", "中山", "汕头", "杭州", "宁波", "义乌", "温州", "苏州", "蘇州", "南京", "无锡", "常州", "成都", "武汉", "武漢", "长沙", "厦门", "廈門", "福州", "泉州", "西安", "郑州", "青岛", "济南", "合肥", "昆明", "南宁", "沈阳", "大连", "香港", "九龍", "九龙", "新界", "台北", "臺北", "高雄", "台中", "臺中",
+];
+const PROVINCES: &[&str] = &[
+    "中国", "中國", "广东", "廣東", "广西", "福建", "江西", "湖南", "湖北", "海南", "浙江", "江苏", "江蘇", "山东", "山西", "河南", "河北", "四川", "云南", "贵州", "陕西", "甘肃", "安徽", "辽宁", "吉林", "黑龙江", "香港",
+];
+/// Words that end a name where they stand, wherever that is; the others of `LEADS` only at its start.
+const STOPS: &[&str] = &[
+    "在", "到", "去", "是", "往", "从", "從", "寄", "送", "给", "給", "把", "说", "說", "找", "离", "離", "叫", "了", "的", "我", "你", "您", "他", "她", "它", "们", "們", "请", "請", "就", "有", "这", "這", "那", "哪", "很", "没", "沒", "不", "吃", "买", "買", "卖", "吗", "嗎", "吧", "呢", "啊", "个", "個", "最", "比",
+    "今天", "明天", "后天", "昨天", "今晚", "明晚", "附近", "旁边", "对面", "隔壁", "公司", "什么", "怎么", "多少", "已经", "正在", "所有", "或者", "以及", "新开", "几", "每", "哦", "收", "走", "转", "轉", "堵", "修", "拐", "绕", "停", "沿着", "途经", "经过", "穿过", "路过", "左转", "右转", "直行", "开车", "开往", "开到", "接到", "下雨", "下雪", "放假", "上学", "上班", "下班", "新增", "部分", "各", "某", "全部", "一些", "其他",
+    "多家", "多个", "多所", "多条", "多处", "大量", "许多",
+];
+const DOORS: &[&str] = &["铺", "鋪", "舖", "铺位", "档", "檔", "档口", "檔口", "号铺", "號鋪", "号档", "号房", "号仓", "号院", "号门", "号馆", "区", "區", "馆", "排", "院", "仓", "座楼", "楼层"];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Region,
+    Town, // small enough to be looked for with a road or place in it, or with nothing more
+    Village,
+    Road,
+    Named,
+}
+
+/// What the unit words begin with: most characters are none.
+fn unit_signs() -> &'static std::collections::HashSet<char> {
+    static SIGNS: std::sync::OnceLock<std::collections::HashSet<char>> = std::sync::OnceLock::new();
+    SIGNS.get_or_init(|| [REGIONS, ROADS, PLACES, BUILDINGS, &["社区"]].iter().flat_map(|words| words.iter().filter_map(|word| word.chars().next())).collect())
+}
+
+/// The unit word that starts at `at`, and its end. Two in a row are one: 花园路 is a road.
+fn unit(chars: &Chars, at: usize) -> Option<(Part, usize)> {
+    if !unit_signs().contains(&chars.get(at)?.1) {
+        return None;
+    }
+    let one = |at: usize| {
+        let (mut best, mut end) = (None, at);
+        for (part, words) in [(Part::Region, REGIONS), (Part::Town, &["社区", "社區"]), (Part::Road, ROADS), (Part::Named, PLACES), (Part::Named, BUILDINGS)] {
+            if let Some(to) = word_at(chars, at, words).filter(|to| *to > end) {
+                (best, end) = (Some(part), to);
             }
         }
-        if let Some(end) = word_at(chars, from, BUILDINGS) {
+        let part = match chars.get(at)?.1 {
+            '村' if end == at + 1 => Part::Village,
+            '街' | '镇' | '鎮' | '乡' | '鄉' if best == Some(Part::Region) => Part::Town,
+            _ => best?,
+        };
+        let other = word_at(chars, at, NO_UNITS).is_some_and(|to| to > end);
+        // "成都市" isn't one of the "都市".
+        let known = part == Part::Region && word_before(chars, at, KNOWN).is_some();
+        let ends = !known && [NO_REGIONS, NO_ROADS, NO_PLACES].iter().any(|words| word_before(chars, end, words).is_some_and(|from| from < at));
+        (!other && !ends).then_some((part, end))
+    };
+    let (mut part, mut end) = one(at)?;
+    for _ in 0..3 {
+        let Some((next, to)) = one(end).filter(|_| part != Part::Region) else { break };
+        (part, end) = (next, to);
+    }
+    Some((part, end))
+}
+
+/// Between two parts: spaces, commas and a line's end. Whether it is more than a space.
+fn between(chars: &Chars, at: usize) -> (usize, bool) {
+    let signs = chars[at.min(chars.len())..].iter().take(4).take_while(|(_, c)| matches!(c, ' ' | '\u{3000}' | ',' | '，' | '\n' | '\r'));
+    let (count, wide) = signs.fold((0, false), |(count, wide), (_, c)| (count + 1, wide || !matches!(c, ' ' | '\u{3000}')));
+    (at + count, wide)
+}
+
+/// A named part right from `from` on: its kind, its unit's start and its end.
+fn part(chars: &Chars, from: usize) -> Option<(Part, usize, usize)> {
+    if word_at(chars, from, LEADS).is_some() && word_at(chars, from, NAMES).is_none() {
+        return None;
+    }
+    let mut at = from;
+    while at < chars.len().min(from + 13) {
+        if at > from {
+            if let Some((part, end)) = unit(chars, at) {
+                return Some((part, at, end));
+            }
+        }
+        let named = (at.saturating_sub(2).max(from)..=at).filter_map(|from| word_at(chars, from, NAMES)).max().is_some_and(|to| to > at);
+        let c = chars[at].1;
+        // "3所学校", "两家酒店"
+        let counted = matches!(c, '所' | '家' | '座' | '间' | '間' | '条' | '條' | '处' | '名' | '套') && at > from && matches!(chars[at - 1].1, '0'..='9' | '一' | '二' | '两' | '兩' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十');
+        if !(is_han(c) || c.is_ascii_alphanumeric()) || !named && counted || !named && word_at(chars, at, STOPS).is_some() {
+            return None;
+        }
+        at += 1;
+    }
+    None
+}
+
+/// One building, floor or room from `from` on ("824栋", "T3栋", "B1层", "负一楼", "A区", "311号"); its end.
+fn block(chars: &Chars, from: usize) -> Option<usize> {
+    block_before(chars, from, 2)
+}
+
+/// `ahead`: how many more may be looked at after it.
+fn block_before(chars: &Chars, from: usize, ahead: usize) -> Option<usize> {
+    if let Some(end) = word_at(chars, from, &["东区", "西区", "南区", "北区", "中区", "東區", "西區", "南區", "北區"]) {
+        return Some(end);
+    }
+    let below = from + usize::from(chars.get(from).is_some_and(|(_, c)| *c == '负'));
+    let letters = chars[below.min(chars.len())..].iter().take(3).take_while(|(_, c)| c.is_ascii_alphabetic()).count();
+    let count = number(chars, below + letters, 5).unwrap_or(below + letters);
+    if count == from || letters > 2 {
+        return None;
+    }
+    let end = [FLOORS, DOORS].iter().filter_map(|words| word_at(chars, count, words)).max();
+    if let Some(end) = end {
+        // "3楼梯", "2区域", "5层次"
+        let other = ["楼梯", "楼下", "楼上", "房间", "房子", "房价", "户外", "户型", "期间", "期待", "期货", "期房", "区域", "區域", "层次", "座位", "座谈", "排队", "室内", "室友", "院子", "梯队", "档次"];
+        return other.iter().all(|word| word_at(chars, end - 1, &[word]).is_none()).then_some(end);
+    }
+    let end = word_at(chars, count, &["号", "號"])?;
+    // A room, or the day: "2号见".
+    (count - from >= 3 || chars.get(end).is_none_or(|(_, c)| !c.is_alphanumeric()) || ahead > 0 && block_before(chars, end, ahead - 1).is_some()).then_some(end)
+}
+
+/// "3号", which is a day as well as a number.
+fn day(chars: &Chars, from: usize, end: usize) -> bool {
+    number(chars, from, 2).and_then(|to| word_at(chars, to, &["号", "號"])) == Some(end)
+}
+
+/// A room's bare number after its building, "302" or "1203A", where nothing is counted.
+fn room(chars: &Chars, at: usize) -> Option<usize> {
+    let from = at + usize::from(chars.get(at).is_some_and(|(_, c)| matches!(c, '-' | ' ')));
+    let end = number(chars, from, 4).filter(|end| end - from >= 3 && is_digit(chars[from].1))?;
+    let end = end + usize::from(chars.get(end).is_some_and(|(_, c)| c.is_ascii_uppercase()));
+    chars.get(end).is_none_or(|(_, c)| !c.is_alphanumeric() && !matches!(c, '-' | '.' | ':' | '%')).then_some(end)
+}
+
+/// Buildings, floors and rooms from `at` on; their end.
+fn inside(chars: &Chars, mut at: usize) -> usize {
+    for _ in 0..12 {
+        let (from, wide) = between(chars, at);
+        // After a comma or on a new line a sentence may begin: "…15号，3楼有人吗".
+        let ends = |end: usize| !wide || chars.get(end).is_none_or(|(_, c)| !c.is_alphanumeric()) || block(chars, end).is_some() || room(chars, end).is_some();
+        let from = from + usize::from(from == at && chars.get(from).is_some_and(|(_, c)| *c == '-'));
+        if let Some(end) = block(chars, from).filter(|end| ends(*end) && !(wide && day(chars, from, *end) && block(chars, *end).is_none())) {
+            at = room(chars, end).unwrap_or(end);
+            continue;
+        }
+        if let Some(end) = word_at(chars, from, BUILDINGS).filter(|_| !wide) {
             at = end;
             continue;
         }
         // A building's name, unless the sentence goes on.
-        let name = (from + 2..chars.len().min(from + 11)).find(|at| word_at(chars, *at, BUILDINGS).is_some());
-        if let Some(unit) = name.filter(|unit| chars[from..*unit].iter().all(|(_, c)| is_han(*c) || c.is_ascii_alphanumeric())) {
-            if name_start(chars, unit, from) == Some(from) {
-                at = word_at(chars, unit, BUILDINGS).unwrap_or(unit);
-                continue;
-            }
+        let named = part(chars, from).filter(|(part, unit, end)| {
+            let sure = !wide && word_at(chars, *unit, BUILDINGS).is_some() || block(chars, between(chars, *end).0).is_some();
+            *part == Part::Named && unit - from >= 2 && sure
+        });
+        match named {
+            Some((_, _, end)) => at = end,
+            None => return at,
         }
-        return at;
     }
+    at
+}
+
+/// An address by its parts: two that belong together, or one with a number after it. `at`: the first one's unit word.
+fn chain(chars: &Chars, at: usize) -> Option<(usize, usize)> {
+    let (first, after) = unit(chars, at)?;
+    let start = name_start(chars, at, 0).filter(|start| at > *start)?;
+    let (mut kind, mut from, mut unit, mut end) = (first, start, at, after);
+    let (mut names, mut good, mut roads) = (0, None, true);
+    for _ in 0..12 {
+        let long = unit - from;
+        let single = word_at(chars, unit, RARE_PLACES) == Some(end);
+        let plain = [KINDS, NO_NAMES].iter().any(|words| word_at(chars, from, words) == Some(unit));
+        let sure = match kind {
+            Part::Region | Part::Town => long >= 2 && !plain || matches!(chars[unit].1, '县' | '縣'),
+            // "道" alone ends too many words, but "高新南七道" is one.
+            Part::Road if end - unit == 1 && chars[unit].1 == '道' => HAN_NUMBERS.contains(chars[unit - 1].1),
+            _ => long >= 2 && !single && !plain,
+        };
+        let inner = inside(chars, end);
+        let numbered = match kind {
+            // "望京街道10号院", "桂花社区3栋", with the district before it.
+            Part::Town if names > 0 => lane(chars, gap(chars, end)).or_else(|| (sturdy(chars, end) && inner > end).then_some(inner)),
+            Part::Region | Part::Town => None,
+            // Its number, as `road` reads it, or the building that stands in it.
+            Part::Road => road_end(chars, end),
+            Part::Village => lane(chars, end).or((inner > end).then_some(inner)),
+            // In "教室里3排" and "万象城3号？" it is no address's number.
+            Part::Named if single && !sturdy(chars, end) || names == 0 && day(chars, between(chars, end).0, inner) => None,
+            Part::Named => (inner > end).then_some(inner).or_else(|| flat(chars, end)),
+        };
+        if let Some(to) = numbered.filter(|_| names > 0 || long >= 2 && !plain) {
+            return Some((back(chars, start), to));
+        }
+        if sure {
+            names += 1;
+            // Two roads alone are a way: "深南大道转滨河大道".
+            roads &= kind == Part::Road;
+            if names >= 2 && !roads && !matches!(kind, Part::Region) {
+                good = Some(end + usize::from(kind == Part::Road && chars.get(end).is_some_and(|(_, c)| *c == '口')));
+            }
+        } else if kind != Part::Road && names == 0 || kind == Part::Region || long < 2 && kind == Part::Road && names == 0 {
+            break;
+        }
+        let (next, wide) = between(chars, end);
+        let Some((part, to, over)) = part(chars, next) else { break };
+        // After a comma only what has a number in the end.
+        if wide && (good.is_some() || !matches!(kind, Part::Region | Part::Town)) && numbered_later(chars, over).is_none() {
+            break;
+        }
+        (kind, from, unit, end) = (part, next, to, over);
+    }
+    good.map(|end| (back(chars, start), end))
+}
+
+/// Whether a whole building or a room comes next.
+fn sturdy(chars: &Chars, at: usize) -> bool {
+    let from = between(chars, at).0;
+    number(chars, from, 4).is_some_and(|to| word_at(chars, to, &["栋", "棟", "幢", "座", "单元", "單元", "号楼", "號樓", "室", "期"]).is_some())
+}
+
+/// Whether a number follows within the next parts.
+fn numbered_later(chars: &Chars, mut at: usize) -> Option<usize> {
+    for _ in 0..4 {
+        let (next, _) = between(chars, at);
+        if number(chars, next, 5).is_some() || block(chars, next).is_some() {
+            return Some(next);
+        }
+        at = part(chars, next)?.2;
+    }
+    None
+}
+
+/// "三巷5号", "12号"
+fn lane(chars: &Chars, at: usize) -> Option<usize> {
+    let mut end = at;
+    if let Some(to) = number(chars, end, 4).and_then(|to| word_at(chars, to, &["巷", "街", "坊", "组", "組", "队", "隊"])) {
+        end = to;
+    }
+    let house = number(chars, end, 4).and_then(|to| word_at(chars, to, &["号", "號"])).and_then(|to| {
+        let whole = block(chars, end).map(|more| more.max(to));
+        whole.or((end > at || room(chars, to).is_some()).then_some(to))
+    });
+    house.map(|end| inside(chars, room(chars, end).unwrap_or(end))).or((end > at).then_some(end))
+}
+
+/// "翠湖花园5-1203": the building and the room.
+fn flat(chars: &Chars, at: usize) -> Option<usize> {
+    let mut end = number(chars, between(chars, at).0, 2).filter(|to| is_digit(chars[to - 1].1))?;
+    if chars.get(end).is_some_and(|(_, c)| *c == '-') && number(chars, end + 1, 2).is_some_and(|to| chars.get(to).is_some_and(|(_, c)| *c == '-')) {
+        end = number(chars, end + 1, 2)?;
+    }
+    chars.get(end).filter(|(_, c)| *c == '-').and_then(|_| room(chars, end))
+}
+
+/// "广东 深圳 南山区": the city and province before it belong to it.
+fn back(chars: &Chars, mut start: usize) -> usize {
+    (start, _) = regions(chars, start);
+    for _ in 0..3 {
+        let end = (0..2).fold(start, |end, _| end - usize::from(end > 0 && chars[end - 1].1 == ' '));
+        // Before a city only its province, not another city.
+        let city = word_at(chars, start, KNOWN).is_some();
+        match word_before(chars, end, if city { PROVINCES } else { KNOWN }) {
+            Some(from) => start = from,
+            None => break,
+        }
+    }
+    start
 }
 
 fn chinese(text: &str, chars: &Chars, found: &mut Vec<Place>) {
-    let mut done = 0;
+    let (mut done, mut left) = (0, 150);
     for at in 0..chars.len() {
-        if at < done || !is_han(chars[at].1) {
+        // No message has so many; a hostile one must not hold up the chat.
+        if at < done || left == 0 || !unit_signs().contains(&chars[at].1) {
             continue;
         }
-        if let Some((start, end)) = road(chars, at).or_else(|| building(chars, at)).filter(|(start, _)| *start >= done) {
+        left -= i32::from(unit(chars, at).is_some());
+        if let Some((start, end)) = chain(chars, at).or_else(|| road(chars, at)).or_else(|| building(chars, at)).filter(|(start, _)| *start >= done) {
             found.push(Place { start: chars[start].0, end: end_of(text, chars, end), at: None });
             done = end;
         }
@@ -311,7 +571,13 @@ fn road(chars: &Chars, at: usize) -> Option<(usize, usize)> {
     if !placed && (at - start < 2 || !wide) {
         return None;
     }
-    let mut next = next;
+    road_end(chars, after).map(|end| (from, end))
+}
+
+/// The end of a road's number, or of the crossing with another one; `after`: the road's end.
+fn road_end(chars: &Chars, after: usize) -> Option<usize> {
+    let crossing = word_at(chars, after, &["与", "與", "和", "/", "、"]);
+    let mut next = gap(chars, after);
     // "信義路五段7號", "100巷5弄3號"
     let mut end = None;
     loop {
@@ -331,18 +597,18 @@ fn road(chars: &Chars, at: usize) -> Option<(usize, usize)> {
                 return None;
             }
             let house = word_at(chars, to, &["楼", "樓", "院", "门", "門"]).unwrap_or(to);
-            return Some((from, inside(chars, house)));
+            return Some(inside(chars, house));
         }
         break;
     }
     if let Some(end) = end {
-        return Some((from, inside(chars, end)));
+        return Some(inside(chars, end));
     }
     let other = crossing?;
     let unit = (other + 1..chars.len().min(other + 8)).find(|at| word_at(chars, *at, ROADS).is_some())?;
     let to = word_at(chars, unit, ROADS)?;
     let end = word_at(chars, to, &["交叉口", "交叉路口", "交汇处", "交界处", "路口", "口", "交界"])?;
-    chars[other..unit].iter().all(|(_, c)| is_han(*c)).then_some((from, end))
+    chars[other..unit].iter().all(|(_, c)| is_han(*c)).then_some(end)
 }
 
 /// A building whose unit word starts at `at`, with a floor or a region.
@@ -356,6 +622,9 @@ fn building(chars: &Chars, at: usize) -> Option<(usize, usize)> {
     }
     let (from, placed) = regions(chars, start);
     let end = inside(chars, after);
+    if !placed && day(chars, between(chars, after).0, end) {
+        return None;
+    }
     (placed || end > after).then_some((from, end))
 }
 
@@ -531,7 +800,10 @@ const SMALL: &[&str] = &["de", "du", "des", "la", "le", "les", "del", "della", "
 const NUMBER_FIRST: &[&str] = &["rue", "avenue", "av", "ave", "boulevard", "bd", "blvd", "place", "quai", "impasse", "allée", "allee", "chemin", "route", "cours", "square", "passage", "ruelle", "faubourg"];
 const STREETS: &[&str] = &["street", "st", "avenue", "ave", "road", "rd", "boulevard", "blvd", "lane", "ln", "drive", "dr", "way", "court", "ct", "place", "pl", "square", "sq", "terrace", "parkway", "pkwy", "highway", "hwy", "crescent", "close", "quay", "row", "alley", "gardens", "grove", "hill"];
 /// What may stand after an address in a sentence, in small letters.
-const GOES_ON: &[&str] = &["in", "at", "near", "and", "then", "on", "by", "tomorrow", "tonight", "today", "is", "for", "from", "to", "or", "if", "next", "opposite", "behind", "this", "with", "before", "after", "around", "please", "where", "which", "when", "not", "but", "as", "until"];
+const GOES_ON: &[&str] = &[
+    "instead", "again", "now", "soon", "later", "maybe", "thanks", "thank", "ok", "okay", "already", "first", "right", "will", "was", "are", "has", "because", "since", "so", "asap", "we", "you", "i", "they", "he", "she", "it", "too", "also", "still", "just", "only", "via", "across", "past", "beside", "between", "through",
+    "except", "yes", "no", "that", "there", "here", "would", "could", "should", "can", "must", "might", "may", "every", "all", "both", "till", "while", "straight", "directly", "together", "early",
+    "in", "at", "near", "and", "then", "on", "by", "tomorrow", "tonight", "today", "is", "for", "from", "to", "or", "if", "next", "opposite", "behind", "this", "with", "before", "after", "around", "please", "where", "which", "when", "not", "but", "as", "until"];
 const CITIES: &[&str] = &[
     "paris", "london", "berlin", "madrid", "barcelona", "rome", "roma", "milan", "milano", "lisbon", "lisboa", "amsterdam", "brussels", "bruxelles", "brussel", "vienna", "wien", "munich", "münchen", "hamburg", "köln", "cologne", "frankfurt", "zürich", "zurich", "geneva", "genève", "lyon", "marseille",
     "toulouse", "bordeaux", "lille", "nice", "nantes", "strasbourg", "dublin", "edinburgh", "manchester", "boston", "chicago", "seattle", "houston", "dallas", "austin", "miami", "philadelphia", "toronto", "montréal", "montreal", "vancouver", "sydney", "melbourne", "singapore", "shenzhen", "shanghai", "beijing",
@@ -955,7 +1227,15 @@ fn found(text: &str) -> Vec<Place> {
 }
 
 fn shown(text: &str, place: &Place, asked: &str) -> Value {
-    let query = asked.split_whitespace().collect::<Vec<_>>().join(" ");
+    // A line's end between Chinese words is no space.
+    let mut query = String::new();
+    for word in asked.split_whitespace() {
+        let near = query.chars().next_back().is_some_and(|c| is_han(c) || c == '，') || word.starts_with(is_han);
+        if !query.is_empty() && !(near && asked.contains('\n')) {
+            query.push(' ');
+        }
+        query.push_str(word);
+    }
     let mut row = json!({"text": &text[place.start..place.end], "query": query});
     if let Some((lat, lon)) = place.at {
         (row["lat"], row["lon"]) = (json!(lat), json!(lon));
