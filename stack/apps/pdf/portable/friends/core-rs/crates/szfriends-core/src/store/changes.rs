@@ -88,8 +88,7 @@ pub fn prepare(conn: &Connection) -> Result<()> {
 }
 
 fn exists(conn: &Connection) -> bool {
-    let sql = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_changes'";
-    conn.query_row(sql, [], |_| Ok(())).optional().ok().flatten().is_some()
+    super::often::there(conn, "message_changes")
 }
 
 /// Whether it was news. One taken back stays so.
@@ -134,7 +133,7 @@ pub fn of(conn: &Connection, conversation: &str, item: &str, outgoing: bool) -> 
     let mut state = State::default();
     let sql = "SELECT c.slot,c.gone,c.text FROM message_changes c JOIN friends f ON f.identity_pk=c.person
         WHERE f.conversation_id=?1 AND c.item=?2";
-    let Ok(mut q) = conn.prepare(sql) else { return state };
+    let Ok(mut q) = conn.prepare_cached(sql) else { return state };
     let rows = q.query_map([conversation, item], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, String>(2)?)));
     for (slot, gone, text) in rows.into_iter().flatten().flatten() {
         let some = Some(text).filter(|t| !t.is_empty());
@@ -222,7 +221,7 @@ pub(super) fn forget_file(conn: &Connection, transfer: &str) -> Result<Vec<PathB
         conn.query_row(paths, [transfer], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?])).optional()?;
     files.extend(paths.into_iter().flatten().flatten().filter(|p| !p.is_empty()).map(PathBuf::from));
     files.extend(super::transfer_files::unused_copy(conn, transfer)?.map(PathBuf::from));
-    let mut previews = conn.prepare("SELECT png_name FROM transfer_thumbnails WHERE transfer_id=?1")?;
+    let mut previews = conn.prepare_cached("SELECT png_name FROM transfer_thumbnails WHERE transfer_id=?1")?;
     for name in previews.query_map([transfer], |r| r.get::<_, String>(0))? {
         files.push(PathBuf::from("thumbnails").join(name?));
     }
@@ -252,7 +251,7 @@ pub fn cursor(conn: &Connection) -> i64 {
 /// What the person's other devices have not been told yet: a name and its value.
 pub(crate) fn unshared(conn: &Connection) -> Vec<(String, Vec<u8>)> {
     let sql = "SELECT person,item,slot,at,gone,text FROM message_changes WHERE shared=0 LIMIT 400";
-    let Ok(mut q) = conn.prepare(sql) else { return Vec::new() };
+    let Ok(mut q) = conn.prepare_cached(sql) else { return Vec::new() };
     let rows = q.query_map([], |r| {
         let (person, item, slot): (Vec<u8>, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
         let what = match (slot.starts_with('r'), r.get(4)?) {

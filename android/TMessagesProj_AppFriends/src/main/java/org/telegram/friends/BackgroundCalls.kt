@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.shenzhen.friends.embed.SZFriends
 import app.shenzhen.friends.home.HomeService
+import app.shenzhen.friends.nearby.BleEffort
 import app.shenzhen.friends.plugin.FriendsHost
 import app.shenzhen.friends.notify.Notifications
 import kotlinx.coroutines.*
@@ -233,6 +234,7 @@ internal object BackgroundCalls {
         updateMesh()
         val calls = client
         val call = calls?.call
+        BleEffort.hold("call", call != null || calls?.busy == true)
         if ((call == null || call.phase == Phase.Incoming) && calls?.busy != true) microphone = false
         // The phone may ring or carry a call with its screen off. Only its sound would otherwise keep it running.
         if (call != null || calls?.busy == true) {

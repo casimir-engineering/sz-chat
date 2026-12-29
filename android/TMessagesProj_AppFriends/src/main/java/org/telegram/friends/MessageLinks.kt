@@ -14,9 +14,11 @@ private const val PART = """[^\s<>"“”‘’«»\p{IsHan}\u3000-\u303f\uff00-
 // Long messages of only such signs must not take seconds: a mail address is tried once from its first sign, not again from
 // each one in it, and a website has 20 parts at most.
 private val linkForm = Regex(
-    """(?<![\p{L}\p{N}@./_-])(?:https?://$PART+|www\.$PART+|""" +
-        """(?<![%+])[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}|""" +
-        """(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.){1,20}(?:com|cn|org|net|io|dev|app|ai|inc|co|me|hk|fr|de|eu|uk|us)(?![a-z0-9.-]*[a-z0-9@])(?:[/?#]$PART*)?)""",
+    // Written out in full, it is one wherever it stands. With www. and for mail it begins a word or follows a Chinese
+    // character. A bare name only begins a word: after Chinese it is as often a file (v2.ai) or the rest of an address.
+    """https?://$PART+|(?:(?<=\p{IsHan})|(?<![\p{L}\p{N}@./_-]))(?:www\.$PART+|""" +
+        """(?<![%+])[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,})|""" +
+        """(?<![\p{L}\p{N}@./_-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.){1,20}(?:com|cn|org|net|io|dev|app|ai|inc|co|me|hk|fr|de|eu|uk|us)(?![a-z0-9.-]*[a-z0-9@])(?:[/?#]$PART*)?""",
     RegexOption.IGNORE_CASE)
 
 /** The web and mail addresses in a message, without the marks that end a sentence. */

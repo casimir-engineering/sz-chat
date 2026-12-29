@@ -1,6 +1,7 @@
 //! Connecting an app from the code its source shows: the friend request, the
 //! pair message once it is accepted, and the link when the app's first event
 //! arrives. One connection waits at a time.
+use szfriends_core::store::often::Often;
 use super::*;
 use crate::nearby::quic::PeerAddr;
 use serde::{Deserialize, Serialize};
@@ -60,6 +61,8 @@ pub(crate) struct Connects {
     known: Option<[u8; 20]>,
     all: Vec<Connect>,
     seen: Option<u64>,
+    /// Up to which message a refusal was looked for, by friend and request.
+    unrefused: std::cell::RefCell<std::collections::BTreeMap<(String, String, i64), i64>>,
     /// The store as `adopt` last read it.
     adopted: Option<u64>,
     /// The store as `revision` was last read, and that number.
@@ -198,7 +201,7 @@ fn adopt(state: &mut State) -> Result<()> {
                 let app = app_id(&item.peer, &item.source);
                 c.execute("UPDATE szp_apps SET linked=1 WHERE app=?1", [&app]).map_err(internal)?;
                 item.name =
-                    c.query_row("SELECT name FROM szp_apps WHERE app=?1", [&app], |r| r.get(0)).map_err(internal)?;
+                    c.often("SELECT name FROM szp_apps WHERE app=?1", [&app], |r| r.get(0)).map_err(internal)?;
                 item.stage = Stage::Connected;
                 state.assistant_tickets = Default::default();
                 changed = true;
@@ -220,7 +223,7 @@ fn adopt(state: &mut State) -> Result<()> {
 /// What the person read on another device is read here.
 fn read_elsewhere(c: &Connection) -> Result<()> {
     let peers: Vec<String> = c
-        .prepare("SELECT DISTINCT a.peer FROM szp_apps a WHERE EXISTS(SELECT 1 FROM szp_items WHERE app=a.app AND seen=0)")
+        .prepare_cached("SELECT DISTINCT a.peer FROM szp_apps a WHERE EXISTS(SELECT 1 FROM szp_items WHERE app=a.app AND seen=0)")
         .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
         .map_err(internal)?;
     for peer in peers {
@@ -245,7 +248,7 @@ fn read_until(c: &Connection, peer: &str, at: f64, item: &str) -> Result<()> {
 /// person's other devices hear of it as read, and must not take marks away later.
 pub(super) fn read_before(c: &Connection, peer: &str) -> Result<()> {
     let unread: i64 = c
-        .query_row("SELECT unread_count FROM friends WHERE conversation_id=?1", [peer], |r| r.get(0))
+        .often("SELECT unread_count FROM friends WHERE conversation_id=?1", [peer], |r| r.get(0))
         .map_err(internal)?;
     let read = sync_history::incoming_item(c, peer, unread.max(0) as u64).map_err(internal)?;
     read.map_or(Ok(()), |item| read_until(c, peer, item.received_at, &item.item_id))
@@ -475,14 +478,19 @@ fn advance(state: &mut State) {
     }
 }
 
-fn refused(c: &Connection, item: &Connect) -> Result<bool> {
+fn refused(state: &State, item: &Connect) -> Result<bool> {
+    let c = state.store.connection();
+    let newest: i64 = c.often("SELECT coalesce(max(seq),0) FROM messages", [], |r| r.get(0)).map_err(internal)?;
+    let mut unrefused = state.connects.unrefused.borrow_mut();
+    let looked = unrefused.entry((item.peer.clone(), item.source.clone(), item.since)).or_insert(item.since);
+    let after = if *looked > newest { item.since } else { *looked };
     let mut q = c
-        .prepare(&format!(
-            "SELECT body FROM messages WHERE conversation_id=?1 AND direction=0 AND seq>?2 AND {}",
+        .prepare_cached(&format!(
+            "SELECT body FROM messages WHERE +conversation_id=?1 AND direction=0 AND seq>?2 AND {}",
             linked::carries(&["\"kind\":\"refused\""])
         ))
         .map_err(internal)?;
-    let mut rows = q.query(params![item.peer, item.since]).map_err(internal)?;
+    let mut rows = q.query(params![item.peer, after]).map_err(internal)?;
     while let Some(r) = rows.next().map_err(internal)? {
         let body: String = r.get(0).map_err(internal)?;
         let raw = body.rsplit_once(MARK).map_or("", |(_, raw)| raw);
@@ -491,6 +499,7 @@ fn refused(c: &Connection, item: &Connect) -> Result<bool> {
             return Ok(true);
         }
     }
+    *looked = newest;
     Ok(false)
 }
 
@@ -517,14 +526,14 @@ fn step(state: &mut State, item: &mut Connect, late: bool) -> Result<()> {
         item.stage = Stage::Accepted;
     }
     let c = state.store.connection();
-    if item.stage == Stage::Connected && !refused(c, item)? {
+    if item.stage == Stage::Connected && !refused(state, item)? {
         return Ok(());
     }
     if state.store.person_with_conversation(&item.peer).ok().flatten().is_none_or(|p| p.relation != Relation::Friend) {
         item.stage = Stage::Expired;
         return Ok(());
     }
-    if refused(c, item)? {
+    if refused(state, item)? {
         // The source has dropped this contact already.
         let _ = state.remove_friend(&item.peer, false);
         item.stage = Stage::Refused;

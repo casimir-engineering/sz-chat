@@ -4,6 +4,7 @@
 //! within the last minutes that messages come in (`notes.rs`). What isn't known yet is not told at all, for the first
 //! minute: a phone lets go of its connections at rest, so every return to the app begins with that, and mostly it takes a
 //! few seconds.
+use szfriends_core::store::often::Often;
 use super::chats::{self, App};
 use super::*;
 use std::time::{Duration, Instant};
@@ -153,7 +154,7 @@ impl State {
             let link = links.of.entry(peer.clone()).or_insert_with(|| {
                 let _ = self.store.connection().execute_batch(SCHEMA);
                 let heard = "SELECT heard FROM szp_links WHERE peer=?1";
-                let heard = self.store.connection().query_row(heard, [&peer], |r| r.get(0)).unwrap_or(0);
+                let heard = self.store.connection().often(heard, [&peer], |r| r.get(0)).unwrap_or(0);
                 Link { heard, looking: now, ..Link::default() }
             });
             if slept {

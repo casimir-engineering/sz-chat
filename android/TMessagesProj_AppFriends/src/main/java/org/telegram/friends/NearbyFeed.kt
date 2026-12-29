@@ -4,6 +4,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import app.shenzhen.friends.nearby.BleEffort
 import app.shenzhen.friends.embed.SZFriends
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.*
@@ -69,6 +70,9 @@ private class NearbyFeed(private val account: String) : NearbySession {
 
     suspend fun observe() {
         failure = false
+        // Its own: opened again, the next one may begin before this one has ended.
+        val hold = "nearby ${java.util.UUID.randomUUID()}"
+        BleEffort.hold(hold, true)
         try {
             check(current())
             // Entering this tab starts discovery. Only a visibility button can advertise.
@@ -79,7 +83,10 @@ private class NearbyFeed(private val account: String) : NearbySession {
         } catch (_: TimeoutCancellationException) { failure = true }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { failure = true }
-        finally { data = null }
+        finally {
+            BleEffort.hold(hold, false)
+            data = null
+        }
     }
 
     private suspend fun subscribe(fields: JSONObject, update: (JSONObject) -> Unit) {

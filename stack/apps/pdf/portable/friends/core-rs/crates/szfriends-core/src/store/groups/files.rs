@@ -65,8 +65,7 @@ pub(super) fn install_posts(c: &Connection) -> Result<()> {
 }
 /// A table that is made with the first of what it holds.
 fn here(c: &Connection, table: &str) -> bool {
-    let sql = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)";
-    c.query_row(sql, [table], |r| r.get(0)).unwrap_or(false)
+    crate::store::often::there(c, table)
 }
 /// SQL that leaves out of `transfers` what goes for a group, or nothing where there never was one.
 pub fn hidden(c: &Connection) -> &'static str {
@@ -321,7 +320,7 @@ pub(super) fn row_words(c: &Connection, gid: &str, sender: &Key, mid: &str, body
     if let (None, Some((id, _))) = (&said, &media.album) {
         let sql = "SELECT f.media FROM group_files f JOIN group_history h USING(gid,sender,mid)
             WHERE f.gid=?1 AND f.sender=?2 AND instr(f.media,?3)>0 AND h.body NOT IN('',char(0))";
-        let mut q = c.prepare(sql)?;
+        let mut q = c.prepare_cached(sql)?;
         let all = q.query_map(params![gid, sender, id], |r| r.get::<_, String>(0))?;
         said = all.flatten().find_map(|text| Media::read(&text).ok().filter(|m| m.album.as_ref().is_some_and(|a| &a.0 == id))?.caption);
     }
@@ -597,7 +596,7 @@ impl Store {
                  JOIN friends f ON f.conversation_id=m.conv WHERE m.gid=?1 AND m.answer=1 {which} ORDER BY 2 LIMIT 500",
                 friend_name()
             );
-            let mut q = c.prepare(&sql)?;
+            let mut q = c.prepare_cached(&sql)?;
             let all = q.query_map([gid], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?)))?;
             let mut out = vec![];
             for (root, name) in all.collect::<rusqlite::Result<Vec<(Key, Option<String>)>>>()? {
@@ -687,7 +686,7 @@ impl Store {
             WHERE f.path IS NULL AND h.token IS NULL AND h.body NOT IN('',char(0)) AND h.pos>?1 AND h.pos<?2 AND f.wanted BETWEEN 0 AND ?3
               AND NOT EXISTS(SELECT 1 FROM group_transfers t JOIN transfers r ON r.transfer_id=t.transfer
                 WHERE t.fid=f.fid AND t.outgoing=0 AND r.state IN(2,4)) LIMIT 20";
-        let rows = c.prepare(sql).and_then(|mut q| {
+        let rows = c.prepare_cached(sql).and_then(|mut q| {
             q.query_map([now - NEW, now - 120.0, now - 86400.0], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()
         });
@@ -705,7 +704,7 @@ impl Store {
             let sql = "SELECT a.fid,f.gid,a.conv,f.path,f.media,m.root,h.pos FROM group_asks a JOIN group_files f ON f.fid=a.fid
                 JOIN group_history h USING(gid,sender,mid) JOIN group_members m ON m.gid=f.gid AND m.conv=a.conv
                 WHERE f.path IS NOT NULL AND m.answer=1 AND h.body<>char(0) ORDER BY a.at LIMIT 64";
-            let mut q = c.prepare(sql)?;
+            let mut q = c.prepare_cached(sql)?;
             let rows = q.query_map([], |r| {
                 let path = state_dir.join(r.get::<_, String>(3)?);
                 let due = Due { fid: r.get(0)?, gid: r.get(1)?, conversation: r.get(2)?, path, name: String::new() };
@@ -871,7 +870,7 @@ impl Store {
                  WHERE t.outgoing=0 AND (r.state IN(?1,?2) OR r.state=?3 AND {awaited})"
             );
             use TransferState::{Received, Receiving, WaitingForYou};
-            let mut q = c.prepare(&sql)?;
+            let mut q = c.prepare_cached(&sql)?;
             let states = params![WaitingForYou as i64, Receiving as i64, Received as i64];
             type Row = (String, String, String, String, f64, i64, Vec<u8>);
             let rows = q.query_map(states, |r| {
@@ -916,7 +915,7 @@ impl Store {
                 WHERE f.path IS NULL AND f.wanted>?1 AND h.body NOT IN('',char(0))
                   AND NOT EXISTS(SELECT 1 FROM group_transfers t JOIN transfers r ON r.transfer_id=t.transfer
                     WHERE t.fid=f.fid AND t.outgoing=0 AND r.state=?2) ORDER BY f.wanted LIMIT 100";
-            let mut q = c.prepare(sql)?;
+            let mut q = c.prepare_cached(sql)?;
             let rows = q.query_map(params![since, TransferState::Receiving as i64], shared_row)?;
             let me = own(c)?;
             let mut out = vec![];
@@ -958,7 +957,7 @@ impl Store {
             }
             let (me, creator) = (own(c)?, owner::creator(c, gid)?);
             if creator == me {
-                let mut q = c.prepare("SELECT conv FROM group_members WHERE gid=?1 AND answer=1 AND conv IS NOT NULL")?;
+                let mut q = c.prepare_cached("SELECT conv FROM group_members WHERE gid=?1 AND answer=1 AND conv IS NOT NULL")?;
                 let all = q.query_map([gid], |r| Ok((r.get(0)?, false)))?;
                 return Ok(all.collect::<rusqlite::Result<_>>()?);
             }
@@ -1019,7 +1018,7 @@ impl Store {
         }
         let sql = "SELECT f.copy,f.media,f.path,t.received_path FROM group_files f
             LEFT JOIN transfers t ON t.transfer_id=f.copy WHERE f.path IS NOT NULL AND (?1 OR t.transfer_id IS NULL)";
-        let mut q = self.conn.prepare(sql)?;
+        let mut q = self.conn.prepare_cached(sql)?;
         type Row = (String, String, String, Option<String>);
         let rows = q.query_map([all], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         let rows = rows.collect::<rusqlite::Result<Vec<Row>>>()?;
@@ -1065,7 +1064,7 @@ impl Store {
         let sql = "SELECT f.fid,f.copy,f.media,f.wanted,h.pos FROM group_files f JOIN group_history h USING(gid,sender,mid)
             WHERE f.path IS NULL AND f.wanted>=0 AND h.body NOT IN('',char(0)) ORDER BY h.pos DESC LIMIT 400";
         type Row = (String, String, String, f64, f64);
-        let rows = c.prepare(sql).and_then(|mut q| {
+        let rows = c.prepare_cached(sql).and_then(|mut q| {
             q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
                 .collect::<rusqlite::Result<Vec<Row>>>()
         });
@@ -1088,7 +1087,7 @@ impl Store {
             awaited()
         );
         type Row = (String, String, String, String, bool);
-        let rows = c.prepare(&sql).and_then(|mut q| {
+        let rows = c.prepare_cached(&sql).and_then(|mut q| {
             q.query_map([me], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
                 .collect::<rusqlite::Result<Vec<Row>>>()
         });
@@ -1122,7 +1121,7 @@ impl Store {
             return vec![];
         }
         let list = |sql: &str, by: &[&dyn rusqlite::ToSql]| -> Vec<String> {
-            let rows = c.prepare(sql).and_then(|mut q| q.query_map(by, |r| r.get(0))?.collect());
+            let rows = c.prepare_cached(sql).and_then(|mut q| q.query_map(by, |r| r.get(0))?.collect());
             rows.unwrap_or_default()
         };
         let gone = format!(
@@ -1141,14 +1140,14 @@ impl Store {
         }
         let sql = "SELECT t.transfer FROM group_transfers t JOIN transfers r ON r.transfer_id=t.transfer
             WHERE t.over=1 AND t.outgoing=1 AND r.state IN(0,1,3)";
-        let rows = self.conn.prepare(sql).and_then(|mut q| q.query_map([], |r| r.get(0))?.collect());
+        let rows = self.conn.prepare_cached(sql).and_then(|mut q| q.query_map([], |r| r.get(0))?.collect());
         rows.unwrap_or_default()
     }
     /// Nothing is kept of it: the files that are left to delete.
     pub fn forget_group_file(&mut self, fid: &str) -> Result<Vec<PathBuf>> {
         let Some((_, copy)) = self.group_file_copy(fid) else { return Ok(vec![]) };
         self.write(|c| {
-            let mut q = c.prepare("SELECT transfer FROM group_transfers WHERE fid=?1")?;
+            let mut q = c.prepare_cached("SELECT transfer FROM group_transfers WHERE fid=?1")?;
             let mut files = vec![];
             for transfer in q.query_map([fid], |r| r.get::<_, String>(0))?.chain([Ok(copy)]) {
                 files.extend(crate::store::changes::forget_file(c, &transfer?)?);
@@ -1194,7 +1193,7 @@ impl Store {
     pub fn group_quoted(&self, gid: &str, before: i64, fits: impl Fn(&str) -> bool) -> Option<(String, Key)> {
         let sql = "SELECT seq,sender,body FROM group_history WHERE gid=?1 AND seq<>?2 AND body NOT IN('',char(0))
             ORDER BY pos DESC,seq DESC LIMIT 1000";
-        let mut q = self.conn.prepare(sql).ok()?;
+        let mut q = self.conn.prepare_cached(sql).ok()?;
         let mut rows = q.query(params![gid, before]).ok()?;
         while let Ok(Some(row)) = rows.next() {
             if row.get_ref(2).ok()?.as_str().is_ok_and(&fits) {

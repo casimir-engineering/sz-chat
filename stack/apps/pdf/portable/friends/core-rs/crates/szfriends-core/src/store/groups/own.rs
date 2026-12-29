@@ -8,6 +8,7 @@
 //!
 //! An earlier app knows people with one device only. Whatever it could not read is never sent to it, and a group goes
 //! this way only while everybody who joined said that all their devices take it ([`full`]).
+use crate::store::often::Often;
 use super::*;
 use crate::store::linked::takes_group_changes;
 use crate::store::sync_log::YOU;
@@ -45,8 +46,7 @@ const TOLD: i64 = 1;
 const UNDELIVERED: i64 = 2;
 
 pub(super) fn installed(c: &Connection) -> bool {
-    let sql = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_own'";
-    c.query_row(sql, [], |_| Ok(())).optional().ok().flatten().is_some()
+    crate::store::often::there(c, "group_own")
 }
 
 pub(super) fn install(c: &Connection) -> Result<()> {
@@ -78,7 +78,7 @@ fn fill(c: &Connection) -> Result<()> {
         "INSERT OR IGNORE INTO group_own SELECT 'gd/t/'||gid,0,NULL FROM group_threads;
          INSERT OR IGNORE INTO group_own SELECT 'gd/m/'||gid||'/'||substr(lower(hex(root)),1,40),0,NULL FROM group_members;",
     )?;
-    let mut q = c.prepare("SELECT gid FROM group_threads")?;
+    let mut q = c.prepare_cached("SELECT gid FROM group_threads")?;
     for gid in q.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()? {
         let read = "h.seq<=(SELECT CAST(value AS INTEGER) FROM meta WHERE key='groups.read.'||?1)";
         tell_seen(c, &gid, &posts(c, &gid, read, 0, 0)?)?;
@@ -116,7 +116,7 @@ pub(super) fn post_key(sender: &Key, mid: &str) -> String {
 /// A group that is new here: itself and who is in it.
 pub(super) fn everything(c: &Connection, gid: &str) -> Result<()> {
     tell(c, &format!("gd/t/{gid}"), None)?;
-    let mut q = c.prepare("SELECT root FROM group_members WHERE gid=?1")?;
+    let mut q = c.prepare_cached("SELECT root FROM group_members WHERE gid=?1")?;
     for root in q.query_map([gid], |r| r.get(0))?.collect::<rusqlite::Result<Vec<Key>>>()? {
         member(c, gid, &root)?;
     }
@@ -178,7 +178,7 @@ pub(super) fn changed_again(c: &Connection, gid: &str, value: &Value) -> Result<
 fn my_word(c: &Connection, name: &str) -> Result<Option<Option<Vec<u8>>>> {
     let me = Store::read_identity(c)?.ok_or(StoreError::IdentityMismatch)?;
     let sql = "SELECT body FROM sync_events WHERE author=?1 AND kind=3 AND subject=?2 ORDER BY seq DESC LIMIT 1";
-    let body: Option<Option<Vec<u8>>> = c.query_row(sql, params![me, name], |r| r.get(0)).optional()?;
+    let body: Option<Option<Vec<u8>>> = c.often(sql, params![me, name], |r| r.get(0)).optional()?;
     Ok(body.map(|body| told_value(&body?)))
 }
 fn told_value(body: &[u8]) -> Option<Vec<u8>> {
@@ -187,7 +187,7 @@ fn told_value(body: &[u8]) -> Option<Vec<u8>> {
 /// It is still to be told by this device.
 fn untold(c: &Connection, name: &str) -> Result<bool> {
     let sql = "SELECT EXISTS(SELECT 1 FROM group_own WHERE name=?1 AND state=?2)";
-    Ok(c.query_row(sql, params![name, NEW], |r| r.get(0))?)
+    Ok(c.often(sql, params![name, NEW], |r| r.get(0))?)
 }
 /// This device tells it as well, unless it told just that already. Of a group itself, that it is there is enough.
 pub(super) fn told_by_me(c: &Connection, name: &str, value: Option<&Value>) -> Result<()> {
@@ -221,7 +221,7 @@ pub(super) fn same_post(
 ) -> Result<Option<Seen>> {
     let sql = "SELECT body,pos,token FROM group_history WHERE gid=?1 AND sender=?2 AND mid=?3";
     let old: Option<(String, f64, Option<String>)> =
-        c.query_row(sql, params![gid, sender, mid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        c.often(sql, params![gid, sender, mid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
     let Some((body, pos, token)) = old else { return Ok(None) };
     if body.is_empty() || body == changes::GONE || changes::first_words(c, gid, sender, mid, body)? == text {
         again(c, gid, sender, mid)?;
@@ -299,7 +299,7 @@ fn cleared_key(gid: &str) -> String {
 /// Until when the person deleted this group's messages, and the newest of those.
 fn cleared_here(c: &Connection, gid: &str) -> Result<Option<(f64, Vec<String>)>> {
     let value: Option<String> =
-        c.query_row("SELECT value FROM meta WHERE key=?1", [cleared_key(gid)], |r| r.get(0)).optional()?;
+        c.often("SELECT value FROM meta WHERE key=?1", [cleared_key(gid)], |r| r.get(0)).optional()?;
     Ok(value.and_then(|value| cleared_value(&serde_json::from_str(&value).ok()?)))
 }
 fn cleared_value(value: &Value) -> Option<(f64, Vec<String>)> {
@@ -314,14 +314,14 @@ pub(super) fn is_cleared(c: &Connection, gid: &str, sender: &Key, mid: &str) -> 
 /// The person deleted this group's messages and none came since.
 pub(super) fn chat_deleted(c: &Connection, gid: &str) -> Result<bool> {
     let any = "SELECT EXISTS(SELECT 1 FROM group_history WHERE gid=?1 AND body!='')";
-    Ok(cleared_here(c, gid)?.is_some() && !c.query_row(any, [gid], |r| r.get::<_, bool>(0))?)
+    Ok(cleared_here(c, gid)?.is_some() && !c.often(any, [gid], |r| r.get::<_, bool>(0))?)
 }
 /// The person deletes one group's messages here.
 pub(super) fn clear_one(c: &Connection, gid: &str) -> Result<()> {
     // Not the time it is now: what only another device has yet was not in front of the person.
     let sql = "SELECT coalesce(max(pos),0) FROM group_history WHERE gid=?1 AND body!=''";
-    let at: f64 = c.query_row(sql, [gid], |r| r.get(0))?;
-    let mut q = c.prepare("SELECT post FROM group_history WHERE gid=?1 AND body!='' ORDER BY pos DESC,seq DESC LIMIT ?2")?;
+    let at: f64 = c.often(sql, [gid], |r| r.get(0))?;
+    let mut q = c.prepare_cached("SELECT post FROM group_history WHERE gid=?1 AND body!='' ORDER BY pos DESC,seq DESC LIMIT ?2")?;
     let posts = q.query_map(params![gid, NEWEST_CLEARED as i64], |r| r.get(0))?;
     let posts = posts.collect::<rusqlite::Result<Vec<String>>>()?;
     // A second deletion of an empty group takes nothing back from the first.
@@ -356,14 +356,14 @@ fn clear_group(c: &Connection, gid: &str, value: &Value) -> Result<()> {
 /// Until when the lines about who came and went are deleted.
 pub(super) fn lines_cleared(c: &Connection, gid: &str) -> Result<f64> {
     let value: Option<String> =
-        c.query_row("SELECT value FROM meta WHERE key=?1", [cleared_key(gid)], |r| r.get(0)).optional()?;
+        c.often("SELECT value FROM meta WHERE key=?1", [cleared_key(gid)], |r| r.get(0)).optional()?;
     let value: Value = value.and_then(|value| serde_json::from_str(&value).ok()).unwrap_or(Value::Null);
     let of = |key: &str| value[key].as_f64().unwrap_or(0.0);
     Ok(of("lines").max(of("at")).max(cleared_at(c)?))
 }
 /// Until when the person deleted their history.
 fn cleared_at(c: &Connection) -> Result<f64> {
-    let at: Option<String> = c.query_row("SELECT value FROM meta WHERE key=?1", [CLEARED], |r| r.get(0)).optional()?;
+    let at: Option<String> = c.often("SELECT value FROM meta WHERE key=?1", [CLEARED], |r| r.get(0)).optional()?;
     Ok(at.and_then(|at| at.parse().ok()).unwrap_or(0.0))
 }
 /// Others' messages of a group that match `which` (`?2` and `?3` are `a` and `b`), as [`post_key`].
@@ -372,7 +372,7 @@ fn posts(c: &Connection, gid: &str, which: &str, a: i64, b: i64) -> Result<Vec<S
         "SELECT h.post,?2,?3 FROM group_history h WHERE h.gid=?1 AND h.token IS NULL AND h.body!='' AND {which}
          ORDER BY h.seq"
     );
-    let mut q = c.prepare(&sql)?;
+    let mut q = c.prepare_cached(&sql)?;
     let rows = q.query_map(params![gid, a, b], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -383,7 +383,7 @@ fn tell_seen(c: &Connection, gid: &str, seen: &[String]) -> Result<()> {
     Ok(())
 }
 fn keep_seen(c: &Connection, gid: &str, seen: &[String]) -> Result<()> {
-    let mut keep = c.prepare("INSERT OR IGNORE INTO group_seen(gid,post) VALUES(?1,?2)")?;
+    let mut keep = c.prepare_cached("INSERT OR IGNORE INTO group_seen(gid,post) VALUES(?1,?2)")?;
     for post in seen {
         keep.execute(params![gid, post])?;
     }
@@ -395,7 +395,7 @@ impl Store {
         self.write(|c| {
             let key = format!("groups.read.{gid}");
             let sql = "SELECT CAST(value AS INTEGER) FROM meta WHERE key=?1";
-            let before: i64 = c.query_row(sql, [&key], |r| r.get(0)).optional()?.unwrap_or(0);
+            let before: i64 = c.often(sql, [&key], |r| r.get(0)).optional()?.unwrap_or(0);
             if !installed(c) {
                 let sql = "UPDATE meta SET value=?2 WHERE key=?1 AND CAST(value AS INTEGER)<?2";
                 return Ok(c.execute(sql, params![key, through])? > 0);
@@ -421,17 +421,17 @@ pub(super) const UNSEEN: &str = "NOT EXISTS(SELECT 1 FROM group_seen s WHERE s.g
 
 /// The person has one device, their first: every app knows them. A profile without a chain is its own first device.
 pub(super) fn single(c: &Connection, root: &Key) -> Result<bool> {
-    Ok(c.prepare(
+    Ok(c.prepare_cached(
         "SELECT NOT EXISTS(SELECT 1 FROM chain_devices WHERE root_pk=?1 AND device_pk<>?1 AND state=1)
           AND NOT EXISTS(SELECT 1 FROM chain_devices WHERE device_pk=?1 AND (root_pk<>?1 OR state<>1))",
     )?
     .query_row([root.as_slice()], |r| r.get(0))?)
 }
 pub(super) fn devices_of(c: &Connection, root: &Key) -> Result<Vec<Key>> {
-    let mut q = c.prepare("SELECT device_pk FROM chain_devices WHERE root_pk=?1 AND state=1 ORDER BY device_pk")?;
+    let mut q = c.prepare_cached("SELECT device_pk FROM chain_devices WHERE root_pk=?1 AND state=1 ORDER BY device_pk")?;
     let all = q.query_map([root], |r| r.get(0))?.collect::<rusqlite::Result<Vec<Key>>>()?;
     let known = "SELECT EXISTS(SELECT 1 FROM chain_devices WHERE root_pk=?1)";
-    Ok(if all.is_empty() && !c.query_row(known, [root], |r| r.get::<_, bool>(0))? { vec![*root] } else { all })
+    Ok(if all.is_empty() && !c.often(known, [root], |r| r.get::<_, bool>(0))? { vec![*root] } else { all })
 }
 /// The same for a friend, by their chat.
 pub(in crate::store) fn devices_of_friend(c: &Connection, conversation: &str) -> Result<Vec<Key>> {
@@ -439,7 +439,7 @@ pub(in crate::store) fn devices_of_friend(c: &Connection, conversation: &str) ->
 }
 fn marked(c: &Connection, device: &Key) -> Result<bool> {
     let sql = "SELECT EXISTS(SELECT 1 FROM group_able WHERE device=?1)";
-    Ok(installed(c) && c.query_row(sql, [device], |r| r.get(0))?)
+    Ok(installed(c) && c.often(sql, [device], |r| r.get(0))?)
 }
 /// Every device the person has now takes it.
 pub(super) fn able(c: &Connection, root: &Key) -> Result<bool> {
@@ -462,7 +462,7 @@ fn too_old(device: &Key) -> String {
 }
 fn said_too_old(c: &Connection, device: &Key) -> Result<bool> {
     let sql = "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1)";
-    Ok(c.query_row(sql, [too_old(device)], |r| r.get(0))?)
+    Ok(c.often(sql, [too_old(device)], |r| r.get(0))?)
 }
 /// Nothing of a group goes between the two before `root` updates: a device of theirs said that its app is too old. One that
 /// said nothing, or was never heard, does not count.
@@ -485,14 +485,14 @@ fn told(gid: &str) -> String {
 }
 fn said(c: &Connection, gid: &str) -> Result<(bool, i64)> {
     let said: Option<String> =
-        c.query_row("SELECT value FROM meta WHERE key=?1", [told(gid)], |r| r.get(0)).optional()?;
+        c.often("SELECT value FROM meta WHERE key=?1", [told(gid)], |r| r.get(0)).optional()?;
     let mut parts = said.as_deref().unwrap_or("0:0").split(':');
     Ok((parts.next() == Some("1"), parts.next().and_then(|at| at.parse().ok()).unwrap_or(0)))
 }
 /// Another device of the person said it: further ahead only after a removal, in a group they created.
 pub(super) fn soon_own(c: &Connection, gid: &str, at: i64) -> Result<i64> {
     let sql = "SELECT EXISTS(SELECT 1 FROM group_threads WHERE gid=?1 AND owner=?2)";
-    if !c.query_row(sql, params![gid, own(c)?], |r| r.get::<_, bool>(0))? {
+    if !c.often(sql, params![gid, own(c)?], |r| r.get::<_, bool>(0))? {
         return Ok(soon(at));
     }
     Ok(at.min(((unix_now() * 1000.0) as i64).saturating_add(2 * AFTER_REMOVAL)))
@@ -520,7 +520,7 @@ pub(super) fn full(c: &Connection, gid: &str) -> Result<bool> {
         "SELECT NOT EXISTS(SELECT 1 FROM group_members m WHERE m.gid=?1 AND m.conv IS NOT NULL {joined}
            AND NOT EXISTS(SELECT 1 FROM group_able a WHERE a.device=m.root))"
     );
-    Ok(c.query_row(&sql, [gid], |r| r.get(0))?)
+    Ok(c.often(&sql, [gid], |r| r.get(0))?)
 }
 /// This person takes part in this group with the devices they have.
 pub(super) fn allowed(c: &Connection, gid: &str, root: &Key) -> Result<bool> {
@@ -595,7 +595,7 @@ impl Store {
     /// Whether that friend was told `mine`, what [`Store::group_devices`] says now, in a session.
     pub fn group_devices_told(&self, conversation: &str, mine: &[u8; 8]) -> bool {
         let sql = "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1 AND value=?2)";
-        self.conn.query_row(sql, [told_friend(conversation), told_value_of(&self.conn, mine)], |r| r.get(0)).unwrap_or(false)
+        self.conn.often(sql, [told_friend(conversation), told_value_of(&self.conn, mine)], |r| r.get(0)).unwrap_or(false)
     }
     pub fn note_group_devices_told(&mut self, conversation: &str, mine: &[u8; 8]) -> Result<()> {
         if self.group_devices_told(conversation, mine) {
@@ -648,7 +648,7 @@ impl Store {
             if let Some(friend) = &friend {
                 targets.extend(about::tell_friend(c, friend)?);
             }
-            let mut q = c.prepare("SELECT gid FROM group_threads WHERE owner=?1")?;
+            let mut q = c.prepare_cached("SELECT gid FROM group_threads WHERE owner=?1")?;
             for gid in q.query_map([me], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()? {
                 if owner::managed(c, &gid)? {
                     targets.extend(tell_members(c, &gid, friend.as_ref(), removal)?);
@@ -668,7 +668,7 @@ impl Store {
     pub fn group_event_again(&mut self, entry: &str) -> Result<Option<String>> {
         self.write(|c| {
             let payload: Option<Vec<u8>> = c
-                .query_row(
+                .often(
                     "SELECT payload FROM outbox WHERE entry_id=?1 AND kind=?2 AND state IN (0,1,2)",
                     params![entry, OutboxKind::Group as i64],
                     |r| r.get(0),
@@ -701,7 +701,7 @@ impl Store {
             return Ok(Default::default());
         }
         let list = |sql: &str| -> Result<Vec<String>> {
-            Ok(c.prepare(sql)?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+            Ok(c.prepare_cached(sql)?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
         };
         let made = if owner::available(c)? {
             list(
@@ -730,17 +730,17 @@ impl Store {
             "SELECT EXISTS(SELECT 1 FROM group_history h WHERE h.seq=?1 AND h.token IS NULL AND h.body NOT IN('',char(0))
                AND h.seq>(SELECT CAST(value AS INTEGER) FROM meta WHERE key='groups.read.'||h.gid) AND {unseen})"
         );
-        c.query_row(&sql, [row], |r| r.get(0)).unwrap_or(false)
+        c.often(&sql, [row], |r| r.get(0)).unwrap_or(false)
     }
     /// Whether that post was taken back or deleted.
     pub fn group_post_gone(&self, row: i64) -> bool {
         let sql = "SELECT NOT EXISTS(SELECT 1 FROM group_history WHERE seq=?1 AND body NOT IN('',char(0)))";
-        self.conn.query_row(sql, [row], |r| r.get(0)).unwrap_or(false)
+        self.conn.often(sql, [row], |r| r.get(0)).unwrap_or(false)
     }
     /// The events of the person's devices that tell of `name` ([`Store::group_post_event`]).
     pub fn group_post_origins(&self, name: &str) -> Vec<(Key, u64)> {
         let sql = "SELECT author,seq FROM sync_events WHERE kind=?1 AND subject=?2";
-        let rows = self.conn.prepare(sql).and_then(|mut q| {
+        let rows = self.conn.prepare_cached(sql).and_then(|mut q| {
             q.query_map(params![Kind::Setting as i64, name], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?
                 .collect::<rusqlite::Result<_>>()
         });
@@ -751,10 +751,10 @@ impl Store {
         let c = &self.conn;
         let sql = "SELECT gid,sender,mid FROM group_history WHERE seq=?1";
         let (gid, sender, mid): (String, Key, String) =
-            c.query_row(sql, [seq], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?;
+            c.often(sql, [seq], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?;
         let name = post_name(&gid, &sender, &mid);
         let told = "SELECT EXISTS(SELECT 1 FROM sync_events WHERE kind=3 AND subject=?1 AND author<>?2)";
-        let told = c.query_row(told, params![name, me], |r| r.get(0)).ok()?;
+        let told = c.often(told, params![name, me], |r| r.get(0)).ok()?;
         Some((name, told))
     }
 }
@@ -770,9 +770,9 @@ fn note(c: &Connection, device: &Key) -> Result<()> {
 /// may not have heard yet what was changed before.
 fn fewer(c: &Connection) -> Result<bool> {
     let sql = "SELECT count(*) FROM chain_devices WHERE root_pk=?1 AND state<>1";
-    let now: i64 = c.query_row(sql, [own(c)?], |r| r.get(0))?;
+    let now: i64 = c.often(sql, [own(c)?], |r| r.get(0))?;
     let sql = "SELECT CAST(value AS INTEGER) FROM meta WHERE key=?1";
-    let before: Option<i64> = c.query_row(sql, [GONE], |r| r.get(0)).optional()?;
+    let before: Option<i64> = c.often(sql, [GONE], |r| r.get(0)).optional()?;
     if before != Some(now) {
         c.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)", params![GONE, now.to_string()])?;
     }
@@ -808,7 +808,7 @@ pub(super) fn tell_members(c: &Connection, gid: &str, new: Option<&Key>, removal
         say(c, gid, now, at)?;
     }
     let event = json!([2, "devices", gid, i64::from(now), at]);
-    let mut q = c.prepare("SELECT root,conv FROM group_members WHERE gid=?1 AND answer=1 AND conv IS NOT NULL")?;
+    let mut q = c.prepare_cached("SELECT root,conv FROM group_members WHERE gid=?1 AND answer=1 AND conv IS NOT NULL")?;
     let joined: Vec<(Key, String)> =
         q.query_map([gid], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let joined = joined.into_iter().filter(|(root, _)| changed || new == Some(root));
@@ -843,14 +843,14 @@ pub(super) fn send(c: &Connection, all: impl Iterator<Item = (Key, String, Value
 fn tell_chain(c: &Connection, me: &Key) -> Result<Vec<String>> {
     let now = hex::encode(digest(&devices_of(c, me)?));
     let before: Option<String> =
-        c.query_row("SELECT value FROM meta WHERE key=?1", [CHAIN], |r| r.get(0)).optional()?;
+        c.often("SELECT value FROM meta WHERE key=?1", [CHAIN], |r| r.get(0)).optional()?;
     if before.as_ref() == Some(&now) {
         return Ok(vec![]);
     }
     c.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)", [CHAIN, &now])?;
     let Some(chain) = devices::own_chain(c)?.filter(|_| before.is_some()) else { return Ok(vec![]) };
     let parts = parts(chain.encoded());
-    let mut q = c.prepare(
+    let mut q = c.prepare_cached(
         "SELECT f.identity_pk,f.conversation_id FROM friends f JOIN group_able a ON a.device=f.identity_pk
          WHERE f.relation=2 AND f.conversation_id<>?1",
     )?;
@@ -910,7 +910,7 @@ pub(in crate::store) fn friend_chain(c: &Connection, root: &Key) -> Result<()> {
 }
 /// Messages and changes that came before the list that says whose device made them.
 fn theirs(c: &Connection, root: &Key) -> Result<()> {
-    let mut q = c.prepare("SELECT device_pk FROM chain_devices WHERE root_pk=?1 AND device_pk<>?1")?;
+    let mut q = c.prepare_cached("SELECT device_pk FROM chain_devices WHERE root_pk=?1 AND device_pk<>?1")?;
     for device in q.query_map([root], |r| r.get(0))?.collect::<rusqlite::Result<Vec<Key>>>()? {
         let gone = gone_since(c, &device)?.is_some();
         if gone {
@@ -918,7 +918,7 @@ fn theirs(c: &Connection, root: &Key) -> Result<()> {
                 c.execute("DELETE FROM group_own WHERE name=?1", [name])?;
             }
         }
-        let mut q = c.prepare("SELECT seq,gid,mid,post,sent,pos FROM group_history WHERE sender=?1")?;
+        let mut q = c.prepare_cached("SELECT seq,gid,mid,post,sent,pos FROM group_history WHERE sender=?1")?;
         let rows = q.query_map([device], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
         for (seq, gid, mid, post, sent, came) in
             rows.collect::<rusqlite::Result<Vec<(i64, String, String, String, f64, f64)>>>()?
@@ -952,7 +952,7 @@ fn theirs(c: &Connection, root: &Key) -> Result<()> {
 /// removed what was written before and did not come much later. One that never was theirs says nothing.
 fn credible(c: &Connection, device: &Key, sent: f64, came: f64) -> Result<bool> {
     let sql = "SELECT state,coalesce(revoked_at,0) FROM chain_devices WHERE device_pk=?1";
-    let held: Option<(i64, f64)> = c.query_row(sql, [device], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let held: Option<(i64, f64)> = c.often(sql, [device], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
     Ok(match held {
         None | Some((1, _)) => true,
         Some((2, at)) => sent < at && came <= at + LATE,
@@ -996,7 +996,7 @@ fn mark_told(c: &Connection, name: &str) -> Result<()> {
 /// One of the person's devices that never was one: a removed device had let it in.
 pub(crate) fn is_void(c: &Connection, device: &[u8]) -> Result<bool> {
     let sql = "SELECT EXISTS(SELECT 1 FROM chain_devices WHERE device_pk=?1 AND state=3)";
-    Ok(c.query_row(sql, [device], |r| r.get(0))?)
+    Ok(c.often(sql, [device], |r| r.get(0))?)
 }
 /// The creator had it from that device after its removal, and has not passed it on to everybody: nobody else gets it.
 fn drop_late(c: &Connection, root: &Key) -> Result<()> {
@@ -1004,7 +1004,7 @@ fn drop_late(c: &Connection, root: &Key) -> Result<()> {
         return Ok(());
     }
     let mut q =
-        c.prepare("SELECT device_pk,coalesce(revoked_at,0) FROM chain_devices WHERE root_pk=?1 AND state<>1")?;
+        c.prepare_cached("SELECT device_pk,coalesce(revoked_at,0) FROM chain_devices WHERE root_pk=?1 AND state<>1")?;
     let gone = q.query_map([root], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<(Key, f64)>>>()?;
     for (device, at) in gone {
         let posts = "(SELECT wire FROM group_posts WHERE sender=?1 AND coalesce(device,named,sender)=?2)";
@@ -1017,7 +1017,7 @@ fn drop_late(c: &Connection, root: &Key) -> Result<()> {
         for (table, id, time) in [("outbox", "entry_id", "created_at"), ("group_dispatch", "wire", "created")] {
             let which = if table == "outbox" { "AND state IN (0,1,2) AND kind=5" } else { "" };
             let sql = format!("SELECT {id},payload FROM {table} WHERE {time}>=?1 {which} AND substr(CAST(payload AS TEXT),1,12)='[2,\"change\",'");
-            let mut q = c.prepare(&sql)?;
+            let mut q = c.prepare_cached(&sql)?;
             let rows = q.query_map([at], |r| Ok((r.get(0)?, r.get(1)?)))?;
             for (entry, payload) in rows.collect::<rusqlite::Result<Vec<(String, Vec<u8>)>>>()? {
                 let event: Value = serde_json::from_slice(&payload).unwrap_or(Value::Null);
@@ -1041,7 +1041,7 @@ pub(super) fn gather(c: &Connection, key: &str, event: &[Value]) -> Result<Optio
     let of = of.as_u64().filter(|of| (1..=PARTS as u64).contains(of)).ok_or(INVALID)? as usize;
     let part = part.as_u64().filter(|n| *n < of as u64).ok_or(INVALID)? as usize;
     let bytes = bytes.as_str().filter(|b| b.len() <= 2 * PART).ok_or(INVALID)?;
-    let held: Option<String> = c.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0)).optional()?;
+    let held: Option<String> = c.often("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0)).optional()?;
     let mut held: Vec<Value> = held.and_then(|h| serde_json::from_str(&h).ok()).unwrap_or_default();
     let same = |h: &Value| h["id"] == id && h["parts"].as_array().is_some_and(|p| p.len() == of);
     let mut list = match held.iter().position(same) {
@@ -1080,7 +1080,7 @@ fn vouched_words(name: &Key, device: &Key) -> Vec<u8> {
 }
 fn left(c: &Connection, root: &Key) -> Result<Vec<Key>> {
     let mut q =
-        c.prepare("SELECT device_pk FROM chain_devices WHERE root_pk=?1 AND state=1 ORDER BY added_at,device_pk")?;
+        c.prepare_cached("SELECT device_pk FROM chain_devices WHERE root_pk=?1 AND state=1 ORDER BY added_at,device_pk")?;
     let all = q.query_map([root], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     Ok(all)
 }
@@ -1091,7 +1091,7 @@ fn word(c: &Connection, name: &Key, device: &Key) -> Result<Option<Vec<Value>>> 
     while at != *name {
         let sql = "SELECT signer,signature FROM group_vouch WHERE device=?1 AND name=?2";
         let held: Option<(Key, Vec<u8>)> =
-            c.query_row(sql, params![at, name], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            c.often(sql, params![at, name], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         let Some((signer, signature)) = held.filter(|_| links.len() < DEPTH) else { return Ok(None) };
         links.push(json!([hex::encode(at), hex::encode(signer), hex::encode(signature)]));
         at = signer;
@@ -1113,7 +1113,7 @@ pub(super) fn name(c: &Connection) -> Result<Key> {
         }
     }
     // The oldest, so that all of the person's devices say the same.
-    let mut q = c.prepare(
+    let mut q = c.prepare_cached(
         "SELECT DISTINCT d.device_pk FROM group_vouch v JOIN chain_devices d ON d.device_pk=v.name
          WHERE d.root_pk=?1 ORDER BY d.added_at,d.device_pk",
     )?;
@@ -1129,7 +1129,7 @@ pub(super) fn name(c: &Connection) -> Result<Key> {
 /// Whose key that is: the person's first, where their devices are known. A removed one's still is theirs.
 pub(super) fn person(c: &Connection, key: &Key) -> Result<Key> {
     let sql = "SELECT root_pk FROM chain_devices WHERE device_pk=?1";
-    Ok(c.query_row(sql, [key], |r| r.get(0)).optional()?.unwrap_or(*key))
+    Ok(c.often(sql, [key], |r| r.get(0)).optional()?.unwrap_or(*key))
 }
 /// Whether others can tell that this device is the person's.
 pub(super) fn vouched(c: &Connection) -> Result<bool> {
@@ -1176,7 +1176,7 @@ fn take_vouch(c: &Connection, device: &Value, value: &Value) -> Result<bool> {
     let root = own(c)?;
     for key in [&device, &signer, &by] {
         let state = "SELECT state FROM chain_devices WHERE device_pk=?1";
-        let void = c.query_row(state, [key], |r| r.get::<_, i64>(0)).optional()? == Some(3);
+        let void = c.often(state, [key], |r| r.get::<_, i64>(0)).optional()? == Some(3);
         if person(c, key)? != root || void {
             return Ok(true);
         }
@@ -1245,7 +1245,7 @@ pub(super) fn check(
     }
     let author = person(c, named)?;
     let listed = "SELECT EXISTS(SELECT 1 FROM chain_devices WHERE root_pk=?1)";
-    if (creator || c.query_row(listed, [author], |r| r.get(0))?) && person(c, &by)? != author {
+    if (creator || c.often(listed, [author], |r| r.get(0))?) && person(c, &by)? != author {
         // A new device of theirs, or none of theirs: their own list says so when it comes.
         return Err(StoreError::Invalid(LATER));
     }
@@ -1279,7 +1279,7 @@ pub(super) fn signs(event: &[Value], words: usize, domain: &str) -> Result<Signe
 /// When the person removed that device; it counts from the start where nobody knows when.
 pub(super) fn gone_since(c: &Connection, device: &Key) -> Result<Option<f64>> {
     let sql = "SELECT coalesce(revoked_at,0) FROM chain_devices WHERE device_pk=?1 AND state<>1";
-    Ok(c.query_row(sql, [device], |r| r.get(0)).optional()?)
+    Ok(c.often(sql, [device], |r| r.get(0)).optional()?)
 }
 /// What the creator has from a member goes on to the others, unless it came after that device was removed.
 pub(super) fn in_time(c: &Connection, device: &Key, came: f64) -> Result<bool> {
@@ -1332,7 +1332,7 @@ pub(crate) fn unshared(c: &Connection) -> Result<Vec<(String, Vec<u8>)>> {
             params![OutboxKind::Group as i64, OutboxState::Delivered as i64],
         )?;
     }
-    let mut q = c.prepare("SELECT name,value FROM group_own WHERE state=0 ORDER BY rowid LIMIT 400")?;
+    let mut q = c.prepare_cached("SELECT name,value FROM group_own WHERE state=0 ORDER BY rowid LIMIT 400")?;
     let rows = q
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<Vec<(String, Option<Vec<u8>>)>>>()?;
@@ -1358,7 +1358,7 @@ fn said_now(c: &Connection, name: &str) -> Result<Option<Vec<u8>>> {
         ["gd", "pic", gid] => return about::picture_value(c, gid),
         ["gd", "t", gid] => thread_value(c, gid)?,
         ["gd", "m", gid, root] => c
-            .query_row(
+            .often(
                 "SELECT root,answer FROM group_members WHERE gid=?1 AND substr(lower(hex(root)),1,40)=?2",
                 params![gid, root],
                 |r| Ok(json!({ "root": hex::encode(r.get::<_, Key>(0)?), "answer": r.get::<_, i64>(1)? })),
@@ -1374,26 +1374,26 @@ fn said_now(c: &Connection, name: &str) -> Result<Option<Vec<u8>>> {
 fn thread_value(c: &Connection, gid: &str) -> Result<Option<Value>> {
     let sql = "SELECT title,owner,updated FROM group_threads WHERE gid=?1";
     let row: Option<(String, Key, f64)> =
-        c.query_row(sql, [gid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        c.often(sql, [gid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
     let Some((title, owner, updated)) = row else { return Ok(None) };
     let mut value = json!({ "title": title, "owner": hex::encode(owner), "updated": updated });
     if owner::managed(c, gid)? {
         let sql = "SELECT invited FROM group_distribution WHERE gid=?1";
         // Fewer are there only once somebody went, which is told besides; an earlier app takes no group of two.
-        value["invited"] = json!(c.query_row(sql, [gid], |r| r.get::<_, i64>(0))?.max(3));
+        value["invited"] = json!(c.often(sql, [gid], |r| r.get::<_, i64>(0))?.max(3));
     } else {
-        let mut q = c.prepare("SELECT root FROM group_members WHERE gid=?1")?;
+        let mut q = c.prepare_cached("SELECT root FROM group_members WHERE gid=?1")?;
         let all = q.query_map([gid], |r| Ok(hex::encode(r.get::<_, Key>(0)?)))?;
         value["members"] = json!(all.collect::<rusqlite::Result<Vec<_>>>()?);
     }
     let sql = "SELECT answer FROM group_members WHERE gid=?1 AND conv IS NULL";
-    value["mine"] = json!(c.query_row(sql, [gid], |r| r.get::<_, i64>(0)).optional()?.unwrap_or(0));
+    value["mine"] = json!(c.often(sql, [gid], |r| r.get::<_, i64>(0)).optional()?.unwrap_or(0));
     Ok(Some(value))
 }
 fn post_value(c: &Connection, gid: &str, post: &str) -> Result<Option<Value>> {
     let sql = "SELECT sender,body,sent,pos,mid FROM group_history WHERE gid=?1 AND post=?2 AND body!=''";
     let row: Option<(Key, String, f64, f64, String)> = c
-        .query_row(sql, params![gid, post], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        .often(sql, params![gid, post], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
         .optional()?;
     let Some((sender, body, sent, pos, mid)) = row else { return Ok(None) };
     let gone = body == changes::GONE;
@@ -1403,7 +1403,7 @@ fn post_value(c: &Connection, gid: &str, post: &str) -> Result<Option<Value>> {
     if owner::available(c)? {
         let sql = "SELECT alias,signature,device,proof,named FROM group_posts WHERE gid=?1 AND sender=?2 AND mid=?3";
         let post: Option<(String, String, Option<Key>, Option<String>, Option<Key>)> = c
-            .query_row(sql, params![gid, sender, mid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .often(sql, params![gid, sender, mid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
             .optional()?;
         if let Some((alias, signature, device, proof, named)) = post {
             value["alias"] = json!(alias);
@@ -1424,7 +1424,7 @@ pub(crate) fn from_sibling(c: &Connection, name: &str, value: &[u8]) -> Result<b
     }
     if let Some(gid) = name.strip_prefix("gd/pic/").filter(|gid| valid_id(gid)) {
         let here = "SELECT EXISTS(SELECT 1 FROM group_threads WHERE gid=?1)";
-        if !c.query_row(here, [gid], |r| r.get::<_, bool>(0))? {
+        if !c.often(here, [gid], |r| r.get::<_, bool>(0))? {
             return Ok(false);
         }
         about::picture_from_sibling(c, gid, value)?;
@@ -1433,7 +1433,7 @@ pub(crate) fn from_sibling(c: &Connection, name: &str, value: &[u8]) -> Result<b
     let Ok(value) = serde_json::from_slice::<Value>(value) else { return Ok(true) };
     let parts: Vec<&str> = name.split('/').collect();
     let here = |gid: &str| -> Result<bool> {
-        Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM group_threads WHERE gid=?1)", [gid], |r| r.get(0))?)
+        Ok(c.often("SELECT EXISTS(SELECT 1 FROM group_threads WHERE gid=?1)", [gid], |r| r.get(0))?)
     };
     if !fits(name, &value) {
         return Ok(true);
@@ -1526,7 +1526,7 @@ pub(crate) fn from_sibling(c: &Connection, name: &str, value: &[u8]) -> Result<b
             // The post itself may still be on its way here.
             let known = "SELECT EXISTS(SELECT 1 FROM group_history WHERE gid=?1 AND mid=?2)";
             c.execute("UPDATE group_history SET token=?2 WHERE gid=?3 AND token=?1", params![from, to, gid])?;
-            c.query_row(known, params![gid, mid], |r| r.get(0))?
+            c.often(known, params![gid, mid], |r| r.get(0))?
         }
         _ => true,
     };
@@ -1583,7 +1583,7 @@ fn invalid(error: StoreError) -> Result<bool> {
 /// The conversation this device has with them. None: they are not in its list yet.
 pub(super) fn conversation(c: &Connection, root: &Key) -> Result<Option<String>> {
     let sql = "SELECT conversation_id FROM friends WHERE identity_pk=?1 AND conversation_id<>?2";
-    Ok(c.query_row(sql, params![root, YOU], |r| r.get(0)).optional()?)
+    Ok(c.often(sql, params![root, YOU], |r| r.get(0)).optional()?)
 }
 fn take_thread(c: &Connection, gid: &str, value: &Value) -> Result<bool> {
     let me = own(c)?;
@@ -1613,7 +1613,7 @@ fn take_thread(c: &Connection, gid: &str, value: &Value) -> Result<bool> {
     if !fits || distinct.len() != members.len() {
         return Ok(true);
     }
-    let total: i64 = c.query_row("SELECT count(*) FROM group_threads", [], |r| r.get(0))?;
+    let total: i64 = c.often("SELECT count(*) FROM group_threads", [], |r| r.get(0))?;
     if total >= 4 * LIMIT {
         // It waits: some of those may go again.
         return Ok(false);
@@ -1631,7 +1631,7 @@ fn take_thread(c: &Connection, gid: &str, value: &Value) -> Result<bool> {
     for (root, conv) in members {
         // Their answer may have come here before the group did.
         let early = "SELECT answer FROM group_early WHERE gid=?1 AND sender=?2";
-        let early: Option<i64> = c.query_row(early, params![gid, root], |r| r.get(0)).optional()?;
+        let early: Option<i64> = c.often(early, params![gid, root], |r| r.get(0)).optional()?;
         let answer = if root == owner { 1 } else { early.unwrap_or(0) };
         c.execute(add, params![gid, root, conv, answer])?;
         if managed.is_some() {
@@ -1648,7 +1648,7 @@ fn take_member(c: &Connection, gid: &str, value: &Value) -> Result<bool> {
     };
     let me = own(c)?;
     let sql = "SELECT answer FROM group_members WHERE gid=?1 AND root=?2";
-    let held: Option<i64> = c.query_row(sql, params![gid, root], |r| r.get(0)).optional()?;
+    let held: Option<i64> = c.often(sql, params![gid, root], |r| r.get(0)).optional()?;
     if members::counted(c, gid, &root)? {
         // Said for earlier apps, of which more is known.
         return Ok(true);
@@ -1684,7 +1684,7 @@ fn take_post(c: &Connection, gid: &str, value: &Value) -> Result<bool> {
         return Ok(false);
     }
     let known = "SELECT EXISTS(SELECT 1 FROM group_history WHERE gid=?1 AND sender=?2 AND mid=?3)";
-    if c.query_row(known, params![gid, sender, mid], |r| r.get(0))? {
+    if c.often(known, params![gid, sender, mid], |r| r.get(0))? {
         return Ok(false);
     }
     let sent = value["sent"].as_f64().unwrap_or(0.0);
@@ -1694,7 +1694,7 @@ fn take_post(c: &Connection, gid: &str, value: &Value) -> Result<bool> {
         return Ok(false);
     }
     let cleared: Option<String> =
-        c.query_row("SELECT value FROM meta WHERE key=?1", [CLEARED], |r| r.get(0)).optional()?;
+        c.often("SELECT value FROM meta WHERE key=?1", [CLEARED], |r| r.get(0)).optional()?;
     let cleared = cleared.and_then(|at| at.parse::<f64>().ok());
     let cleared = cleared.into_iter().chain(cleared_here(c, gid)?.map(|(at, _)| at)).reduce(f64::max);
     let body = match cleared {
@@ -1739,7 +1739,7 @@ fn forget_cleared(c: &Connection) -> Result<()> {
     let gone = "SELECT EXISTS(SELECT 1 FROM group_history WHERE gid=?1 AND post=?2 AND body='')";
     for (gid, value) in changes::all(c)? {
         let post = post_key(&owner::bytes::<32>(&value["v"][1])?, value["v"][2].as_str().unwrap_or(""));
-        if c.query_row(gone, params![gid, post], |r| r.get(0))? {
+        if c.often(gone, params![gid, post], |r| r.get(0))? {
             let name = change_name(&gid, &value);
             forget_events(c, "subject=?2", &name)?;
             if installed(c) {
@@ -1789,9 +1789,9 @@ pub(crate) fn forget_late(c: &Connection, device: &Key, covered: u64, late: &[(S
         let which = "FROM sync_events WHERE subject IN(?3,?4) AND kind=3 AND NOT(author=?1 AND seq>?2)
             AND author NOT IN(SELECT device_pk FROM chain_devices WHERE state=3)";
         let key = params![device, covered, name, here];
-        let other: bool = c.query_row(&format!("SELECT EXISTS(SELECT 1 {which})"), key, |r| r.get(0))?;
+        let other: bool = c.often(&format!("SELECT EXISTS(SELECT 1 {which})"), key, |r| r.get(0))?;
         let mut q =
-            c.prepare(&format!("SELECT subject,body {which} AND body IS NOT NULL ORDER BY lamport,author,seq"))?;
+            c.prepare_cached(&format!("SELECT subject,body {which} AND body IS NOT NULL ORDER BY lamport,author,seq"))?;
         let left = q.query_map(key, |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
         let left: Vec<(String, Vec<u8>)> = left.collect::<rusqlite::Result<Vec<_>>>()?;
         let left: Vec<_> = left.into_iter().filter_map(|(name, body)| Some((name, told_value(&body)?))).collect();
@@ -1811,7 +1811,7 @@ pub(crate) fn forget_late(c: &Connection, device: &Key, covered: u64, late: &[(S
                 };
                 let sender = person(c, &sender)?;
                 let kept = "SELECT body FROM group_history WHERE gid=?1 AND sender=?2 AND mid=?3";
-                let kept: Option<String> = c.query_row(kept, params![gid, sender, mid], |r| r.get(0)).optional()?;
+                let kept: Option<String> = c.often(kept, params![gid, sender, mid], |r| r.get(0)).optional()?;
                 if let Some(body) = kept {
                     let kept = changes::first_words(c, gid, &sender, mid, body)?;
                     let same =
@@ -1865,7 +1865,7 @@ fn answer_again(c: &Connection, gid: &str, root: &str, answer: Option<i64>) -> R
     let which = "gid=?1 AND substr(lower(hex(root)),1,40)=?2";
     let sql = format!("SELECT root,answer,conv IS NULL FROM group_members WHERE {which}");
     let held: Option<(Key, i64, bool)> =
-        c.query_row(&sql, [gid, root], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        c.often(&sql, [gid, root], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
     let Some((key, held, me)) = held else { return Ok(()) };
     if members::counted(c, gid, &key)? {
         return Ok(());

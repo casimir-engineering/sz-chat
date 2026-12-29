@@ -107,7 +107,7 @@ fn read_once(conn: &Connection) {
     let _ = super::sync_log::atomically(conn, |conn| {
         let sql = "SELECT conversation_id,body FROM messages WHERE kind=0 AND instr(body,char(10)||'SZP2 {')>0
             AND instr(body,'\"kind\":\"app\"')>0 AND instr(body,'\"ai\":')>0";
-        let mut q = conn.prepare(sql)?;
+        let mut q = conn.prepare_cached(sql)?;
         let mut rows = q.query([])?;
         while let Some(row) = rows.next()? {
             hear(conn, &row.get::<_, String>(0)?, &row.get::<_, String>(1)?)?;
@@ -315,7 +315,7 @@ pub(crate) fn note_first(conn: &Connection, device: &[u8; 32], holds: &Vector) -
         return Ok(());
     }
     super::sync_log::atomically(conn, |conn| {
-        let mut add = conn.prepare("INSERT INTO sync_first(device,author,seq) VALUES(?1,?2,?3)")?;
+        let mut add = conn.prepare_cached("INSERT INTO sync_first(device,author,seq) VALUES(?1,?2,?3)")?;
         add.execute(params![&device[..], &[0u8; 0][..], 0])?;
         for (author, seq) in holds {
             add.execute(params![&device[..], &author[..], *seq as i64])?;
@@ -416,7 +416,7 @@ pub(crate) fn missing(
     after: i64,
     limit: usize,
 ) -> Result<(Vec<([u8; 32], u64)>, bool, i64)> {
-    let mut q = conn.prepare("SELECT id,author,seq,gone,old FROM sync_withheld WHERE id>?1 AND old<2 ORDER BY id")?;
+    let mut q = conn.prepare_cached("SELECT id,author,seq,gone,old FROM sync_withheld WHERE id>?1 AND old<2 ORDER BY id")?;
     let mut rows = q.query([after])?;
     let (mut all, mut old, mut last) = (Vec::new(), false, after);
     while let Some(row) = rows.next()? {

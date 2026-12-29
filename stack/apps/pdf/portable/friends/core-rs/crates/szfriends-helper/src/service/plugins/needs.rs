@@ -1,5 +1,6 @@
 //! A linked app that can't go on without the person: signed out over there, or something to confirm on their phone
 //! (PROTOCOL.md § A linked app needs the person). One request per app, held as it is now and never as history.
+use szfriends_core::store::often::Often;
 use super::chats::{act, reference, unknown, App};
 use super::*;
 use szfriends_core::presentation::SnapshotBuilder;
@@ -53,7 +54,7 @@ pub(super) fn take(c: &Connection, app: &str, v: &Value) -> Result<()> {
 /// Once per start, the requests among the newest messages: an earlier version that ran in between passed over them, and one
 /// that has ended would stay open here. Reading one twice changes nothing.
 pub(super) fn again(c: &Connection) -> Result<()> {
-    if exists(c, "SELECT 1 FROM sqlite_temp_master WHERE name='szp_needs_read'", [])? {
+    if read(c)? {
         return Ok(());
     }
     let carried = linked::carries(&[CARRIED, adding::CARRIED, importing::CARRIED, more::AI].concat());
@@ -64,13 +65,18 @@ pub(super) fn again(c: &Connection) -> Result<()> {
     .map_err(internal)
 }
 
+/// Whether this connection has done that.
+pub(super) fn read(c: &Connection) -> Result<bool> {
+    exists(c, "SELECT 1 FROM sqlite_temp_master WHERE name='szp_needs_read'", [])
+}
+
 /// What is open now, for the apps.
 fn rows(state: &State) -> Result<Vec<Value>> {
     let c = state.store.connection();
     let mut out = vec![];
     for App { facts, .. } in chats::linked_apps(state, None)? {
         let held = c
-            .query_row(
+            .often(
                 "SELECT id,rev,title,body,desktop,open,thread,since,reminder FROM szp_needs WHERE app=?1 AND done=0",
                 [&facts.id],
                 |r| {
@@ -115,11 +121,11 @@ pub(super) fn covers(state: &State, app: &str, thread: &str) -> bool {
 /// Since when the app has an open request.
 pub(super) fn since(state: &State, app: &str) -> Option<i64> {
     let open = "SELECT since FROM szp_needs WHERE app=?1 AND done=0";
-    state.store.connection().query_row(open, [app], |r| r.get(0)).ok()
+    state.store.connection().often(open, [app], |r| r.get(0)).ok()
 }
 
 fn known(state: &State) -> bool {
-    exists(state.store.connection(), "SELECT 1 FROM sqlite_master WHERE name='szp_needs'", []).unwrap_or(false)
+    szfriends_core::store::often::there(state.store.connection(), "szp_needs")
 }
 
 /// Beside the rows of the chat list.
@@ -139,7 +145,7 @@ pub(in crate::service) fn news(state: &State, may_post: bool) -> (Vec<Value>, Ve
     let c = state.store.connection();
     let open = rows(state).unwrap_or_default();
     let posted: Vec<(String, String)> = c
-        .prepare("SELECT app,posted FROM szp_needs WHERE posted<>''")
+        .prepare_cached("SELECT app,posted FROM szp_needs WHERE posted<>''")
         .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
         .unwrap_or_default();
     let mut old = vec![];

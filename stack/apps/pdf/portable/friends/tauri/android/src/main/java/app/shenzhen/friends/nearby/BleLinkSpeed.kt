@@ -97,6 +97,7 @@ internal class BleLinkSpeed(private val context: Context, private val handler: H
 
     /** On the handler: a copy started or ended, so every other link steps aside for it or comes back. */
     private fun copiesChanged() {
+        BleEffort.hold("copy", copying.isNotEmpty())
         for (link in live) link.settle()
     }
 
@@ -195,6 +196,8 @@ internal class BleLinkSpeed(private val context: Context, private val handler: H
             lastMoved = now
             if (!ended && fast.compareAndSet(false, true)) {
                 copying.add(this)
+                // Closed meanwhile, nothing else would take it out again.
+                if (ended) copying.remove(this)
                 handler.post {
                     handler.removeCallbacks(idleCheck)
                     askFast()

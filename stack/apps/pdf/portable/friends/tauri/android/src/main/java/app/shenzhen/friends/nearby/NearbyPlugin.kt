@@ -228,6 +228,7 @@ open class NearbyPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun directWifiHost(invoke: Invoke) {
         val args = invoke.parseArgs(LinkArgs::class.java)
+        BleEffort.begin()
         handler.post {
             directWifi.host(args.network, args.passphrase) { address, why ->
                 if (address != null) invoke.resolve(JSObject().put("address", address)) else invoke.reject(why ?: "failed")
@@ -243,6 +244,7 @@ open class NearbyPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun directWifiJoin(invoke: Invoke) {
         val args = invoke.parseArgs(LinkArgs::class.java)
+        BleEffort.begin()
         handler.post { directWifi.join(args.network, args.passphrase) { invoke.resolve(JSObject().put("joined", it)) } }
     }
 

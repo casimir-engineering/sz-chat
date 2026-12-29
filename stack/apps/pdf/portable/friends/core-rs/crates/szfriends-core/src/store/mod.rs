@@ -58,6 +58,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+
+pub mod often;
 use szfriends_identity::keystore::StoreIdentity;
 
 pub use add_by_id::{
@@ -222,8 +224,11 @@ impl Store {
             "PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; \
              PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON;",
         )?;
+        // The same hundred or so are asked for every message; parsing them anew cost more than running them.
+        conn.set_prepared_statement_cache_capacity(128);
         linked::teach(&conn)?;
         memo::forget();
+        often::forget();
         let migrations = options.migrations.clone().unwrap_or_else(|| SHIPPED.to_vec());
         let code_version = migrations.iter().map(|m| m.version).max().unwrap_or(0);
         let (_, min_reader) = migrate::read_versions(&conn)?;
@@ -346,7 +351,7 @@ impl Store {
 
     /// The identity key this store was made for, if recorded.
     pub fn recorded_identity(&self) -> Result<Option<[u8; 32]>> {
-        Self::read_identity(&self.conn)
+        memo::kept(&self.conn, "identity", &[], || Self::read_identity(&self.conn))
     }
 
     /// Records the identity this store belongs to, once; another key afterwards is refused.

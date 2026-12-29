@@ -8,6 +8,7 @@
 package app.shenzhen.friends.nearby
 
 import android.annotation.SuppressLint
+import android.app.Application
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -86,6 +87,10 @@ class BleRadio(private val context: Context) {
     private val rearm = Runnable { rearmAdvertising() }
     private var advertisedPublic = false
     private var scanning: ScanCallback? = null
+    private var scansFully = false
+    private var scanStoppedAt = -1_000L
+    /** The interval the advertising set was last given. */
+    private var interval = 0
     private val channels = ConcurrentHashMap<Int, BluetoothServerSocket>()
     /** When each device was last reported, and with which public flag: scans report devices many times a second. */
     private val reported = ConcurrentHashMap<String, Pair<Boolean, Long>>()
@@ -125,6 +130,8 @@ class BleRadio(private val context: Context) {
             }
             context.registerReceiver(watcher, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
             receiver = watcher
+            (context.applicationContext as? Application)?.let(BleEffort::watch)
+            BleEffort.raised = { handler.post { lookHarder() } }
         }
         val state = power()
         if (state == "on") registration.start()
@@ -199,6 +206,8 @@ class BleRadio(private val context: Context) {
     @Synchronized
     fun startScanning() {
         val scanner = adapter?.bluetoothLeScanner ?: return
+        // A search that begins. One that runs is started afresh every 30 s by the core, and then only goes on.
+        if (scanning == null && SystemClock.elapsedRealtime() - scanStoppedAt >= 1_000) BleEffort.begin()
         stopScanning()
         reported.clear()
         val callback = object : ScanCallback() {
@@ -223,17 +232,44 @@ class BleRadio(private val context: Context) {
         }
         // Either UUID: a visible phone puts the public UUID first and the service UUID in its scan response.
         val filters = listOf(SERVICE, PUBLIC).map { ScanFilter.Builder().setServiceUuid(ParcelUuid(it)).build() }
-        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build()
+        val full = BleEffort.full
+        val mode = if (full) ScanSettings.SCAN_MODE_BALANCED else ScanSettings.SCAN_MODE_LOW_POWER
+        val settings = ScanSettings.Builder().setScanMode(mode).build()
         scanner.startScan(filters, settings, callback)
         scanning = callback
-        Log.i(TAG, "scanning")
+        scansFully = full
+        Log.i(TAG, if (full) "scanning" else "scanning less often")
     }
 
     @Synchronized
     fun stopScanning() {
-        scanning?.let { callback -> runCatching { adapter?.bluetoothLeScanner?.stopScan(callback) } }
+        scanning?.let { callback ->
+            runCatching { adapter?.bluetoothLeScanner?.stopScan(callback) }
+            scanStoppedAt = SystemClock.elapsedRealtime()
+        }
         scanning = null
     }
+
+    /** Somebody waits for what is around, as when the app came to the front. */
+    @Synchronized
+    private fun lookHarder() {
+        if (scanning != null && !scansFully) runCatching { startScanning() }.onFailure { Log.w(TAG, "could not search again: $it") }
+        if (advertisingSet != null && interval != wantedInterval()) {
+            handler.removeCallbacks(rearm)
+            rearmAdvertising()
+        }
+    }
+
+    private fun wantedInterval() =
+        if (BleEffort.full || advertisedPublic) AdvertisingSetParameters.INTERVAL_MEDIUM else AdvertisingSetParameters.INTERVAL_HIGH
+
+    private fun setParameters() = AdvertisingSetParameters.Builder()
+        .setLegacyMode(true)
+        .setConnectable(true)
+        .setScannable(true)
+        .setInterval(interval)
+        .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_MEDIUM)
+        .build()
 
     /** Serves both values from now on; advertises again only when the public UUID comes or goes. */
     @Synchronized
@@ -282,13 +318,8 @@ class BleRadio(private val context: Context) {
         // while Android still listed it as running, so no one found the tablet over Bluetooth until the next window
         // restarted it 15 minutes later (2026-12-03). Re-arming it every REARM_MS keeps it on the air; the address
         // stays, so those who read it keep their copy instead of reading again.
-        val parameters = AdvertisingSetParameters.Builder()
-            .setLegacyMode(true)
-            .setConnectable(true)
-            .setScannable(true)
-            .setInterval(AdvertisingSetParameters.INTERVAL_MEDIUM)
-            .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_MEDIUM)
-            .build()
+        interval = wantedInterval()
+        val parameters = setParameters()
         val callback = object : AdvertisingSetCallback() {
             override fun onAdvertisingSetStarted(set: AdvertisingSet?, txPower: Int, status: Int) {
                 synchronized(this@BleRadio) {
@@ -312,7 +343,23 @@ class BleRadio(private val context: Context) {
             override fun onAdvertisingEnabled(set: AdvertisingSet, enable: Boolean, status: Int) {
                 // Off, then on again (rearmAdvertising).
                 if (!enable) synchronized(this@BleRadio) {
-                    if (advertisingSet === set) runCatching { set.enableAdvertising(true, 0, 0) }
+                    if (advertisingSet !== set) return
+                    val wanted = wantedInterval()
+                    // Only a set that is off takes another interval. If no answer comes, the next round switches it on.
+                    if (interval != wanted) {
+                        interval = wanted
+                        if (runCatching { set.setAdvertisingParameters(setParameters()) }.isSuccess) return
+                    }
+                    runCatching { set.enableAdvertising(true, 0, 0) }
+                }
+            }
+
+            override fun onAdvertisingParametersUpdated(set: AdvertisingSet, txPower: Int, status: Int) {
+                Log.i(TAG, "advertising interval $interval status=$status")
+                synchronized(this@BleRadio) {
+                    if (advertisingSet !== set) return
+                    if (status != AdvertisingSetCallback.ADVERTISE_SUCCESS) interval = 0 // Again at the next round.
+                    runCatching { set.enableAdvertising(true, 0, 0) }
                 }
             }
         }
