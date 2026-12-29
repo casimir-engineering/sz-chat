@@ -80,7 +80,17 @@ extension MessageWords {
                     part = at; from = range.upperBound
                     var shown = place
                     shown.text = String(decoding:words,as:UTF16.self)
-                    if !parts[at].block { found[at,default:[]].append(MessageLink(start:range.lowerBound,end:range.upperBound,address:place.address,place:shown)) }
+                    if !parts[at].block {
+                        var start = range.lowerBound
+                        // One address can come in two pieces, with nothing between them.
+                        if let last = found[at]?.last, last.end == start, let before = last.place, before.point == nil, shown.point == nil {
+                            start = last.start
+                            shown.text = before.text + shown.text
+                            shown.query = before.query + shown.query
+                            found[at]?.removeLast()
+                        }
+                        found[at,default:[]].append(MessageLink(start:start,end:range.upperBound,address:shown.address,place:shown))
+                    }
                     break search
                 }
             }
