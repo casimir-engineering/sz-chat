@@ -38,6 +38,7 @@ pub mod mentions;
 mod messages;
 mod nearby;
 mod notifications;
+pub mod places;
 mod previews;
 pub use previews::kind_of_file;
 mod auto_files;

@@ -62,21 +62,27 @@ impl SnapshotBuilder {
             return Some(json!({"state": "cancelled", "label": self.strings.text("message.status.cancelled")}));
         }
         let outbox = item.outbox_state?;
+        // No room for it at the host: like one that only goes to their device, for as long as they aren't connected.
+        let pending = !matches!(outbox, OutboxState::Delivered | OutboxState::Failed);
+        let full = pending && item.mailbox_label == Some("mailbox.full") && self.awaits_route(person);
         if let Some(label) =
-            item.mailbox_label.filter(|_| !matches!(outbox, OutboxState::Delivered | OutboxState::Failed))
+            item.mailbox_label.filter(|_| !matches!(outbox, OutboxState::Delivered | OutboxState::Failed) && !full)
         {
             return Some(json!({"state":outbox_state_name(outbox),"label":self.strings.text_with(label, &[("first", &self.first_name_for_person(person))])}));
         }
         let mut state = outbox_state_name(outbox);
+        let us = !person.linked && matches!(outbox, OutboxState::Connecting | OutboxState::Sending) && self.waits_for_us(item, person);
         let mut key = format!("message.status.{}", if item.read && self.audience().has(super::PRESENCE) { "read" } else { state });
         if outbox == OutboxState::Failed {
             key = self.key_for_failure(&key, item.failure_reason.as_deref(), person);
         }
-        if outbox == OutboxState::Queued {
+        if outbox == OutboxState::Queued || us || full {
             // Waiting for the friend: online too once reached online, and connecting while the helper tries.
-            key = self.waiting_key("message.status", person);
+            key = self.waiting_key("message.status", item, person);
             if key.ends_with(".connecting") {
                 state = "connecting";
+            } else {
+                state = "queued";
             }
         }
         if person.linked {

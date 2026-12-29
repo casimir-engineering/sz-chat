@@ -228,7 +228,7 @@ impl SnapshotBuilder {
         };
         if let Some(status) = status {
             let key = if status == "queued" {
-                self.waiting_key("preview.status", person)
+                self.waiting_key("preview.status", item, person)
             } else if self.file_awaits_friend(item, person) {
                 self.arriving_key("preview.status", person)
             } else {

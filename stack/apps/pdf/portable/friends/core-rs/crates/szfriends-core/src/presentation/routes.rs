@@ -350,7 +350,28 @@ impl SnapshotBuilder {
     /// The catalog key of something outgoing still waiting to go (`family` "message.status", "preview.status" or
     /// "transfer.status"): ".connecting" while an attempt runs, ".queued_online" when friends are reached online too,
     /// ".queued" otherwise.
-    pub(crate) fn waiting_key(&self, family: &str, person: &PersonFacts) -> String {
+    /// ".queued_cut_off" when it isn't for want of the friend (`waits_for_us`).
+    pub(crate) fn waiting_key(&self, family: &str, item: &ItemFacts, person: &PersonFacts) -> String {
+        if self.waits_for_us(item, person) {
+            return format!("{family}.queued_cut_off");
+        }
+        self.awaiting_key(family, person)
+    }
+
+    /// Whether what still waits here only needs our own connection: the host would take it, but isn't reached. Its
+    /// label, the list and the composer's note all ask this, so that they give the same reason.
+    pub(crate) fn waits_for_us(&self, item: &ItemFacts, person: &PersonFacts) -> bool {
+        // To a friend whose new key waits for review nothing goes either way.
+        let takes = person.relation == Relation::Friend && !person.key_change_pending && !item.needs_them && item.mailbox_label.is_none();
+        self.cut_off && takes && self.strings.reaches_online() && self.awaits_route(person)
+    }
+
+    /// Whether the friend isn't connected, nor being reached.
+    pub(crate) fn awaits_route(&self, person: &PersonFacts) -> bool {
+        matches!(self.shown_route(person), ShownRoute::None | ShownRoute::Offline)
+    }
+
+    fn awaiting_key(&self, family: &str, person: &PersonFacts) -> String {
         let suffix = if self.shown_route(person) == ShownRoute::Connecting {
             "connecting"
         } else if self.strings.reaches_online() {
@@ -371,11 +392,12 @@ impl SnapshotBuilder {
 
     /// `waiting_key` for such a file: ".arrives" where one of the person's own says ".queued".
     pub(crate) fn arriving_key(&self, family: &str, person: &PersonFacts) -> String {
-        self.waiting_key(family, person).replace(".queued", ".arrives")
+        self.awaiting_key(family, person).replace(".queued", ".arrives")
     }
 
     /// The composer's note about when things go, or None while a session is up or being made, and while nothing waits
-    /// here: what the friend's mailbox has is sent. `waits`: something does, and whether the host would take any of it.
+    /// here: what the friend's mailbox has is sent. `waits`: something does, and whether any only
+    /// needs our own connection (`waits_for_us`).
     pub(crate) fn composer_reach_note(&self, person: &PersonFacts, waits: Option<bool>) -> Option<String> {
         let s = &self.strings;
         let first = self.first_name_for_person(person);
@@ -386,8 +408,7 @@ impl SnapshotBuilder {
             ShownRoute::None | ShownRoute::Offline if waits.is_none() => None,
             ShownRoute::None | ShownRoute::Offline => {
                 let key = match s.reaches_online() {
-                    // It isn't for want of the friend: the host would take it.
-                    true if self.cut_off && waits == Some(true) => "composer.note.waiting.cut_off",
+                    true if waits == Some(true) => "composer.note.waiting.cut_off",
                     true => "composer.note.waiting.online",
                     false => "composer.note.waiting",
                 };

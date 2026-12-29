@@ -222,6 +222,7 @@ struct ChatWindow::State::Agent final : public QObject {
 	~Agent() override;
 
 	[[nodiscard]] bool working() const { return run != nullptr; }
+	[[nodiscard]] bool asksLess() const; // Something is allowed for good.
 	// The question is the last turn already.
 	void ask(const QString &prompt, const QString &key);
 	void stop();

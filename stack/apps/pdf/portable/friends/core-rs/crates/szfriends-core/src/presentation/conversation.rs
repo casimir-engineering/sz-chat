@@ -218,8 +218,8 @@ impl SnapshotBuilder {
     ) -> Value {
         let request = is_request(person);
         let rendered = if request { Vec::new() } else { self.items_for_person(person, items, highlight_item_id, now) };
-        let host_takes = |item: &ItemFacts| !item.needs_them && item.mailbox_label != Some("mailbox.full");
-        let waits = items.iter().filter(|item| waits_here(item, self.cut_off, now)).map(host_takes).reduce(|a, b| a || b);
+        let waiting = items.iter().filter(|item| waits_here(item, self.cut_off, now));
+        let waits = waiting.map(|item| self.waits_for_us(item, person)).reduce(|a, b| a || b);
         let highlight_shown = rendered.iter().any(|item| item["highlighted"] == true);
         let mut view = json!({
             "conversation_id": person.conversation_id,

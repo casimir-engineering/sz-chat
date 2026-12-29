@@ -22,6 +22,14 @@ constexpr auto kMostFolders = 512;
 
 }
 
+bool ChatWindow::State::Agent::asksLess() const {
+	const auto free = rights().allowed();
+	return std::any_of(free.begin(), free.end(), [](const QString &tool) {
+		const auto known = ToolBox::get().named(tool);
+		return known && !known->always.isEmpty();
+	});
+}
+
 void ChatWindow::State::Agent::settings() {
 	if (s->dialog || run) return;
 	const auto fresh = s->assistantAgentId.isEmpty();
