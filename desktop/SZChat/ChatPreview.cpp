@@ -1,9 +1,9 @@
 #include "ChatPreview.h"
+#include "ChatWindow.h"
 
 #include "ChatPhotoText.h"
 #ifdef Q_OS_MACOS
 #include "ChatImageScan.h"
-#include "ChatWindow.h"
 #elif defined(Q_OS_WIN)
 #include "WinFiles.h"
 #endif
