@@ -82,6 +82,7 @@ extension EnvironmentValues {
 struct MessageText: View {
     let raw: String
     let item: String
+    var places = [MessagePlace]()
     /// Takes the room that the time needs at the end of the last line.
     var tail: Text?
     @Environment(\.hidesWords) private var hides
@@ -94,7 +95,7 @@ struct MessageText: View {
     }
 
     var body: some View {
-        let words = MessageWords.read(raw,hides:hides)
+        let words = MessageWords.read(raw,hides:hides).with(places)
         let covered = words.hides && !shown.items.contains(item)
         Group {
         if words.parts.count == 1, !words.parts[0].block { line(words.parts[0],covered,last:true) }
@@ -106,14 +107,35 @@ struct MessageText: View {
                 }
             }
         }
-        }.accessibilityActions { if covered { Button(words:"Show hidden text") { shown.show(item) } } }
+        }
+        .backgroundPreferenceValue(Text.LayoutKey.self) { drawn in
+            if !places.isEmpty { GeometryReader { page in HeldPlaces(spots:HeldPlaces.spots(drawn,page)) }.accessibilityHidden(true) }
+        }
+        .accessibilityActions { if covered { Button(words:"Show hidden text") { shown.show(item) } } }
     }
 
     private func line(_ part: MessageWords.Part, _ covered: Bool, last: Bool) -> Text {
-        let covered = covered && !part.hidden.isEmpty, plain = Text(part.styled(covered:covered,show:ShownWords.address(item)))
+        let covered = covered && !part.hidden.isEmpty, plain = drawn(part,part.styled(covered:covered,show:ShownWords.address(item)))
         // One label for all of it: a text put together from a piece for each hidden part ends the app when there are many hundreds.
         let text = covered ? plain.accessibilityLabel(Text(verbatim:part.spoken)) : plain
         return last ? tail.map { text + $0 } ?? text : text
+    }
+
+    /// A finger can be held on the first places. More pieces than that would make the chat slow, and all can be tapped.
+    private func drawn(_ part: MessageWords.Part, _ words: AttributedString) -> Text {
+        let places = part.links.filter { $0.place != nil }.prefix(30)
+        guard !places.isEmpty else { return Text(words) }
+        var all = Text(verbatim:""), at = words.startIndex, next = places.startIndex
+        for run in words.runs[\.link] {
+            // One that is hidden has another address.
+            guard let link = run.0 else { continue }
+            guard let known = places[next...].firstIndex(where:{ $0.tap == link }), let place = places[known].place else { continue }
+            all = all + Text(AttributedString(words[at..<run.1.lowerBound])) + Text(AttributedString(words[run.1])).customAttribute(place)
+            at = run.1.upperBound
+            next = places.index(after:known)
+            if next == places.endIndex { break }
+        }
+        return all + Text(AttributedString(words[at...]))
     }
 }
 
@@ -187,6 +209,10 @@ struct CopyPart: View {
                     ToolbarItem(placement:.confirmationAction) {
                         Button(words:"Copy") { MessageClipboard.copy(chosen); dismiss() }
                             .disabled(chosen.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    }
+                    ToolbarItem(placement:.bottomBar) {
+                        let place = MessagePlace.chosen(chosen)
+                        Button(words:"Open in maps") { place?.open(); dismiss() }.disabled(place == nil)
                     }
                 }
         }.presentationDetents([.medium,.large])

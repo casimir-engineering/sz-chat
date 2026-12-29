@@ -328,6 +328,10 @@ impl State {
                 self.translate_shown(chat, client.audience.has(super::translate::SECOND), &mut data);
             }
         }
+        let in_chat = matches!(subscription.view, ViewKind::Conversation | ViewKind::ConversationPreview | ViewKind::GroupConversation);
+        if in_chat && client.is_chat_app() {
+            places_shown(&mut data);
+        }
         if self.devices.missing_seen.take() {
             self.schedule_sync_capture(); // a file moved or deleted here: our other devices hear it is gone
         }
@@ -398,5 +402,22 @@ impl State {
         let world = self.world();
         self.refresh(client_id, &id, &world);
         Some(id)
+    }
+}
+
+/// The addresses and coordinates in the words of each message, and in their translation: `places`.
+fn places_shown(data: &mut Value) {
+    use szfriends_core::presentation::places;
+    let name = if data["items"].is_array() { "items" } else { "messages" };
+    for row in data[name].as_array_mut().into_iter().flatten().filter(|row| row["kind"] != "event") {
+        let Some(words) = row["text"].as_str().or_else(|| row["caption"].as_str()) else { continue };
+        let found = places::of(words);
+        let said = row["translation"]["text"].as_str().map(|text| places::of_translation(text, words)).unwrap_or_default();
+        if !found.is_empty() {
+            row["places"] = json!(found);
+        }
+        if !said.is_empty() {
+            row["translation"]["places"] = json!(said);
+        }
     }
 }

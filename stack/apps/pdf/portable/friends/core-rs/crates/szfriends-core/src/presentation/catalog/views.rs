@@ -17,6 +17,7 @@ pub(super) const TRANSFERS_AND_CONVERSATIONS: &[(&str, &str)] = &[
     ("transfer.disk_low.spoken", "There wasn’t enough free space to accept it automatically."),
     ("transfer.status.queued", "Sends when {first} is nearby"),
     ("transfer.status.queued_online", "Sends when {first} is online or nearby"),
+    ("transfer.status.queued_cut_off", "Sends as soon as you’re connected"),
     // A file accepted while the friend isn't connected.
     ("transfer.status.arrives", "Arrives when {first} is nearby"),
     ("transfer.status.arrives_online", "Arrives when {first} is online or nearby"),

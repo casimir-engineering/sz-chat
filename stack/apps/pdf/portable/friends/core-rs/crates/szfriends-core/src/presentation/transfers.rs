@@ -256,7 +256,7 @@ impl SnapshotBuilder {
             status_key = "transfer.status.disk_low".into();
             extra = format!(". {}", s.text("transfer.disk_low.spoken"));
         } else if state == TransferState::Queued && item.outgoing {
-            status_key = self.waiting_key("transfer.status", person);
+            status_key = self.waiting_key("transfer.status", item, person);
         } else if matches!(state, TransferState::Declined | TransferState::Failed) {
             status_key = format!("{status_key}.{direction}");
         }
@@ -294,7 +294,8 @@ impl SnapshotBuilder {
             values.push(("folder", folder));
         }
         let status = match item.mailbox_label {
-            Some(label) if state == TransferState::Queued => s.text_with(label, &[("first", &first)]),
+            // Without room at the host it waits for them: the wait's own words, as in the composer's note.
+            Some(label) if state == TransferState::Queued && !(label == "mailbox.full" && self.awaits_route(person)) => s.text_with(label, &[("first", &first)]),
             _ if person.linked => match state {
                 TransferState::WaitingForYou => String::new(),
                 TransferState::Queued | TransferState::Offered => s.text("message.status.sending"),

@@ -3,7 +3,8 @@ import SwiftUI
 /// The menu of a row in a scrolling stack, when it is held down. The system's `contextMenu` can show and carry out the
 /// menu of another row there: the one that was open before (iOS 26.5). In a List it doesn't.
 struct RowMenu: ViewModifier {
-    let menu: () -> UIMenu?
+    /// With the address the finger is held on.
+    let menu: (MessagePlace?) -> UIMenu?
     /// Answers the message. Nil where that isn’t possible.
     var reply: (() -> Void)?
     /// What a double tap does.
@@ -36,7 +37,7 @@ struct RowMenu: ViewModifier {
     }
 
     private struct Mark: UIViewRepresentable {
-        let menu: () -> UIMenu?
+        let menu: (MessagePlace?) -> UIMenu?
         let reply: (() -> Void)?
         let twice: (() -> Void)?
         let lift: (Bool) -> Void
@@ -56,7 +57,7 @@ struct RowMenu: ViewModifier {
 final class RowPlace: UIView {
     /// From here on, letting go answers the message.
     static let far: CGFloat = 57
-    var menu: () -> UIMenu? = { nil }
+    var menu: (MessagePlace?) -> UIMenu? = { _ in nil }
     var reply: (() -> Void)?
     var twice: (() -> Void)?
     var lift: (Bool) -> Void = { _ in }
@@ -74,6 +75,12 @@ final class RowPlace: UIView {
         var above = superview
         while let view = above, !(view is UIScrollView) { above = view.superview }
         if let list = above as? UIScrollView { RowMenus.of(list).rows.add(self) }
+    }
+
+    static func mark(_ places: HeldPlaces.Mark) {
+        var above = places.superview
+        while let view = above, !(view is UIScrollView) { above = view.superview }
+        if let list = above as? UIScrollView { RowMenus.of(list).places.add(places) }
     }
 }
 
@@ -139,6 +146,8 @@ private final class RowMenus: NSObject, UIContextMenuInteractionDelegate, UIGest
     let kept = NSHashTable<UIView>.weakObjects()
     /// Where taps do.
     let tapped = NSHashTable<UIView>.weakObjects()
+    /// The addresses in the words.
+    let places = NSHashTable<HeldPlaces.Mark>.weakObjects()
     private weak var list: UIScrollView?
     private weak var open: RowPlace?
 
@@ -212,7 +221,8 @@ private final class RowMenus: NSObject, UIContextMenuInteractionDelegate, UIGest
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
         var menu: UIMenu?
-        guard let row = row(at:location,{ menu = $0.menu(); return menu != nil }), let menu else { return nil }
+        let place = list.flatMap { list in places.allObjects.lazy.filter { $0.window != nil }.compactMap { $0.place(at:$0.convert(location,from:list)) }.first }
+        guard let row = row(at:location,{ menu = $0.menu(place); return menu != nil }), let menu else { return nil }
         open = row
         return UIContextMenuConfiguration(identifier:nil,previewProvider:nil) { _ in menu }
     }

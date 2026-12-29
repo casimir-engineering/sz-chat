@@ -5,6 +5,8 @@ struct MessageLink {
     let start: Int
     let end: Int
     let address: String
+    /// Where it is one, and not a web address.
+    var place: MessagePlace?
 
     /// What a tap opens. One that can be mistaken for another asks first.
     var tap: URL? {

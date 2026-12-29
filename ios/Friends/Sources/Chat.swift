@@ -385,9 +385,9 @@ struct Chat: View {
         },menu:{ menu($0,look) })
     }
 
-    private func menu(_ item: JSON, _ look: Look) -> UIMenu? {
+    private func menu(_ item: JSON, _ look: Look, _ place: MessagePlace? = nil) -> UIMenu? {
         look.picked != nil ? nil : MessageMenu(item:item,features:look.features,canWrite:look.canWrite,translating:look.translated,quoteTranslated:look.words != nil,
-                                               original:look.original) { act($0,item) }.menu
+                                               original:look.original,place:place) { act($0,item) }.menu
     }
 
     func answer(_ sender: FeedbackSender) {
@@ -432,6 +432,8 @@ struct Chat: View {
         case .reply: reply(item)
         case .forward: forwarding = ForwardBatch([item])
         case .copy: MessageClipboard.copy([item],hides:hides)
+        case .openPlace(let place): place.open()
+        case .copyPlace(let place): MessageClipboard.copy(place.text)
         case .copyPart(let words): copying = CopyPart.Source(text:words)
         case .copyTranslation(let words): MessageClipboard.copy(MessageWords.read(words,hides:hides).plain)
         case .reactions: reacting = ReactionPicker.Target(id:key,choices:ChatFeatures(core.visibleChat(id),id:id).reactions)
@@ -535,7 +537,10 @@ struct Chat: View {
                     let photo = AlbumPhoto(item:item,picked:look.picked?[at],delete:look.features.deleteMessage ? { act(.delete,item) } : nil)
                     if look.picked != nil { Button { pick(key) } label: { photo.allowsHitTesting(false) }.buttonStyle(.plain).accessibilityAddTraits(look.picked?[at] == true ? .isSelected : []) }
                     else { photo.modifier(touches(item,look,alone:false)) }
-                }.modifier(RowMenu(menu:{ nil },reply:look.picked == nil && !look.editing && look.canWrite && MessageMenu.replies(first,look.features) ? { reply(first) } : nil))
+                }.modifier(RowMenu(menu:{ place in
+                    // The words under the photos have no menu, but an address in them does.
+                    place.flatMap { place in row.items.first { !$0.text("caption").isEmpty && !MessageContent($0).body.isEmpty }.flatMap { menu($0,look,place) } }
+                },reply:look.picked == nil && !look.editing && look.canWrite && MessageMenu.replies(first,look.features) ? { reply(first) } : nil))
             } else if HistoryLine.shows(row.item) { HistoryLine(item:row.item,chat:id) }
             else {
                 message(row.item,look,row.place)
@@ -551,7 +556,7 @@ struct Chat: View {
         let features = look.features, busy = look.picked != nil
         // It happens by accident too, and would throw away what is being edited.
         let answers = alone && !busy && !look.editing && look.canWrite && MessageMenu.replies(item,features)
-        return RowMenu(menu:{ menu(item,look) },reply:answers ? { reply(item) } : nil,twice:!alone || busy || !features.react || item.text("item_id").isEmpty ? nil : {
+        return RowMenu(menu:{ menu(item,look,$0) },reply:answers ? { reply(item) } : nil,twice:!alone || busy || !features.react || item.text("item_id").isEmpty ? nil : {
             if let emoji = Reactions.first(item,features.reactions) { run("react",item.text("item_id"),["emoji":emoji]) }
         })
     }

@@ -226,7 +226,7 @@ struct MessageBubble: View {
                     }
                     if message.isVoice, message.body.isEmpty, let chat { VoiceWords(item:item,chat:chat,path:message.path,original:original,translated:translated,translation:translation).keepsTaps() }
                     if let card = SharedCard(item) {
-                        if !card.caption.isEmpty { MessageText(raw:card.caption,item:item.text("item_id")) }
+                        if !card.caption.isEmpty { MessageText(raw:card.caption,item:item.text("item_id"),places:MessagePlace.all(item)) }
                         MessageCard(card:card,resolve:resolveCard).keepsTaps()
                     } else if let large { Text(verbatim:LargeEmoji.colored(message.body)).font(.system(size:large)) }
                     else if !message.body.isEmpty {

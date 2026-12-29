@@ -24,7 +24,7 @@ struct AlbumBubble<Photo: View>: View {
                 if let answer = row.items.first(where:{ !MessageContent($0).quote.isEmpty }) {
                     let quoted = MessageContent(answer)
                     QuotedWords(item:answer,sender:quoted.quoted,words:quoted.quote,taps:quotes)
-                        .modifier(RowMenu(menu:{ quotes.menu(answer) })).padding(.horizontal,6)
+                        .modifier(RowMenu(menu:{ _ in quotes.menu(answer) })).padding(.horizontal,6)
                 }
                 Mosaic(shapes:shapes) { ForEach(row.items.indices,id:\.self) { at in photo(row.items[at]).id(row.items[at].text("item_id")) } }
                     .clipShape(RoundedRectangle(cornerRadius:11))

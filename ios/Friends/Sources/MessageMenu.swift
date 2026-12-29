@@ -11,9 +11,11 @@ struct MessageMenu {
     let quoteTranslated: Bool
     /// The message was switched back from its translation.
     let original: Bool
+    /// The address or coordinates in it that the finger is held on.
+    var place: MessagePlace?
     let act: (Action) -> Void
 
-    enum Action { case again, info, reply, forward, copy, copyPart(String), copyTranslation(String), reactions, translate, switched, copyLink(String), select, save, share(String), react(String), edit, recall, delete, mark(Bool), decline, stop, sticker(String, Bool), makeSticker(String) }
+    enum Action { case again, info, reply, forward, copy, openPlace(MessagePlace), copyPlace(MessagePlace), copyPart(String), copyTranslation(String), reactions, translate, switched, copyLink(String), select, save, share(String), react(String), edit, recall, delete, mark(Bool), decline, stop, sticker(String, Bool), makeSticker(String) }
 
     private func offers(_ action: String) -> Bool { item.rows("actions").contains { $0.text("action") == action } }
 
@@ -47,6 +49,10 @@ struct MessageMenu {
         var rows = [UIMenuElement]()
         if features.react && !item.text("item_id").isEmpty {
             rows.append(Reactions.bar(item,features.reactions,more:{ act(.reactions) }) { act(.react($0)) })
+        }
+        if let place {
+            rows.append(button(ScreenCover.own("Open in maps"),"map",.openPlace(place)))
+            rows.append(button(place.point == nil ? ScreenCover.own("Copy address") : ScreenCover.own("Copy coordinates"),"doc.on.doc",.copyPlace(place)))
         }
         if SendAgain.can(item) { rows.append(button("Try again","arrow.clockwise",.again)) }
         if canWrite && Self.replies(item,features) { rows.append(button("Reply","arrowshape.turn.up.left",.reply)) }
@@ -97,7 +103,7 @@ struct MessageMenu {
     /// The words to choose from, where there is more than one to choose. Hidden ones only once they were shown.
     private static func part(_ body: String, _ item: String, _ hides: Bool) -> String? {
         let text = body.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard text.contains(where:\.isWhitespace) || text.count > 12 else { return nil }
+        guard text.contains(where:\.isWhitespace) || text.count > 12 || text.count > 2 && text.unicodeScalars.contains(where:{ (0x3040...0x9fff).contains($0.value) || (0xac00...0xd7a3).contains($0.value) }) else { return nil }
         let words = MessageWords.read(body,hides:hides)
         return MainActor.assumeIsolated { ShownWords.shared.items.contains(item) } ? words.plain : words.masked
     }

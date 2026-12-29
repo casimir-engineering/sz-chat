@@ -25,7 +25,7 @@ struct TranslatedText: View {
             Text(verbatim:MessageWords.read(text).masked).redacted(reason:.placeholder).modifier(Shimmer(active:true)).allowsHitTesting(false)
                 .accessibilityLabel("Translating…").onAppear { held = true }
         } else if ready == nil || original || both {
-            MessageText(raw:text,item:item.text("item_id"),tail:tail).modifier(Shimmer(active:waiting))
+            MessageText(raw:text,item:item.text("item_id"),places:MessagePlace.all(item),tail:tail).modifier(Shimmer(active:waiting))
                 .task(id:waiting) {
                     slow = false
                     guard waiting else { return }
@@ -37,7 +37,7 @@ struct TranslatedText: View {
         }
         if let ready, both || !original {
             if both { Divider() }
-            MessageText(raw:ready,item:item.text("item_id"),tail:tail).modifier(FadesIn(active:held))
+            MessageText(raw:ready,item:item.text("item_id"),places:MessagePlace.all(item.object("translation")),tail:tail).modifier(FadesIn(active:held))
         }
         TranslationLine(translation:waiting && slow ? item.object("translation").merging(["asked":true]) { _,new in new } : item.object("translation"),
                         original:original,quiet:whole,tap:tap)
