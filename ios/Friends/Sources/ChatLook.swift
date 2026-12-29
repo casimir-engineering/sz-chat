@@ -44,7 +44,7 @@ struct MessageLook: View {
                 Text(verbatim:String(Int(value.wrappedValue))).shown().foregroundStyle(.secondary).monospacedDigit()
             }.accessibilityHidden(true)
             Slider(value:value,in:range,step:1).accessibilityLabel(Text(verbatim:"\(name)"))
-        }
+        }.findable("\(name)")
     }
 }
 

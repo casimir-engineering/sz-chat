@@ -16,6 +16,11 @@ extension Chat {
                     Words("No members found").font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            // What keeps a message waiting, or why nothing can be written.
+            if let note = core.visibleChat(id).object("composer").text("note").nonempty {
+                Text(verbatim:note).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,10).padding(.vertical,3)
+            }
             if let editing {
                 FieldBanner(text:QuotedText(sender:"Edit message",text:editing.text),cancel:"Cancel editing") { self.editing = nil }
             } else if !draft.quote.isEmpty {

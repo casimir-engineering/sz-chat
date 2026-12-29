@@ -151,10 +151,11 @@ struct OwnProfile: View {
                 .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             }
             Section {
-                if !core.ownID.isEmpty { LabeledContent("Friends ID",value:core.ownID) }
+                if !core.ownID.isEmpty { LabeledContent("Friends ID",value:core.ownID).findable("Friends ID") }
             } footer: { FriendsIDNote() }
             InviteLink()
         }
+        .leadsToRow()
         .screen("Profile")
         .scanButton()
         .navigationDestination(isPresented:$code) { MyFriendsQR() }

@@ -21,6 +21,7 @@ struct AppTranslation: View {
             }))
             .accessibilityLabel("Translate all \(app.name) chats").padding(.leading,44).listRowSeparator(.hidden,edges:.top)
             .disabled(wanted != nil)
+            .findable("Translate all chats",first:app.id == core.apps.first { Self.shows($0,own.state) }?.id)
             // Linking an app again starts without it.
             .onAppear { own.load() }
             .alert("Translate all \(app.name) chats?",isPresented:$asking) {

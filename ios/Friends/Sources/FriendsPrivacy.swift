@@ -14,11 +14,13 @@ struct FriendsPrivacy: View {
                 let one = all.object(kind)
                 Section {
                     Toggle(isOn:Binding(get:{ wanted[kind] ?? one.flag("on") },set:{ choose(kind,$0) })) { Text(verbatim:one.text("label")).shown() }
+                        .findable(one.text("label"))
                 } footer: { Text(verbatim:one.text("note")).shown() }
             }
             Section {} footer: { Text(verbatim:all.text("note")).shown() }
         }
         .disabled(!core.ready)
+        .leadsToRow()
         .navigationTitle(Text(verbatim:all.text("label"))).navigationBarTitleDisplayMode(.inline)
         // The first time all three are one answer, given by leaving this page.
         .onDisappear {

@@ -975,9 +975,44 @@ struct ChatList: View {
 }
 
 struct Profile: View {
+    /// Not where the search opens this page at one of its rows.
+    var searches = true
     @EnvironmentObject var core: Friends
+    @StateObject private var storage = StorageUse()
+    @State private var words = ""
+    @State private var searching = false
+    @State private var found: FoundPlace?
+    @State private var sheet: FoundPlace?
 
     var body: some View {
+        if searches {
+            Group {
+                if words.allSatisfy(\.isWhitespace) { rows }
+                else { SettingsResults(words:words,open:{ if $0.place.isSheet { sheet = $0 } else { found = $0 } },session:core.assistant,storage:storage) }
+            }
+            .screen("Settings")
+            .scanButton()
+            .searchable(text:$words,isPresented:$searching,placement:.navigationBarDrawer(displayMode:.always),prompt:Text(ScreenCover.own("Search settings")))
+            .autocorrectionDisabled().textInputAutocapitalization(.never)
+            .navigationDestination(item:$found) { FoundPage($0) }
+            .coveredSheet(item:$sheet) { FoundPage($0) }
+            .onChange(of:searching) { _,on in if on { ask() } }
+            // What was opened may have changed it.
+            .onAppear { if searching { ask() } }
+            .onChange(of:core.folderAccount) { _,_ in words = ""; searching = false; found = nil; sheet = nil }
+        } else {
+            rows.leadsToRow().screen("Settings").scanButton()
+        }
+    }
+
+    /// What some rows are only there for.
+    private func ask() {
+        guard core.ready else { return }
+        if core.offered.contains("storage.chats") { storage.load() }
+        if core.supportsTranslation { Translation.shared.load() }
+    }
+
+    private var rows: some View {
         Form {
             Section {
                 NavigationLink { LinkedDevices() } label: { Label("Devices", systemImage: "iphone.and.arrow.forward").shown() }
@@ -1011,7 +1046,7 @@ struct Profile: View {
                     Toggle(isOn: Binding(get: { core.settings.object("mesh").flag("debug") },
                                          set: { core.setRelay("debug", $0) })) {
                         Label("Debug mode", systemImage: "ladybug").shown()
-                    }.disabled(core.savingRelay)
+                    }.disabled(core.savingRelay).findable("Debug mode")
                 } footer: {
                     Words("Show a privacy note in message info.")
                 }
@@ -1020,8 +1055,6 @@ struct Profile: View {
             if core.supportsFeedback { FeedbackSettings() }
             Section { NavigationLink { Licenses() } label: { Label("Licenses",systemImage:"doc.text").shown() } }
         }
-        .screen("Settings")
-        .scanButton()
     }
 }
 

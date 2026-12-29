@@ -32,6 +32,7 @@ struct ProfileRow: View {
             .background(main ? AnyShapeStyle(.tint) : AnyShapeStyle(Color(uiColor:.secondarySystemGroupedBackground)),in:RoundedRectangle(cornerRadius:16))
             .contentShape(RoundedRectangle(cornerRadius:16))
         }
+        .markable("\(words)")
         .buttonStyle(.plain).disabled(act == nil).opacity(act == nil ? 0.5 : 1)
     }
 }

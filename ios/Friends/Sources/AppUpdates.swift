@@ -272,6 +272,26 @@ final class AppUpdates: ObservableObject {
     }
 }
 
+extension AppUpdates {
+    /// Whether the page has these buttons, and they can be used now.
+    var offersCheck: Bool {
+        switch channel {
+        #if SZ_ADHOC
+        case .adHoc: return !preparing && !checking
+        #endif
+        case .store: return !checking
+        default: return false
+        }
+    }
+    var offersInstall: Bool {
+        #if SZ_ADHOC
+        return channel == .adHoc && upgrade != nil && !preparing && !checking
+        #else
+        return false
+        #endif
+    }
+}
+
 struct AppUpdateRow: View {
     @ObservedObject var updates: AppUpdates
     init(updates: AppUpdates? = nil) { self.updates = updates ?? .shared }
@@ -306,7 +326,7 @@ struct AppUpdateSettings: View {
                         LabeledContent("Available", value: next.label)
                         Button(words:"Update now") {
                             handoff = Task { await updates.install(openURL) }
-                        }.disabled(updates.preparing || updates.checking)
+                        }.disabled(updates.preparing || updates.checking).findable("Update now")
                     } else if updates.lastCheck != nil && !updates.failed && !updates.checking {
                         Words("Up to date").foregroundStyle(.secondary)
                     }
@@ -320,7 +340,7 @@ struct AppUpdateSettings: View {
                             Words("Check for updates")
                             if updates.checking || updates.preparing { Spacer(); ProgressView() }
                         }
-                    }.disabled(updates.preparing || updates.checking)
+                    }.disabled(updates.preparing || updates.checking).findable("Check for updates")
                 #endif
                 case .store:
                     if let release = updates.release, let link = release.link {
@@ -331,7 +351,7 @@ struct AppUpdateSettings: View {
                     if updates.failed { Words("Couldn’t check for updates.").foregroundStyle(.secondary) }
                     Button { updates.check(manual: true) } label: {
                         if updates.checking { ProgressView() } else { Words("Check for updates") }
-                    }.disabled(updates.checking)
+                    }.disabled(updates.checking).findable("Check for updates")
                 case .testFlight: EmptyView()
                 case .development:
                     LabeledContent("Build", value: "Development")
@@ -351,6 +371,7 @@ struct AppUpdateSettings: View {
         #if SZ_ADHOC
         .onDisappear { handoff?.cancel() }
         #endif
+        .leadsToRow()
         .screen("App updates").navigationBarTitleDisplayMode(.inline)
         .scanButton()
     }

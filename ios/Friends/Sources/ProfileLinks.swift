@@ -29,7 +29,7 @@ struct ProfileLinks: View {
                                 pending = link.text("link_id").nonempty
                             }.buttonStyle(.borderless)
                         }
-                    }
+                    }.findable("Download links",first:i == 0)
                 }
             }
             .alert("Revoke download link?", isPresented: Binding(

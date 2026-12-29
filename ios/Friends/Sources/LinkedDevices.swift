@@ -20,7 +20,7 @@ struct LinkedDevices: View {
             if !requests.isEmpty {
                 Section(words:"Link requests") {
                     ForEach(requests.map { DeviceEntry(id: $0.text("join_id"), row: $0) }) { item in
-                        DeviceApproval(item: item, account: identity)
+                        DeviceApproval(item: item, account: identity).findable("Link requests",first:item.id == requests.first?.text("join_id"))
                     }
                 }
             }
@@ -54,7 +54,7 @@ struct LinkedDevices: View {
                                 removal = row.object("remove")
                             }.buttonStyle(.borderless)
                         }
-                    }
+                    }.findable("Your devices",first:item.id == shown.first?.text("device_id"))
                 }
             }
             let elsewhere = devices.object("files"), kept = devices.object("only_here").text("label")
@@ -70,21 +70,22 @@ struct LinkedDevices: View {
                                 account = identity
                                 submit("copy_from_devices",action.flag("stop") ? ["stop":true] : [:])
                             }.buttonStyle(.borderless)
-                        }
+                        }.findable(elsewhere.text("label"))
                     }
                     if !kept.isEmpty { Text(verbatim:kept).foregroundStyle(.secondary) }
                 }
             }
             Section {
-                NavigationLink { Join() } label: { Label("Link a device", systemImage: "plus.circle").shown() }
+                NavigationLink { Join() } label: { Label("Link a device", systemImage: "plus.circle").shown() }.findable("Link a device")
                 if !core.ownID.isEmpty {
-                    NavigationLink { MyFriendsQR() } label: { Label("My QR code", systemImage: "qrcode").shown() }
+                    NavigationLink { MyFriendsQR() } label: { Label("My QR code", systemImage: "qrcode").shown() }.findable("My QR code")
                 }
             } footer: {
                 Words("On your other device, open SZ Chat and go to Settings → Devices. Choose Link a device on iPhone or iPad, or Use my existing profile on Android. Then enter this profile’s Friends ID.")
             }
         }
         .disabled(busy)
+        .leadsToRow()
         .screen("Devices")
         .scanButton()
         .onChange(of: identity) { rename = false; removal = [:] }

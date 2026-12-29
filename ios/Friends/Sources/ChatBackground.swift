@@ -182,16 +182,17 @@ struct ChatBackgroundPage: View {
                         Label(photo ? "Choose another photo" : "Choose a photo",systemImage:"photo").shown()
                         if picked != nil { Spacer(); ProgressView() }
                     }
-                }.disabled(picked != nil)
-                if photo { Toggle(words:"Blur the photo",isOn:$blurred) }
+                }.disabled(picked != nil).findable(photo ? "Choose another photo" : "Choose a photo")
+                if photo { Toggle(words:"Blur the photo",isOn:$blurred).findable("Blur the photo") }
             }
             Section {
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:68),spacing:12)],spacing:14) {
                     ForEach(ChatBackground.tones) { tone in swatch(tone) }
-                }.padding(.vertical,6)
-                if !photo { Toggle(words:"Wallpaper pattern",isOn:$pattern) }
+                }.padding(.vertical,6).findable("Colors")
+                if !photo { Toggle(words:"Wallpaper pattern",isOn:$pattern).findable("Wallpaper pattern") }
             } header: { Words("Colors") }
         }
+        .leadsToRow()
         .screen("Chat background").navigationBarTitleDisplayMode(.inline)
         .task(id:picked) {
             guard let picked else { return }

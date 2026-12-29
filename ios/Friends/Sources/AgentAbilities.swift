@@ -83,6 +83,7 @@ struct AbilitySwitches: View {
                         else if let note = ability.note { Words(note) }
                     }.font(.footnote).foregroundStyle(.secondary)
                 }
+                .findable("What it can do",first:ability == AgentAbility.allCases.first).findable("\(ability.title)")
                 if ability == .web && searches && !off.contains(ability.rawValue) {
                     HStack {
                         Words("Allowed without asking you: search the web")

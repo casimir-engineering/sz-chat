@@ -80,12 +80,17 @@ struct OlderCard: View {
 }
 
 /// Below an app in “Linked apps”, also after “Later”.
+extension Friends {
+    func bringsOlder(_ app: LinkedApp) -> Bool { app.linked && older(app.id).map { $0.canStart || $0.open } == true }
+}
+
 struct OlderSetting: View {
     let app: LinkedApp
     @EnvironmentObject private var core: Friends
     var body: some View {
-        if app.linked, let row = core.older(app.id), row.canStart || row.open {
+        if core.bringsOlder(app) {
             Button(words:"Bring older messages") { core.bringing = OlderStart(app:app.id) }
+                .findable("Bring older messages",first:app.id == core.apps.first(where:core.bringsOlder)?.id)
         }
     }
 }

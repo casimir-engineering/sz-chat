@@ -333,9 +333,9 @@ struct FeedbackSettings: View {
     @AppStorage("feedbackButton") private var enabled = true
     var body: some View {
         Section {
-            Toggle(isOn:$enabled) { Label("Feedback button",systemImage:"exclamationmark.bubble").shown() }
-            Button { Feedback.shared.take() } label: { Label("Send feedback",systemImage:"paperplane").shown() }
-            NavigationLink { CallLogPage() } label: { Label("Call log",systemImage:"phone.badge.waveform").shown() }
+            Toggle(isOn:$enabled) { Label("Feedback button",systemImage:"exclamationmark.bubble").shown() }.findable("Feedback button")
+            Button { Feedback.shared.take() } label: { Label("Send feedback",systemImage:"paperplane").shown() }.findable("Send feedback")
+            NavigationLink { CallLogPage() } label: { Label("Call log",systemImage:"phone.badge.waveform").shown() }.findable("Call log")
         }
     }
 }

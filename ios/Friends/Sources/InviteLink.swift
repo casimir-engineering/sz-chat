@@ -16,12 +16,12 @@ struct InviteLink: View {
                 Text(verbatim:url).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 Button { MessageClipboard.copy(url); copied = true } label: {
                     Label(copied ? "Copied" : "Copy invite link",systemImage:copied ? "checkmark" : "link").shown()
-                }
+                }.findable("Copy invite link")
                 if let link = URL(string:url) {
-                    ShareLink(item:link) { Label("Share invite link",systemImage:"square.and.arrow.up").shown() }
+                    ShareLink(item:link) { Label("Share invite link",systemImage:"square.and.arrow.up").shown() }.findable("Share invite link")
                 }
                 if friend.object("reset").text("action") == "reset_friend_link" {
-                    Button(words:"Reset link",role:.destructive) { resetting = url }.disabled(busy || !core.ready)
+                    Button(words:"Reset link",role:.destructive) { resetting = url }.disabled(busy || !core.ready).findable("Reset link")
                 }
             } header: { Words("Invite link") } footer: { Words("Anyone with the link can add you without approval.") }
             .task(id:copied) {

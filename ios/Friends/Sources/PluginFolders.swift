@@ -113,7 +113,7 @@ extension Friends {
 }
 
 struct LinkedApps: View {
-    var body: some View { List { PluginSettings() }.screen("Linked apps").navigationBarTitleDisplayMode(.inline).scanButton(app:true) }
+    var body: some View { List { PluginSettings() }.leadsToRow().screen("Linked apps").navigationBarTitleDisplayMode(.inline).scanButton(app:true) }
 }
 
 private struct PluginSettings: View {

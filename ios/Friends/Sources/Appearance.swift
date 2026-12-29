@@ -112,15 +112,17 @@ struct AppearancePane: View {
                         }
                     }
                     .accessibilityAddTraits(mode == option ? .isSelected : [])
+                    .findable(option.rawValue)
                 }
                 if mode == .sunset {
                     NavigationLink { SunsetCity() } label: {
                         LabeledContent { Text(verbatim:City.chosen(chosen).name) } label: { Words("Follow the sun in") }
-                    }
+                    }.findable("Follow the sun in")
                 }
             }
             MessageLook()
         }
+        .leadsToRow()
         .screen("Appearance")
         .scanButton()
         .navigationBarTitleDisplayMode(.inline)

@@ -22,7 +22,7 @@ enum ChatFiles {
 }
 
 /// What the chats take on this device, asked for when the page opens and after something was deleted.
-@MainActor private final class StorageUse: ObservableObject {
+@MainActor final class StorageUse: ObservableObject {
     @Published private(set) var data: JSON = [:]
     @Published private(set) var busy = false
     @Published private(set) var result: String?
@@ -35,7 +35,7 @@ enum ChatFiles {
         Friends.shared.call("storage",[:],showResultMessage:false,failure:{ _ in }) { [weak self] in self?.data = $0 }
     }
 
-    func delete(_ chat: String, _ kinds: [Kept]) {
+    fileprivate func delete(_ chat: String, _ kinds: [Kept]) {
         guard !busy else { return }
         busy = true
         result = nil
@@ -95,24 +95,27 @@ struct DataAndStorage: View {
             }
             if !use.data.isEmpty {
                 Section {
-                    LabeledContent { Text(verbatim:size(use.files)).shown() } label: { Words("Photos and files") }
-                    LabeledContent { Text(verbatim:size(use.bytes("messages_bytes"))).shown() } label: { Words("Messages") }
-                    LabeledContent { Text(verbatim:size(use.bytes("other_bytes"))).shown() } label: { Words("Other") }
-                    if chats.count > 1 { Button(words:"Delete photos and files…",role:.destructive) { asking = StorageChat(data:[:]) }.disabled(use.busy) }
+                    LabeledContent { Text(verbatim:size(use.files)).shown() } label: { Words("Photos and files") }.findable("On this \(UIDevice.current.model)")
+                    LabeledContent { Text(verbatim:size(use.bytes("messages_bytes"))).shown() } label: { Words("Messages") }.findable("On this \(UIDevice.current.model)",first:false)
+                    LabeledContent { Text(verbatim:size(use.bytes("other_bytes"))).shown() } label: { Words("Other") }.findable("On this \(UIDevice.current.model)",first:false)
+                    if chats.count > 1 { Button(words:"Delete photos and files…",role:.destructive) { asking = StorageChat(data:[:]) }.disabled(use.busy).findable("Delete photos and files…") }
                 } header: { Text("On this \(UIDevice.current.model)").shown() } footer: {
                     if use.busy { ProgressView() } else if let result = use.result { Text(verbatim:result).shown() }
                 }
                 if !chats.isEmpty {
                     Section(words:"Photos and files by chat") {
-                        ForEach((all ? chats : Array(chats.prefix(5))).map(StorageChat.init)) { row($0) }
+                        ForEach((all ? chats : Array(chats.prefix(5))).map(StorageChat.init)) { one in
+                            row(one).findable("Photos and files by chat",first:one.id == chats.first?.text("conversation_id"))
+                        }
                         if chats.count > 5 && !all { Button { all = true } label: { Text("Show all \(chats.count) chats").shown() } }
                     }
                 }
             }
             if !history.isEmpty {
-                Section { Button(words:"Delete history",role:.destructive) { erasing = true }.disabled(busy || !core.ready) }
+                Section { Button(words:"Delete history",role:.destructive) { erasing = true }.disabled(busy || !core.ready).findable("Delete history") }
             }
         }
+        .leadsToRow()
         .screen("Data and storage").navigationBarTitleDisplayMode(.inline)
         .task(id:core.ready) { if core.ready && core.offered.contains("storage.chats") { use.load() } }
         .onChange(of:core.ready) { _,ready in

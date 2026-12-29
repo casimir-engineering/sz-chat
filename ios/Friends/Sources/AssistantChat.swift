@@ -30,10 +30,13 @@ struct AssistantChat: View {
     private let writing: Bool
     /// The chat it was opened from. It may read that one for the next message, and no other that was chosen before.
     private let from: String?
+    /// Opened to clear it. It still asks.
+    private let clears: Bool
 
-    init(session: AssistantSession, selected: Set<String> = [], writing: Bool = false, from: String? = nil) {
+    init(session: AssistantSession, selected: Set<String> = [], writing: Bool = false, from: String? = nil, clears: Bool = false) {
         self.session = session
         self.from = from
+        self.clears = clears
         self.selected = selected
         self.writing = writing
     }
@@ -121,6 +124,7 @@ struct AssistantChat: View {
                     session.once.titles = true
                     session.once.excerpts = true
                 }
+                if clears { Task { try? await Task.sleep(for:.milliseconds(500)); if idle { clearing = true } } }
                 if writing && !session.key.isEmpty && !session.busy { focused = true }
             }
             .onDisappear { session.shown = false }
@@ -351,7 +355,7 @@ struct AssistantSettings: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Model",text:$model).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField("Model",text:$model).textInputAutocapitalization(.never).autocorrectionDisabled().findable("Model")
                     NavigationLink(words:"Choose a model") { ModelPicker(model:$model) }
                 } header: { Words("Model") } footer: {
                     Words("What you write to the assistant, the pictures and files you add and the chats you let it read go to OpenRouter and the company that runs the model.")
@@ -362,7 +366,7 @@ struct AssistantSettings: View {
                     AbilitySwitches(off:$off,searches:$searches,reads:reads.hasPrefix("Can’t") ? "" : reads)
                 }
                 if let problem { Text(problem).foregroundStyle(.red) }
-            }.screen("Assistant settings").navigationBarTitleDisplayMode(.inline)
+            }.leadsToRow().screen("Assistant settings").navigationBarTitleDisplayMode(.inline)
                 .onAppear {
                     // Not again on the way back from the list of models.
                     guard !opened else { return }

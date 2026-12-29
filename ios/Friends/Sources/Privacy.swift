@@ -392,19 +392,19 @@ struct NotificationsSettings: View {
     var body: some View {
         let options = core.settings.object("notifications")
         Form {
-            if permissions.off(core) { Section { NotificationsOff() } }
+            if permissions.off(core) { Section { NotificationsOff().findable("Turn on notifications") } }
             Section {
                 Toggle(words:"Message notifications", isOn: Binding(
                     get: { options.object("enabled").flag("value") },
                     set: { core.call("set_notifications", ["enabled": $0, "preview": false]) }
-                )).disabled(options.isEmpty)
+                )).disabled(options.isEmpty).findable("Message notifications")
                 if options.object("action").text("action") == "allow_notifications" {
-                    Button(words:"Allow notifications") { permissions.ask(.notifications) }
+                    Button(words:"Allow notifications") { permissions.ask(.notifications) }.findable("Allow notifications")
                 }
-                Toggle(words:"Sound", isOn: $sounds).onChange(of: sounds) { wake.sync() }
+                Toggle(words:"Sound", isOn: $sounds).onChange(of: sounds) { wake.sync() }.findable("Sound")
             } footer: { Words("Notifications hide names, messages and file details.") }
             Section {
-                Toggle(words:"Ring while locked", isOn: $ringing)
+                Toggle(words:"Ring while locked", isOn: $ringing).findable("Ring while locked")
             } footer: {
                 Text(!ringing ? "Calls ring only while SZ Chat is open."
                      : wake.callsRegistered && core.supportsPushWake
@@ -412,6 +412,7 @@ struct NotificationsSettings: View {
                      : "Calls may not ring when SZ Chat isn’t open. Open it when you expect a call.")
             }
         }
+        .leadsToRow()
         .screen("Notifications and sounds")
         .scanButton()
         .navigationBarTitleDisplayMode(.inline)

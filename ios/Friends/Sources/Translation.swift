@@ -529,8 +529,8 @@ struct TranslationSettings: View {
                 } else { ProgressView().frame(maxWidth:.infinity) }
             } else {
                 Section {
-                    if core.translatesSingle { Toggle(words:"Translate chats",isOn:Binding(get:{ on || question?.turnsOn == true },set:turn)) }
-                    else { Toggle(words:"Translate messages",isOn:Binding(get:{ on || question?.turnsOn == true },set:turn)) }
+                    if core.translatesSingle { Toggle(words:"Translate chats",isOn:Binding(get:{ on || question?.turnsOn == true },set:turn)).findable("Translate chats") }
+                    else { Toggle(words:"Translate messages",isOn:Binding(get:{ on || question?.turnsOn == true },set:turn)).findable("Translate messages") }
                 } footer: {
                     if core.translatesSingle { Words("A chat in another language gets a bar at the top to translate it. You can always see the original.") }
                     else { Words("Messages in other languages appear in yours. You can always see the original.") }
@@ -539,18 +539,19 @@ struct TranslationSettings: View {
                     Section {
                         Toggle(words:"Translate all chats",isOn:Binding(get:{ state.flag("all") || question?.all == true },set:{ all in
                             if all && engine != "device" { question = Question(engine:engine,model:state.text("model"),all:true) } else { set(["all":all]) }
-                        }))
+                        })).findable("Translate all chats")
                     } footer: { Words("Without a tap in each chat. You can turn a chat off in its info.") }
                 }
                 if on { choices }
                 if #available(iOS 26, *) {
-                    Section { NavigationLink(words:"Languages on this device") { LanguagesHere() } } footer: {
+                    Section { NavigationLink(words:"Languages on this device") { LanguagesHere() }.findable("Languages on this device") } footer: {
                         Words("A language is only downloaded when you choose it.")
                     }
                 }
             }
         }
         .disabled(busy)
+        .leadsToRow()
         .screen("Translation").navigationBarTitleDisplayMode(.inline)
         .onAppear {
             load()
@@ -582,7 +583,7 @@ struct TranslationSettings: View {
         Section {
             NavigationLink {
                 LanguageList(name:"My language",known:known,chosen:[to]) { set(["to":$0]) }
-            } label: { LabeledContent { Text(verbatim:Translation.name(to)) } label: { Words("My language") } }
+            } label: { LabeledContent { Text(verbatim:Translation.name(to)) } label: { Words("My language") } }.findable("My language")
             NavigationLink {
                 LanguageList(name:"Never translate",known:known.filter { $0 != to },chosen:Set(never),many:true) { language in
                     set(["never":known.filter { ($0 == language) != never.contains($0) }])
@@ -596,16 +597,17 @@ struct TranslationSettings: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-            }
+            }.findable("Never translate")
         }
         if own.writes {
             // Whoever reads Chinese gets the others translated.
             if !to.hasPrefix("zh") {
                 Section {
                     Toggle(words:"Only translate messages with Chinese characters",isOn:Binding(get:{ state.flag("chinese") },set:{ set(["chinese":$0]) }))
+                        .findable("Only translate messages with Chinese characters")
                 } footer: { Words("Messages in other languages stay as they are. You can still translate one from its menu.") }
             }
-            Section { Toggle(words:"Translate button when writing",isOn:$writing) } footer: {
+            Section { Toggle(words:"Translate button when writing",isOn:$writing).findable("Translate button when writing") } footer: {
                 Words("Left of the paperclip. It puts your message into the other person’s language. You see it before you send it.")
             }
         }
@@ -620,7 +622,7 @@ struct TranslationSettings: View {
                         Spacer()
                         if each == engine { Image(systemName:"checkmark").shown().foregroundStyle(.tint) }
                     }.contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityAddTraits(each == engine ? .isSelected : [])
+                }.buttonStyle(.plain).accessibilityAddTraits(each == engine ? .isSelected : []).findable("Translated by",first:each == engines.first)
             }
         } header: { Words("Translated by") } footer: {
             if !core.translatesSingle && engine != "device" && (state["chats"] as? Int ?? 0) == 0 {
@@ -633,7 +635,7 @@ struct TranslationSettings: View {
                     ModelPicker(model:Binding(get:{ chosenModel.nonempty ?? state.text("model") },set:{ chosenModel = $0 }))
                 } label: {
                     LabeledContent { Text(verbatim:modelName(state.text("model"))) } label: { Words("Model") }
-                }
+                }.findable("Model")
             } header: { Words("OpenRouter") }
             RouterKey()
         }
@@ -706,15 +708,15 @@ struct RouterKey: View {
     var body: some View {
         Section {
             if own.key.isEmpty && own.keyClosed {
-                Text(Translation.closed)
+                Text(Translation.closed).findable("OpenRouter key")
                 Button(words:"Try again") { own.readKey() }
             } else if own.key.isEmpty {
                 SecureField(ScreenCover.own("OpenRouter key"),text:$typed).textContentType(.oneTimeCode).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .submitLabel(.done).onSubmit(save)
+                    .submitLabel(.done).onSubmit(save).findable("OpenRouter key")
                     .onDisappear { if Translation.valid(typed.trimmingCharacters(in:.whitespacesAndNewlines)) { save() } }
                 if !typed.isEmpty { Button(words:"Save key",action:save) }
             } else {
-                LabeledContent { Words("Saved") } label: { Words("OpenRouter key") }
+                LabeledContent { Words("Saved") } label: { Words("OpenRouter key") }.findable("OpenRouter key")
                 Button(words:"Forget key",role:.destructive) { forgetting = true }
                     .alert("Forget your OpenRouter key?",isPresented:$forgetting) {
                         Button("Forget key",role:.destructive) { problem = own.keep("") ? nil : "Couldn’t forget the key. Try again." }

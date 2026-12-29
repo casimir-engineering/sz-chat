@@ -68,6 +68,7 @@ struct ArrivingFiles: View {
             } footer: { Text(verbatim:all.text("note")) }
         }
         .disabled(!core.ready)
+        .leadsToRow()
         .navigationTitle(Text(verbatim:all.text("label"))).navigationBarTitleDisplayMode(.inline)
     }
 
@@ -78,7 +79,7 @@ struct ArrivingFiles: View {
             ForEach(choices.indices,id:\.self) { index in
                 Text(verbatim:choices[index].text("label")).tag(choices[index]["mb"] as? Int ?? 0)
             }
-        } label: { Text(verbatim:now.text("label")) }
+        } label: { Text(verbatim:now.text("label")) }.findable(now.text("label"))
     }
 
     private func choose(_ network: String, _ size: Int) {

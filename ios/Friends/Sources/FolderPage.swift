@@ -10,13 +10,17 @@ struct FolderManager: View {
     @State private var deleting = [ChatFolder]()
     @State private var deed: FolderDeed?
     @State private var query = ""
+    @Environment(\.foundRow) private var found
+    /// The search of the settings led to the row for a new folder.
+    @State private var lit = false
+    @State private var marked = false
 
     var body: some View {
         Group {
             if let book = steps.book(core) {
                 FolderTree(book:book,query:$query,open:{ shown = $0 },create:{ parent in
                     if let book = core.folderBook { editor = FolderEdit(book:book,parent:parent,tab:parent == nil ? core.tabName(nil) : nil) }
-                },move:{ moving = FolderMove(folders:[$0]) },mute:{ deed = .mute($0) },delete:{ deleting = [$0] })
+                },move:{ moving = FolderMove(folders:[$0]) },mute:{ deed = .mute($0) },delete:{ deleting = [$0] },lit:lit)
                     .ignoresSafeArea(.container)
             } else {
                 List { Button(words:"Reload folders") { core.refreshFolders() } }
@@ -24,6 +28,14 @@ struct FolderManager: View {
         }
         // Inside the screen, so that names in it are covered as well.
         .modifier(FolderNote(side:16))
+        .task {
+            guard found?.title == "New folder", !marked else { return }
+            marked = true
+            try? await Task.sleep(for:.milliseconds(400))
+            lit = true
+            try? await Task.sleep(for:.milliseconds(1_250))
+            lit = false
+        }
         .screen("Chat folders").navigationBarTitleDisplayMode(.inline)
         .coveredSheet(item:$editor) { FolderEditor(edit:$0) }
         .coveredSheet(item:$moving) { FolderMover(what:$0) { ListNotes.shared.change = $0 } }
@@ -141,6 +153,8 @@ private struct FolderTree: UIViewRepresentable {
     let move: (ChatFolder) -> Void
     let mute: (ChatFolder) -> Void
     let delete: (ChatFolder) -> Void
+    /// The row for a new folder is marked.
+    let lit: Bool
     @EnvironmentObject var core: Friends
 
     func makeCoordinator() -> Keeper { Keeper(self) }
@@ -281,7 +295,9 @@ private struct FolderTree: UIViewRepresentable {
 
         func take(_ next: FolderTree, covered: Bool) {
             let first = parts.isEmpty && source.snapshot().numberOfItems == 0, typed = next.query != now.query
+            let lit = next.lit != now.lit
             now = next
+            if lit, let row = source.indexPath(for:.new), let cell = list.cellForItem(at:row) { cell.setNeedsUpdateConfiguration() }
             if covered, !self.covered {
                 // A picture is taken for feedback. The chip shows a name and can't be covered.
                 stop()
@@ -430,6 +446,11 @@ private struct FolderTree: UIViewRepresentable {
                 cell.isAccessibilityElement = true
                 cell.accessibilityLabel = "New folder"
                 cell.accessibilityTraits = .button
+                cell.configurationUpdateHandler = { [weak self] cell,state in
+                    var ground = UIBackgroundConfiguration.listGroupedCell().updated(for:state)
+                    if let self, now.lit { ground.backgroundColor = wash(0.2) }
+                    cell.backgroundConfiguration = ground
+                }
             case .hint: words { Words("Folders keep chats together that belong together.").foregroundStyle(.secondary) }
             case .search:
                 let query = now.$query
