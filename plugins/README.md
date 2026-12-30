@@ -6,21 +6,29 @@ See your conversations from another app in SZ Chat, and answer them there.
 
 You need the SZ Chat app on this Mac, SZ Chat on your phone and Python 3.9 or later with `cryptography` (`python3 -m pip install -r requirements.txt`). This example connects an app called Example Chat. Give each app its own `--base` folder.
 
-1. Start the bridge and keep it running. It restarts by itself when something stops. Later, `--base` is enough.
+1. Give the connector its own copy of the helper, signed on this Mac. The one inside SZ Chat only talks to programs we signed. Do this again after an update of SZ Chat.
 
    ~~~sh
-   python3 -B run.py --base ~/.sz-example --source example --name "Example Chat"
+   mkdir -m 700 ~/.sz-example
+   cp "/Applications/SZ Chat.app/Contents/MacOS/szchat-helper" ~/.sz-example/
+   codesign --force --sign - ~/.sz-example/szchat-helper
    ~~~
 
-2. In a second window, show the code, then scan it in SZ Chat with **Scan QR code**. It works once, for 10 minutes. Run the command again for a new one.
+2. Start the bridge and keep it running. It restarts by itself when something stops. Later, `--base` and `--helper` are enough.
 
    ~~~sh
-   python3 -B connect.py --base ~/.sz-example
+   python3 -B run.py --base ~/.sz-example --source example --name "Example Chat" --helper ~/.sz-example/szchat-helper
    ~~~
 
-3. Start the app's source. Its conversations appear in SZ Chat with the first message or conversation it publishes.
+3. In a second window, show the code, then scan it in SZ Chat with **Scan QR code**. It works once, for 10 minutes. Run the command again for a new one.
 
-To start the bridge at every login of this Mac, run `python3 -B install_agent.py --base ~/.sz-example`. Add `--print` to only see what it installs, or `--remove` to stop it. Its log is `run.log` in the base folder.
+   ~~~sh
+   python3 -B connect.py --base ~/.sz-example --helper ~/.sz-example/szchat-helper
+   ~~~
+
+4. Start the app's source. Its conversations appear in SZ Chat with the first message or conversation it publishes.
+
+To start the bridge at every login of this Mac, run `python3 -B install_agent.py --base ~/.sz-example --helper ~/.sz-example/szchat-helper`. Add `--print` to only see what it installs, or `--remove` to stop it. Its log is `run.log` in the base folder.
 
 - **Another device:** run `connect.py` again and scan with it. Up to 5 devices get every message, and a new one gets the earlier ones too. A reply from one shows on the others. Your devices that share one SZ Chat account count as one: scan with any of them, and the app shows on all.
 - **Remove a device:** `connect.py --base ~/.sz-example --devices` lists them, `--remove ID` stops messages to one.
@@ -28,7 +36,7 @@ To start the bridge at every login of this Mac, run `python3 -B install_agent.py
 - **From a container or virtual machine:** start `run.py` with `--host` and an address it can reach. The traffic to that address is not encrypted by itself: messages are sealed, but codes and `codes.key` are readable on the way. Never use it on a network you share.
 - **Upgraded from a version for one phone:** it stays connected. Publish the conversations once more, so that a second device gets them too.
 - **Two apps at once:** give the second one another port, with `--port` on `run.py` and in its source.
-- **Another place for SZ Chat:** pass `--helper` with the path of `szchat-helper` to every command.
+- **The helper:** give `--helper` with every command that starts the bridge, shows a code or lists devices.
 
 The base folder holds the source's key (`key`), the key for codes (`codes.key`), the last 200,000 messages with small pictures (`queue`, encrypted, up to about 400 MB of pictures) and the profile that sends to you (`sender`). Photos and files pass through it only while they are sent, up to 2 GB at a time. Keep it private and outside this checkout.
 
