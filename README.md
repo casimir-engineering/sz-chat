@@ -60,11 +60,11 @@ Every app contains the same core, written in Rust: [Friends](stack/apps/pdf/port
 flowchart LR
     A["Your phone"]
     B["Your friend’s phone"]
-    A <-->|"1 · same network"| B
-    A <-->|"2 · direct over the internet"| B
-    A <-->|"3 · Bluetooth"| B
-    A -.->|"4 · only if nothing else works"| R["Relay"] -.-> B
-    A -.->|"friend is away"| M["Mailbox"] -.-> B
+    A --- N1(["1. Same network"]) --- B
+    A --- N2(["2. Direct over the internet"]) --- B
+    A --- N3(["3. Bluetooth"]) --- B
+    A -.- N4(["4. Relay, if nothing else works"]) -.- B
+    A -.- N5(["Mailbox, while your friend is away"]) -.- B
 ```
 
 - **One connection, many paths.** On networks, Friends uses QUIC through [iroh](https://github.com/n0-computer/iroh) 1.6. Both sides try each other’s known addresses at once and open a way through home routers. A connection can move from Wi-Fi to mobile data without starting over.
