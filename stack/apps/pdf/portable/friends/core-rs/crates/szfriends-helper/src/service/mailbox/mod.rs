@@ -569,6 +569,9 @@ impl Mailbox {
                 let error: String = r["error"].as_str().unwrap_or("no reason").chars().take(40).collect();
                 crate::log!("mailbox: the host refused {op}: {error:?}");
                 self.failed_upload(state, r["error"].as_str().unwrap_or_default());
+            } else if op == "mailbox_get" {
+                // A fresh list can retry the download from the chunks already on disk.
+                self.incoming = None;
             } else if op == "mailbox_wake_quiet" {
                 self.quiet_failed();
             }
