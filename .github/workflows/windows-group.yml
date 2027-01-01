@@ -77,36 +77,8 @@ jobs:
       - name: Compile and test the transport fixture
         shell: pwsh
         run: |
-          function Get-CompilerCode([string] $file) {
-            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { return '' }
-            $pattern = '(?:fatal\s+)?error\s+(?<code>C[0-9]{4}|LNK[0-9]{4})\s*:'
-            $first = Select-String -LiteralPath $file -Pattern $pattern -CaseSensitive | Select-Object -First 1
-            if ($null -eq $first) { return '' }
-            $code = $first.Matches[0].Groups['code'].Value
-            $known = @('C1001','C1041','C1083','C1128','C1189','C2027','C2039','C2059','C2061','C2064',
-                       'C2065','C2079','C2131','C2143','C2146','C2228','C2248','C2259','C2440','C2512',
-                       'C2589','C2660','C2664','C2672','C2678','C2679','C2757','C2760','C2780','C3861',
-                       'LNK1104','LNK1120','LNK1169','LNK1181','LNK2001','LNK2005','LNK2019','LNK4098')
-            if ($code -cnotin $known) { return '' }
-            $labels = @{
-              'WinRtCentral.cpp' = 'NATIVE'
-              'WinRtCentral.h' = 'NATIVE_H'
-              'WinBitchatRadio.cpp' = 'SEAM'
-              'WinBitchatRadio.h' = 'SEAM_H'
-              'CentralPair.h' = 'PAIR_H'
-              'ChatBitchat.h' = 'CONTRACT'
-              'fake.cpp' = 'FAKE'
-              'fake-pair.cpp' = 'PAIR_TEST'
-              'native-link.cpp' = 'LINK_TEST'
-            }
-            $at = [regex]::Match($first.Line, '^(?:.*[\\/])?(?<name>[A-Za-z-]+\.(?:cpp|h))\((?<line>[1-9][0-9]{0,2})(?:,[1-9][0-9]{0,2})?\)\s*:\s*(?:fatal\s+)?error\s')
-            if ($at.Success -and $labels.ContainsKey($at.Groups['name'].Value)) {
-              return " $code $($labels[$at.Groups['name'].Value]) $($at.Groups['line'].Value)"
-            }
-            return " $code"
-          }
           $stage = 'C01'
-          $log = $null
+          $detail = ''
           try {
             $scratch = Join-Path $env:RUNNER_TEMP 'szchat-radio-compile'
             if (Test-Path -LiteralPath $scratch) { throw 'Scratch exists' }
@@ -119,27 +91,31 @@ jobs:
             $stage = 'C02'
             cmake -S desktop/SZChat/windows/try/radio-compile -B $out -G Ninja -DCMAKE_BUILD_TYPE=Release "-DQT_FIXTURE_ROOT=$qtRoot" *> $log
             if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
-            $stage = 'C03'
-            cmake --build $out --target radio-seam-fake --parallel 2 *>> $log
-            if ($LASTEXITCODE -ne 0) { throw 'Seam fixture compile or link failed' }
-            $stage = 'C05'
-            cmake --build $out --target radio-pair-fake --parallel 2 *>> $log
-            if ($LASTEXITCODE -ne 0) { throw 'Pair fixture compile or link failed' }
-            $stage = 'C06'
-            cmake --build $out --target radio-native-sdk --parallel 2 *>> $log
-            if ($LASTEXITCODE -ne 0) { throw 'Native SDK compile failed' }
-            $stage = 'C07'
-            cmake --build $out --target radio-native-link --parallel 2 *>> $log
-            if ($LASTEXITCODE -ne 0) { throw 'Native link failed' }
+            $compiler = Join-Path $PWD 'desktop/SZChat/windows/try/radio-compile/compile.ps1'
+            $builds = [ordered]@{
+              'C03' = 'radio-seam-fake'
+              'C05' = 'radio-pair-fake'
+              'C06' = 'radio-native-sdk'
+              'C07' = 'radio-native-link'
+            }
+            foreach ($build in $builds.GetEnumerator()) {
+              $stage = $build.Key
+              $detail = 'CAPTURE'
+              $reported = & $compiler -BuildDirectory $out -Scratch $scratch -Target $build.Value
+              if ($reported -is [string] -and $reported -ceq 'OK') {
+                $detail = ''
+                continue
+              }
+              $grammar = '\A(?:LAUNCH|CAPTURE|TIMEOUT|EMPTY|NO_CODE|NINJA_TARGET|NINJA|CMAKE|(?:C[1-9][0-9]{3}|D[89][0-9]{3}|LNK[1-4][0-9]{3})(?: (?:NATIVE|NATIVE_H|SEAM|SEAM_H|PAIR_H|CONTRACT|FAKE|PAIR_TEST|LINK_TEST) [1-9][0-9]{0,2})?)\z'
+              if ($reported -is [string] -and $reported -cmatch $grammar) { $detail = $reported }
+              throw 'Compile failed'
+            }
             $stage = 'C04'
             ctest --test-dir $out --output-on-failure --no-tests=error *>> $log
             if ($LASTEXITCODE -ne 0) { throw 'Fake transport checks failed' }
             Write-Host 'Native compile and fake transport checks passed.'
           } catch {
-            $detail = ''
-            if ($log -and $stage -cin @('C03', 'C05', 'C06', 'C07')) {
-              try { $detail = Get-CompilerCode $log } catch {}
-            }
+            if ($detail) { $detail = " $detail" }
             Write-Host "Transport fixture failed ($stage$detail)."
             exit 1
           }

@@ -33,7 +33,6 @@ using namespace winrt::Windows::Devices::Bluetooth;
 using namespace winrt::Windows::Devices::Bluetooth::Advertisement;
 using namespace winrt::Windows::Devices::Bluetooth::GenericAttributeProfile;
 using namespace winrt::Windows::Devices::Radios;
-using namespace winrt::Windows::Foundation;
 using winrt::Windows::Foundation::Metadata::ApiInformation;
 using namespace winrt::Windows::Storage::Streams;
 
@@ -148,7 +147,8 @@ public:
 					if (error.value) return self.fail(fromError(error));
 					if (!radio) return self.fail(Availability::Unavailable);
 					self._radio = radio;
-					self._radioChanged = radio.StateChanged([post = self.poster()](const Radio &, const IInspectable &) {
+					self._radioChanged = radio.StateChanged([post = self.poster()](
+							const Radio &, const winrt::Windows::Foundation::IInspectable &) {
 						post([](Run &self) { self.checkRadio(); });
 					});
 					if (self.checkRadio()) self.watch();
@@ -226,13 +226,14 @@ private:
 	void observe(Async operation, Completed completed) {
 		using Result = decltype(operation.GetResults());
 		const auto id = ++_nextOperation;
-		const auto handler = [post = poster(), id, completed](const Async &ending, AsyncStatus state) {
+		const auto handler = [post = poster(), id, completed](
+				const Async &ending, winrt::Windows::Foundation::AsyncStatus state) {
 			post([ending, state, id, completed](Run &self) {
 				if (!self._operations.erase(id)) return;
 				auto result = Result{ nullptr };
 				winrt::hresult error{ E_FAIL };
 				try {
-					if (state == AsyncStatus::Completed) {
+					if (state == winrt::Windows::Foundation::AsyncStatus::Completed) {
 						result = ending.GetResults();
 						error = winrt::hresult{};
 					} else {
@@ -246,7 +247,7 @@ private:
 			});
 		};
 		try {
-			_operations.emplace(id, operation.template as<IAsyncInfo>());
+			_operations.emplace(id, operation.template as<winrt::Windows::Foundation::IAsyncInfo>());
 			operation.Completed(handler);
 		} catch (const winrt::hresult_error &) {
 			_operations.erase(id);
@@ -362,7 +363,8 @@ private:
 				if (event.Status() == GattSessionStatus::Closed) self.drop(id);
 			});
 		});
-		link->mtuChanged = link->session.MaxPduSizeChanged([post = poster(), id](const GattSession &, const IInspectable &) {
+		link->mtuChanged = link->session.MaxPduSizeChanged([post = poster(), id](
+				const GattSession &, const winrt::Windows::Foundation::IInspectable &) {
 			post([id](Run &self) { self.updateCapacity(id); });
 		});
 		link->received = link->channel.ValueChanged([post = poster(), id](const GattCharacteristic &, const GattValueChangedEventArgs &event) {
@@ -512,7 +514,7 @@ private:
 	Radio _radio{ nullptr };
 	std::optional<winrt::event_token> _seen, _watcherStopped, _radioChanged;
 	std::map<LinkId, Link> _links;
-	std::map<quint64, IAsyncInfo> _operations;
+	std::map<quint64, winrt::Windows::Foundation::IAsyncInfo> _operations;
 	LinkId _nextLink = 0;
 	quint64 _nextOperation = 0;
 	QElapsedTimer _announceAge, _discoveryAge;
