@@ -120,7 +120,7 @@ internal fun MessageBubble(
     onQuote: ((String) -> Unit)? = null,
     // Finds the message it answers, where it doesn't name it.
     findQuote: (suspend (JSONObject) -> String?)? = null,
-    onReact: ((String) -> Unit)? = null,
+    onReact: ReactTo? = null,
     onDelete: (() -> Unit)? = null,
     onSelect: (() -> Unit)? = null,
     // Whether it is chosen, while messages are being chosen.
@@ -143,7 +143,7 @@ internal fun MessageBubble(
     // Only its picture, as one of several in the frame of an album.
     inAlbum: Boolean = false,
     // What can be put on it. Null: any emoji.
-    choices: List<String>? = null,
+    choices: ReactionChoices = ReactionChoices(),
     // Opens its file.
     onFile: (() -> Unit)? = null,
     // What it quotes, in the reader's language.
@@ -182,6 +182,10 @@ internal fun MessageBubble(
     var heldPlace by remember { mutableStateOf<MessagePlace?>(null) }
     val hold = { place: MessagePlace -> heldPlace = place; menu = hasMenu }
     val haptic = LocalHapticFeedback.current
+    val choose: ((String) -> Unit)? = onReact?.let { action -> { emoji -> action(emoji, choices.local) } }
+    val doubleTap: (() -> Unit)? = firstReaction(item, choices, choose)?.let { react ->
+        { haptic.performHapticFeedback(HapticFeedbackType.LongPress); react() }
+    }
     val currentReply by rememberUpdatedState(replyAction)
     var distance by remember { mutableFloatStateOf(0f) }
     var dragging by remember { mutableStateOf(false) }
@@ -251,7 +255,7 @@ internal fun MessageBubble(
         val asked = LocalAlbumMenu.current
         val place = LocalAlbumPlace.current
         Box {
-            AlbumPhoto(item, selected, onSelect, tap) { menu = hasMenu }
+            AlbumPhoto(item, selected, onSelect, tap, doubleTap, choices, onReact) { menu = hasMenu }
             if (notSent(item)) FailedMark(Modifier.align(Alignment.TopEnd).padding(6.dp), resend, remove)
             ActionMenu(menu || hasMenu && asked?.value == key, { menu = false; asked?.value = null; place?.value = null }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect, extra, choices,
                 place?.value)
@@ -313,7 +317,7 @@ internal fun MessageBubble(
                     }
                     .combinedClickable(touch, LocalIndication.current, enabled = hasMenu, onClickLabel = if (tap != null) "Open" else if (seen) null else "Message options",
                         onLongClickLabel = "Message options", onLongClick = { menu = true },
-                        onDoubleClick = firstReaction(item, choices, onReact)?.let { { haptic.performHapticFeedback(HapticFeedbackType.LongPress); it() } },
+                        onDoubleClick = doubleTap,
                         onClick = { if (tap != null) tap() else if (!seen) menu = true })
                     .padding(bubblePadding(outgoing, sticker))) {
                     val last = remember(read, ending, reacted) { LastLine() }
@@ -333,14 +337,14 @@ internal fun MessageBubble(
                         if (quoteInYours.isEmpty() || both || original) quotedWords else quoteInYours, sender = quoted?.string("sender").orEmpty(), outgoing = outgoing,
                         open = onQuote?.let { quoteTap(item, it, findQuote) { menu = hasMenu } }) { menu = hasMenu }
                     if (drawn != null) Box {
-                        StickerContent(item, still!!, drawn, { again?.let(onAction) }) { menu = hasMenu }
+                        StickerContent(item, still!!, drawn, doubleTap, { again?.let(onAction) }) { menu = hasMenu }
                         if (timeOn) TimeOnSticker(item)
                     }
                     if (file) {
                         if (sticker) Unit
                         else if (picture != null) Box {
-                            PictureContent(item, picture, tap) { menu = hasMenu }
-                        } else if (waits && !voice && opening != null) PlaceToGet(item) { onAction(opening) }
+                            PictureContent(item, picture, tap, doubleTap) { menu = hasMenu }
+                        } else if (waits && !voice && opening != null) PlaceToGet(item, doubleTap, { menu = hasMenu }) { onAction(opening) }
                         if (voice) opening?.takeIf { it.string("action") in downloads }.let { get ->
                             VoiceContent(item, outgoing, waits || oneTap || get != null && get.string("action") != "accept_offer", get?.let { { onAction(it) } })
                         }
@@ -348,13 +352,13 @@ internal fun MessageBubble(
                         if ((!sticker || item.optJSONObject("progress") == null) && !waits) FileContent(item, pictured, voice)
                         if (read.isNotBlank()) said()
                     } else {
-                        if (coming != null && !sticker) ComingPicture(coming, again, { again?.let(onAction) }) { menu = hasMenu }
+                        if (coming != null && !sticker) ComingPicture(coming, again, doubleTap, { again?.let(onAction) }) { menu = hasMenu }
                         if (read.isNotEmpty()) {
                             if (quoted != null || quote != null) Spacer(Modifier.height(5.dp))
                             said()
                             RestOfText(item)
                         }
-                        if (card != null) SharedCard(item, card, onCard) { menu = hasMenu }
+                        if (card != null) SharedCard(item, card, onCard, doubleTap) { menu = hasMenu }
                     }
                     if (both && inYours.isNotEmpty()) {
                         HorizontalDivider(Modifier.padding(vertical = 6.dp), thickness = .5.dp, color = LocalContentColor.current.copy(alpha = .3f))
@@ -377,17 +381,8 @@ internal fun MessageBubble(
                             }
                         }
                     }
-                    if (reactions.isNotEmpty()) FlowRow(Modifier.then(if (reacted) last.row() else Modifier).padding(top = 5.dp, bottom = 3.dp), Arrangement.spacedBy(6.dp), Arrangement.spacedBy(5.dp)) {
-                        for (reaction in reactions) {
-                            val mine = reaction.optBoolean("mine")
-                            val emoji = reaction.string("emoji")
-                            Text(reactionLabel(reaction) ?: continue, Modifier
-                                .clip(CircleShape).background(if (mine) colors.primary.copy(alpha = .28f)
-                                    else LocalContentColor.current.copy(alpha = .1f))
-                                .then(if (onReact == null) Modifier else Modifier.clickable { onReact(if (mine) "" else emoji) })
-                                .padding(horizontal = 9.dp, vertical = 3.dp), fontSize = 14.sp)
-                        }
-                    }
+                    if (reactions.isNotEmpty()) ReactionChips(item, choices, onReact,
+                        Modifier.then(if (reacted) last.row() else Modifier).padding(top = 5.dp, bottom = 3.dp))
                     }
                     footer?.invoke(this)
                     if (!timed && (offers || hasEnd(item) && !timeOn)) Row(Modifier.align(Alignment.End).then(if (bare) Modifier.timeGround() else Modifier), verticalAlignment = Alignment.CenterVertically) {

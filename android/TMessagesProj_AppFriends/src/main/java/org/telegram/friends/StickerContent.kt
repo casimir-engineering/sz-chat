@@ -59,7 +59,7 @@ private val corners = RoundedCornerShape(12.dp)
 /** A sticker, moving if it can. It rests while nobody sees it: the view tells the picture. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun StickerContent(item: JSONObject, shown: MessagePicture, size: DpSize, load: () -> Unit, menu: () -> Unit) {
+internal fun StickerContent(item: JSONObject, shown: MessagePicture, size: DpSize, doubleTap: (() -> Unit)?, load: () -> Unit, menu: () -> Unit) {
     val edge = with(LocalDensity.current) { maxOf(size.width, size.height).roundToPx() }
     val sticker by produceState<Sticker?>(null, shown.path, edge) {
         value = if (shown.path.isBlank()) null else withContext(Dispatchers.IO) {
@@ -76,7 +76,7 @@ internal fun StickerContent(item: JSONObject, shown: MessagePicture, size: DpSiz
     }
     val again = if (coming(item) == null) null else loadAgain(item)
     val taps = Modifier.combinedClickable(onClickLabel = again?.string("label"), onLongClickLabel = "Message options",
-        onLongClick = menu, onClick = if (again == null) ({}) else load)
+        onLongClick = menu, onDoubleClick = doubleTap, onClick = if (again == null) ({}) else load)
     if (shown.path.isBlank()) return EmptyPlace("Sticker", onItsWay(item), coming(item)?.string("label").orEmpty(), again?.string("label").orEmpty(),
         Modifier.size(size).clip(corners).then(taps), color = MaterialTheme.colorScheme.onSurface)
     val picture = sticker?.picture

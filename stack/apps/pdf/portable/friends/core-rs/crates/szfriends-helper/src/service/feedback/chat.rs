@@ -16,7 +16,7 @@ use szfriends_core::store::linked;
 /// What the app names to get channels among its chats.
 pub(in crate::service) const CHATS: &str = "chats.channels";
 const PREFIX: &str = "channel:";
-const FEATURES: [&str; 5] = ["send", "photo", "quote", "recall", "edit"];
+const FEATURES: [&str; 6] = ["react", "send", "photo", "quote", "recall", "edit"];
 /// How many presses are remembered, so that one sent twice is one message.
 const PRESSES: usize = 100;
 
@@ -53,6 +53,7 @@ impl State {
             title,
             group: true,
             can_send: true,
+            reaction_choices: json!("any"),
             features: FEATURES.map(str::to_owned).to_vec(),
             unread: self.channel_unread(channel, seen)?,
             muted: hush.muted,
@@ -184,7 +185,7 @@ impl State {
             let sender = item["quote"]["name"].as_str().unwrap_or_default();
             more.insert("quote".into(), json!({"text":said,"sender":sender,"item_id":here.map(|h| h["id"].clone())}));
         }
-        for name in ["done", "mark", "edited", "author"] {
+        for name in ["done", "mark", "edited", "author", "reactions"] {
             if !item[name].is_null() {
                 more.insert(name.into(), item[name].clone());
             }
@@ -382,6 +383,10 @@ impl State {
         }
         let version = client.map(|c| c.app_version).unwrap_or_default();
         let item = || req["item_id"].as_str().ok_or_else(|| IntentError::field("not_found", "item_id"));
+        if kind == "react" {
+            self.channel_react(at, req, &version, reply);
+            return None;
+        }
         let answer = match kind {
             "send_message" | "send_files" => {
                 return match self.channel_drafts(at, kind, req, &version) {

@@ -91,6 +91,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     if (place.ready) place.Follow(list, history, later, (feed as? GroupFeed)?.depth)
     val features = remember(data) { data?.optJSONArray("features")?.let { data.strings("features").toSet() }.orEmpty() }
     val sendable = remember(data) { groupSendable(data) }
+    val reactions = remember(id, data) { reactionsIn("group:$id", data) }
     val chosen = remember(picked, messages) { messages.asReversed().filter { it.string("kind") in setOf("message", "transfer") && it.string("item_id") in picked } }
     val files = rememberFileActions({ forward = listOf(it) }) { error = it }
     val stickers = rememberStickerActions(id) { error = it }
@@ -233,8 +234,9 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                 chatTranslated = data?.optJSONObject("translate")?.optBoolean("on") == true,
                                 extra = translateChoices(id, item, data?.optJSONObject("translate")) + pins.choices(item) + stickers.choices(item) + files.choices(item),
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
-                                onReact = if ("react" !in features || item.string("history_id").isBlank()) null else { emoji ->
-                                    change("react", item.string("item_id"), JSONObject().put("emoji", emoji), "Couldn’t react. Try again.")
+                                choices = reactions,
+                                onReact = if ("react" !in features || item.string("history_id").isBlank() || !canReactTo(item)) null else { emoji, local ->
+                                    change("react", item.string("history_id"), JSONObject().put("emoji", emoji).apply { if (local) put("local", true) }, "Couldn’t react. Try again.")
                                 },
                                 onSelect = {
                                     val key = item.string("item_id")

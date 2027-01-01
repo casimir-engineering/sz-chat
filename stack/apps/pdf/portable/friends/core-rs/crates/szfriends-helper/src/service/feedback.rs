@@ -11,6 +11,7 @@ mod done;
 mod news;
 mod post;
 mod reader;
+mod reaction;
 pub(super) mod seal;
 mod send;
 
@@ -291,6 +292,13 @@ fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
         )?;
         tx.commit()?;
     }
+    // Earlier versions kept empty signed reaction events as unreadable. Revisit those once.
+    let tx = db.unchecked_transaction()?;
+    if tx.execute("INSERT OR IGNORE INTO feedback_meta(key,value) VALUES('reactions',1)", [])? > 0 {
+        tx.execute_batch("UPDATE feedback_items SET state=0 WHERE state=2 AND info='';
+            CREATE INDEX IF NOT EXISTS feedback_reacts ON feedback_items(channel,n) WHERE about='react';")?;
+    }
+    tx.commit()?;
     db.execute_batch(change::SCHEMA)
 }
 

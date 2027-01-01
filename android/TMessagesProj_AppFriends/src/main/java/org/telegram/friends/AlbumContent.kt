@@ -173,15 +173,16 @@ internal fun SizeToGet(item: JSONObject, modifier: Modifier) = Surface(modifier,
 
 /** The place of one that came without a small picture. */
 @Composable
-internal fun PlaceToGet(item: JSONObject, get: () -> Unit) = Box(Modifier.padding(vertical = 3.dp).size(200.dp, 130.dp).clip(RoundedCornerShape(10.dp))
-    .background(LocalContentColor.current.copy(alpha = .08f)).clickable(onClickLabel = item.optJSONObject("get")?.string("label"), onClick = get), Alignment.Center) {
+internal fun PlaceToGet(item: JSONObject, doubleTap: (() -> Unit)?, menu: () -> Unit, get: () -> Unit) = Box(Modifier.padding(vertical = 3.dp).size(200.dp, 130.dp).clip(RoundedCornerShape(10.dp))
+    .background(LocalContentColor.current.copy(alpha = .08f)).combinedClickable(onClickLabel = item.optJSONObject("get")?.string("label"), onLongClick = menu, onDoubleClick = doubleTap, onClick = get), Alignment.Center) {
     SizeToGet(item, Modifier)
 }
 
 /** One picture of an album, with what can be done with it. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Unit)?, open: (() -> Unit)?, menu: () -> Unit) {
+internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Unit)?, open: (() -> Unit)?,
+    doubleTap: (() -> Unit)?, choices: ReactionChoices, react: ReactTo?, menu: () -> Unit) {
     val shown = messagePicture(item)
     val state = item.string("state")
     val video = isVideo(item)
@@ -189,7 +190,7 @@ internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Uni
     val size = if (waiting) item.optJSONObject("file")?.string("size_label").orEmpty() else ""
     Box(Modifier.fillMaxSize().background(LocalContentColor.current.copy(alpha = .08f)).combinedClickable(
         onClickLabel = if (open == null) null else if (waiting) (if (video) "Get this video" else "Get this photo") else "Open",
-        onLongClickLabel = "Message options", onLongClick = menu, onClick = open ?: {}), Alignment.Center) {
+        onLongClickLabel = "Message options", onLongClick = menu, onDoubleClick = doubleTap, onClick = open ?: {}), Alignment.Center) {
         val picture = if (shown == null) null else rememberPicture(shown.path)
         if (picture != null) Image(picture, mediaName(item).ifBlank { if (video) "Video" else "Photo" }, Modifier.fillMaxSize(), ContentScale.Crop)
         val progress = item.optJSONObject("progress")
@@ -208,9 +209,7 @@ internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Uni
                 if (size.isNotEmpty()) Text(size, Modifier.padding(end = 3.dp), fontSize = 13.sp)
             }
         }
-        val reactions = item.entries("reactions").mapNotNull { reactionLabel(it) }
-        if (reactions.isNotEmpty()) Text(reactions.joinToString(" "), Modifier.align(Alignment.BottomStart).padding(5.dp)
-            .background(Color.Black.copy(alpha = .5f), CircleShape).padding(horizontal = 7.dp, vertical = 2.dp), color = Color.White, fontSize = 13.sp, maxLines = 1)
+        ReactionChips(item, choices, react, Modifier.align(Alignment.BottomStart).padding(4.dp), photo = true)
         if (selected != null) Box(Modifier.matchParentSize().background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .3f) else Color.Transparent)
             .toggleable(selected) { select?.invoke() }) {
             if (selected) Icon(painterResource(R.drawable.msg_check_s), "Selected", Modifier.align(Alignment.TopEnd).padding(5.dp)

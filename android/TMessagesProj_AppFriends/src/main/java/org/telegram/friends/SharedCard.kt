@@ -68,7 +68,7 @@ private fun symbol(kind: String) = when (kind) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun SharedCard(item: JSONObject, card: JSONObject, tap: ((CardTap) -> Unit)?, menu: () -> Unit) {
+internal fun SharedCard(item: JSONObject, card: JSONObject, tap: ((CardTap) -> Unit)?, doubleTap: (() -> Unit)?, menu: () -> Unit) {
     val main = if (tap == null) null else cardTap(item, card)
     val ink = LocalContentColor.current
     val quiet = ink.copy(alpha = .78f)
@@ -79,7 +79,7 @@ internal fun SharedCard(item: JSONObject, card: JSONObject, tap: ((CardTap) -> U
             CardTap.APP -> open?.string("label")
             CardTap.ASK -> askAction(item)?.string("label")
             null -> "Message options"
-        }, onLongClickLabel = "Message options", onLongClick = menu, onClick = { if (main == null) menu() else tap?.invoke(main) })) {
+        }, onLongClickLabel = "Message options", onLongClick = menu, onDoubleClick = doubleTap, onClick = { if (main == null) menu() else tap?.invoke(main) })) {
         Row(Modifier.padding(10.dp), Arrangement.spacedBy(10.dp)) {
             val picture = card.optJSONObject("picture")
             Box(Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(ink.copy(alpha = .1f)), Alignment.Center) {

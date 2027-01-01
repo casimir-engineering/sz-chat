@@ -331,6 +331,11 @@ impl State {
         let in_chat = matches!(subscription.view, ViewKind::Conversation | ViewKind::ConversationPreview | ViewKind::GroupConversation);
         if in_chat && client.is_chat_app() {
             places_shown(&mut data);
+            if client.audience.has(chats::CAPABILITY) && !self.removed_computer() {
+                if let Some(id) = subscription.conversation_id.as_deref() {
+                    chats::local::shown(self, id, subscription.view == ViewKind::GroupConversation, &mut data);
+                }
+            }
         }
         if self.devices.missing_seen.take() {
             self.schedule_sync_capture(); // a file moved or deleted here: our other devices hear it is gone

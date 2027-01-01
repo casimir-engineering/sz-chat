@@ -75,6 +75,8 @@ internal fun signMeaning(item: JSONObject): String? = if (signOf(item) == null |
     item.optJSONObject("status")?.string("label").orEmpty().ifEmpty { item.string("status_label") }.ifEmpty { null }
 
 /** Whether it can't go out now. The words say what for. */
+internal fun waitingToSend(item: JSONObject) = signOf(item) == Sign.WAITING
+
 private fun waits(item: JSONObject) = outcome(item) in setOf("queued", "connecting") && !left(item) &&
     item.optJSONObject("status")?.string("label") != "Queued"
 

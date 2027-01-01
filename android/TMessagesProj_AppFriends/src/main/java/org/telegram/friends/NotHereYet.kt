@@ -54,13 +54,13 @@ internal fun EmptyPlace(name: String, moving: Boolean, label: String, again: Str
 /** The place of a photo or video, as large as that will be. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ComingPicture(coming: JSONObject, again: JSONObject?, load: () -> Unit, menu: () -> Unit) {
+internal fun ComingPicture(coming: JSONObject, again: JSONObject?, doubleTap: (() -> Unit)?, load: () -> Unit, menu: () -> Unit) {
     val video = coming.string("kind") == "video"
     val shown = MessagePicture("", coming.optInt("width"), coming.optInt("height")).let { if (it.width > 0 && it.height > 0) it else MessagePicture("", 320, 320) }
     EmptyPlace(if (video) "Video" else "Photo", coming.string("state") == "waiting", coming.string("label"), again?.string("label").orEmpty(),
         Modifier.padding(top = 2.dp, bottom = 3.dp).then(pictureSize(shown)).clip(RoundedCornerShape(10.dp))
             .combinedClickable(onClickLabel = again?.string("label"), onLongClickLabel = "Message options",
-                onLongClick = menu, onClick = if (again == null) ({}) else load), video)
+                onLongClick = menu, onDoubleClick = doubleTap, onClick = if (again == null) ({}) else load), video)
 }
 
 /** Below the beginning of a long text: whether the rest still comes. */

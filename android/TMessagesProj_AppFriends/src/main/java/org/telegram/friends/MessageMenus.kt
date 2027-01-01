@@ -45,20 +45,23 @@ internal fun ActionMenu(
     action: (JSONObject) -> Unit,
     more: () -> Unit,
     info: (() -> Unit)?,
-    react: ((String) -> Unit)? = null,
+    react: ReactTo? = null,
     delete: (() -> Unit)? = null,
     select: (() -> Unit)? = null,
     extra: List<MenuChoice> = emptyList(),
     // What can be put on the message. Null: any emoji.
-    reactions: List<String>? = null,
+    reactions: ReactionChoices = ReactionChoices(),
     // The place in the message that was held.
     place: MessagePlace? = null,
 ) {
     var part by remember { mutableStateOf<String?>(null) }
     part?.let { CopyPart(it) { part = null } }
-    var picking by remember { mutableStateOf(false) }
-    if (picking && react != null) ReactionPicker(reactions, { picking = false }, react)
+    var picking by remember { mutableStateOf<ReactionChoices?>(null) }
+    picking?.let { options ->
+        if (react != null) ReactionPicker(item, options, { picking = null }) { react(it, options.local) }
+    }
     if (!expanded) return
+    val offeredReactions = remember { reactions }
     val context = LocalContext.current
     val words = copyText(item)
     // What runs out while the menu is open stays in it, so that nothing moves under the finger. A tap then says so.
@@ -69,7 +72,10 @@ internal fun ActionMenu(
         onDismissRequest = close,
         properties = PopupProperties(focusable = true),
     ) {
-        if (react != null) QuickReactions(item, reactions, { close(); picking = true }) { close(); react(it) }
+        if (react != null) QuickReactions(item, offeredReactions, { picking = offeredReactions; close() }) {
+            close()
+            react(it, offeredReactions.local)
+        }
         // What the sign under the message stands for.
         signMeaning(item)?.let { Text(it.asKnownLabel(), Modifier.padding(horizontal = Sizes.menuSide, vertical = 6.dp), style = Texts.rowDetail, color = Tones.textGray.now) }
         if (place != null) {

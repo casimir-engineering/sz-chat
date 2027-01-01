@@ -345,15 +345,22 @@ internal class AgentHands(
         throw ToolFailure("The folders couldn’t be changed.")
     }
 
-    private suspend fun items(chat: String): List<JSONObject> =
-        if (group(chat)) snapshotOf("group_conversation", JSONObject().put("group_id", chat.removePrefix("group:")), assistant = true)?.let(::groupBubbles).orEmpty().asReversed()
-        else snapshotOf("conversation_preview", JSONObject().put("conversation_id", chat), assistant = true)?.entries("items").orEmpty()
+    private suspend fun chatSnapshot(chat: String): JSONObject? =
+        if (group(chat)) snapshotOf("group_conversation", JSONObject().put("group_id", chat.removePrefix("group:")), assistant = true)
+        else snapshotOf("conversation_preview", JSONObject().put("conversation_id", chat), assistant = true)
+
+    private fun items(chat: String, snapshot: JSONObject?): List<JSONObject> =
+        if (group(chat)) snapshot?.let(::groupBubbles).orEmpty().asReversed() else snapshot?.entries("items").orEmpty()
+
+    private suspend fun items(chat: String) = items(chat, chatSnapshot(chat))
+
+    private fun findMessage(items: List<JSONObject>, id: String) = items.firstOrNull { it.string("item_id") == id }
+        ?: throw ToolFailure("This message isn’t among the latest of its chat, so it can’t be changed from here. Offer to open the chat.")
 
     private suspend fun item(ref: String): Pair<String, JSONObject> {
         val (chat, id) = refs.messageOf(ref)
         row(chat)
-        return chat to (items(chat).firstOrNull { it.string("item_id") == id }
-            ?: throw ToolFailure("This message isn’t among the latest of its chat, so it can’t be changed from here. Offer to open the chat."))
+        return chat to findMessage(items(chat), id)
     }
 
     private fun short(text: String, most: Int = 60) = text.replace(Regex("\\s+"), " ").trim().let { if (it.length <= most) it else it.take(most).trimEnd() + "…" }
@@ -1095,12 +1102,22 @@ internal class AgentHands(
     }
 
     private suspend fun react(given: Map<String, Any>): Prepared {
-        val (chat, item) = item(given.text("message")!!)
+        val (chat, id) = refs.messageOf(given.text("message")!!)
+        row(chat)
+        val snapshot = chatSnapshot(chat)
+        val item = findMessage(items(chat, snapshot), id)
+        if (!canReactTo(item)) throw ToolFailure("This message can’t take a reaction.")
         val emoji = given.text("emoji").orEmpty()
+        val choices = reactionsIn(chat, snapshot)
+        val local = choices.local
+        if (emoji.isNotEmpty() && choices.allowed?.contains(emoji) == false) throw ToolFailure("This emoji isn’t available in this chat.")
         val said = short(covered(item).ifBlank { "a file" })
-        return Prepared(if (emoji.isEmpty()) "Take back your reaction?" else "React with $emoji?", "${title(chat)}: $said", if (emoji.isEmpty()) "Take back" else "React", always = lasting(chat), to = listOf(chat)) {
-            assistantCall("react", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")).put("emoji", emoji))
-            done(if (emoji.isEmpty()) "Took back your reaction in ${quoted(chat)}" else "$emoji on “$said” in ${quoted(chat)}")
+        val where = if (local) " · Only on this device" else ""
+        return Prepared(if (emoji.isEmpty()) "Take back your reaction?" else "React with $emoji?", "${title(chat)}: $said$where", if (emoji.isEmpty()) "Take back" else "React", always = lasting(chat), to = listOf(chat)) {
+            assistantCall("react", JSONObject().put("conversation_id", chat).put("item_id", id).put("emoji", emoji).apply {
+                if (local) put("local", true)
+            })
+            done(if (emoji.isEmpty()) "Took back your reaction in ${quoted(chat)}$where" else "$emoji on “$said” in ${quoted(chat)}$where")
         }
     }
 

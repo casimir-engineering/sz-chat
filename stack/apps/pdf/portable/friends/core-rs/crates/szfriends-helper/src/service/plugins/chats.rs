@@ -17,6 +17,8 @@ use szfriends_core::store::changes::What;
 use szfriends_core::store::sync_history;
 use szfriends_core::sync::Kind;
 
+pub(in crate::service) mod local;
+
 pub(in crate::service) const CAPABILITY: &str = "chats.linked";
 pub(super) const REQUEST: &str = "request:";
 /// Chats a list shows at first, and with every "earlier".
@@ -1358,6 +1360,15 @@ pub(in crate::service) fn intent(state: &mut State, client: u64, kind: &str, req
     if kind == shelf::INTENT {
         let shown = state.clients.get(&client).is_some_and(|c| c.is_chat_app()) && !state.removed_computer();
         return Some(if shown { shelf::answer(state, client, &id.to_owned(), req) } else { Err(IntentError::new("not_allowed")) });
+    }
+    if kind == "react" && req["local"] != Value::Null && req["local"] != false {
+        if req["local"] != true || !state.clients.get(&client).is_some_and(|c| c.is_chat_app() && c.audience.has(CAPABILITY))
+            || state.removed_computer()
+        {
+            return Some(Err(IntentError::new("not_allowed")));
+        }
+        // An action chosen as private must never fall through to a send, even after a change of capability.
+        return Some(local::change(state, id, req));
     }
     let new = ["conversation_members", "react", "recall_message", "edit_message", "delete_message_here", "set_muted", "mark_read", "resolve_card", "load_item"];
     if kind == "person" && !is_linked(id) {

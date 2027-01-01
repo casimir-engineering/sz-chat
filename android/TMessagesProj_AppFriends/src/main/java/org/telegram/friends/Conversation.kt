@@ -142,6 +142,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     // The chat says what can be done in it. Writing, files and quotes always work in the person's own chats.
     val linked = isLinkedRef(id)
     val features = remember(writing) { writing?.optJSONArray("features")?.let { writing.strings("features").toSet() }.orEmpty() }
+    val reactions = remember(id, data) { reactionsIn(id, data) }
     val showPerson = LocalShowPerson.current
     val compare = LocalCompare.current
     val tapCard = rememberCardTaps(id) { error = it }
@@ -309,9 +310,9 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                     ({ showPerson(PersonRef(id, member, item.string("sender"), item.optJSONObject("sender_avatar"))) })
                                 },
                                 onCard = if (data == null) null else ({ tapCard(item, it) }),
-                                choices = reactionsIn(id, data),
-                                onReact = if (!can("react") || data == null) null else { emoji ->
-                                    run("react", JSONObject().put("item_id", item.string("item_id")).put("emoji", emoji), "Couldn’t react. Try again.")
+                                choices = reactions,
+                                onReact = if (!can("react") || data == null || !canReactTo(item)) null else { emoji, local ->
+                                    run("react", JSONObject().put("item_id", item.string("item_id")).put("emoji", emoji).apply { if (local) put("local", true) }, "Couldn’t react. Try again.")
                                 },
                                 onDelete = if (data == null || !canDeleteHere(item)) null else ({ deleting = setOf(item.string("item_id")) }),
                                 onSelect = if (data == null) null else ({

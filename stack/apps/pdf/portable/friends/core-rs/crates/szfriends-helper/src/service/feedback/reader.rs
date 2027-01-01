@@ -167,6 +167,13 @@ pub(super) struct Content {
     pub gone: Option<(String, bool)>,
 }
 
+impl Content {
+    pub(super) fn about(&self) -> Option<&str> {
+        if self.info["post"]["reactions"].is_object() { Some("react") }
+        else { self.mark.as_ref().map(|m| m.about.as_str()) }
+    }
+}
+
 enum Done {
     Answer(Http11),
     Item(Option<Content>),
@@ -241,7 +248,7 @@ pub(super) fn unpack(
     }
     let empty = text.trim().is_empty() && image.is_none();
     let gone = writer.filter(|_| empty).and_then(|_| change::told_gone(&content));
-    if empty && gone.is_none() {
+    if empty && gone.is_none() && !(writer.is_some() && bytes.is_empty() && super::reaction::read(&content, &mut info)) {
         return None;
     }
     let replaces = change::replaced(&content);
@@ -787,7 +794,7 @@ impl State {
                     c.image,
                     c.writer,
                     c.mark.as_ref().map(|m| m.done),
-                    c.mark.as_ref().map(|m| &m.about)
+                    c.about()
                 ],
             ),
             None => db.execute(

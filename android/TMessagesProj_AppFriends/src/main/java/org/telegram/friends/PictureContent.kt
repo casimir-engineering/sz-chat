@@ -136,7 +136,7 @@ internal fun pictureSize(shown: MessagePicture): Modifier {
  *  long press shows the [menu]. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun PictureContent(item: JSONObject, shown: MessagePicture, open: (() -> Unit)?, menu: () -> Unit) {
+internal fun PictureContent(item: JSONObject, shown: MessagePicture, open: (() -> Unit)?, doubleTap: (() -> Unit)?, menu: () -> Unit) {
     val picture = rememberPicture(shown.path)
     val video = isVideo(item)
     val progress = item.optJSONObject("progress")
@@ -145,7 +145,7 @@ internal fun PictureContent(item: JSONObject, shown: MessagePicture, open: (() -
     Box(Modifier.padding(top = 2.dp, bottom = 3.dp).then(pictureSize(shown))
         .clip(RoundedCornerShape(10.dp)).background(LocalContentColor.current.copy(alpha = .08f))
         .combinedClickable(onClickLabel = if (open == null) null else if (waiting) (if (video) "Get this video" else "Get this photo") else "Open",
-            onLongClickLabel = "Message options", onLongClick = menu, onClick = open ?: {}),
+            onLongClickLabel = "Message options", onLongClick = menu, onDoubleClick = doubleTap, onClick = open ?: {}),
         contentAlignment = Alignment.Center) {
         if (picture != null) Image(picture, mediaName(item).ifBlank { if (isVideo(item)) "Video" else "Photo" }, Modifier.fillMaxSize(), ContentScale.Crop)
         if (waiting) ToLoad(item.optJSONObject("file")?.string("size_label").orEmpty())
