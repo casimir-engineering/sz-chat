@@ -80,7 +80,7 @@ pub(super) fn pass(state: &mut State) {
         }
         // Another of the person's devices asked for it: it is copied from there. Otherwise one that was
         // asked for before, here, deleted here to make room, or gone over there never comes again by itself.
-        let known = media::held(state.store.connection(), &app, id, "original");
+        let Ok(known) = media::read_held(state.store.connection(), &app, id, "original") else { continue };
         let sent = match &known {
             None => None,
             Some(held) if held.state.is_empty() && !held.transfer.is_empty() => Some(held.clone()),

@@ -1525,7 +1525,7 @@ fn on_item(state: &mut State, kind: &str, app: &App, thread: &str, row: &Row, it
                 thread: thread.to_owned(),
                 event: row.name().to_owned(),
             };
-            media::get(state, &want)?;
+            media::get(state, &want, false)?;
         }
         "cancel_transfer" if media.is_object() && !sent_here => {
             let media = media["id"].as_str().ok_or_else(|| IntentError::new("stale"))?.to_owned();
