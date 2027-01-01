@@ -581,6 +581,9 @@ void ChatWindow::State::manageFolders(const QStringList &with, const QString &on
 		connect(chats, &QListWidget::itemChanged, popup, ready);
 		ready();
 	}
+	const auto cancel = button(tr("Cancel"), u"cancelFolder"_q);
+	connect(cancel, &QPushButton::clicked, popup, &QDialog::reject);
+	footer->addWidget(cancel);
 	footer->addWidget(save);
 	box->addLayout(footer);
 	const auto drawPicture = [=, this] {
