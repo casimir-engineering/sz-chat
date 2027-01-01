@@ -40,6 +40,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImageIOHandler>
 #include <QImageReader>
 #include <QLabel>
 #include <QPlainTextEdit>
@@ -213,7 +214,7 @@ bool nativeOnly(const QByteArray &bytes) {
 }
 #endif
 
-QImage decode(QByteArray &bytes) {
+QImage decode(QByteArray &bytes, QSize jpegBox = {}) {
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
 	if (nativeOnly(bytes)) return native(bytes, 1600, true);
 #endif
@@ -234,8 +235,18 @@ QImage decode(QByteArray &bytes) {
 	if (!fits(size)) {
 		return {};
 	}
-	if (size.width() > 1600 || size.height() > 1200) {
-		reader.setScaledSize(size.scaled(1600, 1200, Qt::KeepAspectRatio));
+	auto limit = QSize(1600, 1200);
+	const auto fitJpeg = !png && !gif && !jpegBox.isEmpty();
+	if (fitJpeg) {
+		// The JPEG reader scales before applying the EXIF orientation.
+		if (reader.transformation().testFlag(QImageIOHandler::TransformationRotate90)) {
+			jpegBox.transpose();
+		}
+		limit = limit.boundedTo(jpegBox);
+	}
+	if (size.width() > limit.width() || size.height() > limit.height()) {
+		const auto scaled = size.scaled(limit, Qt::KeepAspectRatio);
+		reader.setScaledSize(fitJpeg ? scaled.expandedTo({ 1, 1 }) : scaled);
 	}
 	const auto image = reader.read();
 	return fits(image.size()) ? usual(image) : QImage();
@@ -724,7 +735,10 @@ QPixmap thumbnail(const QString &path, QSize box, bool fill) {
 		.arg(info.size()).arg(info.lastModified().toMSecsSinceEpoch()).arg(path);
 	auto result = QPixmap();
 	if (QPixmapCache::find(key, &result)) return result;
-	auto image = picture(path);
+	auto bytes = readPrivate(path, kImageBytes);
+	if (bytes.isEmpty()) return {};
+	// Fit thumbnails can use their display bounds during JPEG decode.
+	auto image = decode(bytes, fill ? QSize() : box);
 	if (image.isNull()) return {};
 	if (fill) {
 		image = image.scaled(box, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
