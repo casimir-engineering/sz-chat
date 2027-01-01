@@ -1,0 +1,170 @@
+{
+  "qt": [
+    {
+      "path": "desktop/SZChat/ChatAgentMessages.cpp",
+      "strategy": "copy",
+      "linux_baseline_sha256": "a10017ac70ee67bdb414ab08bf5696949d293b144799af2a7e5a473f999058ec",
+      "windows_104_reference_sha256": "83346c9c7ff5044a7ce77fccab306e075d4865765afaf002dc59a725e7196326",
+      "result_sha256": "83346c9c7ff5044a7ce77fccab306e075d4865765afaf002dc59a725e7196326"
+    },
+    {
+      "path": "desktop/SZChat/ChatBubble.cpp",
+      "strategy": "copy",
+      "linux_baseline_sha256": "36375374e2f8fef118d6a6edc9dda58ae00a4fee1b37f82a99ed56bdcafe8680",
+      "windows_104_reference_sha256": "4e27dab4f3fed65476ee2cdcf286713831f3dfcc7207db97504a6d1ff2f79964",
+      "result_sha256": "4e27dab4f3fed65476ee2cdcf286713831f3dfcc7207db97504a6d1ff2f79964"
+    },
+    {
+      "path": "desktop/SZChat/ChatFeedback.cpp",
+      "strategy": "three-way",
+      "linux_baseline_sha256": "146d649c963e6097fb189328b05b6637b59eb2bdfd51a2189d569ea709582d0e",
+      "windows_104_reference_sha256": "ec2ec866f3e73e7ed95926d118e318b982bcfab77d41fde37e172c4a98830619",
+      "result_sha256": "1dba26696e1110994a0e299bd2000df8ea4d68fe5535e9621ece9be41da0d240"
+    },
+    {
+      "path": "desktop/SZChat/ChatItems.h",
+      "strategy": "copy",
+      "linux_baseline_sha256": "89ba8b031ccd0adfdc529ce1bab89330430f7b903f02798f36621e64b67f359a",
+      "windows_104_reference_sha256": "2f4fc9f6fb8c2234b1ad3e019fc85a02704a760d86ef40165b0c48a7150480ed",
+      "result_sha256": "2f4fc9f6fb8c2234b1ad3e019fc85a02704a760d86ef40165b0c48a7150480ed"
+    },
+    {
+      "path": "desktop/SZChat/ChatMessages.cpp",
+      "strategy": "copy",
+      "linux_baseline_sha256": "dedccee0066e7b18077f81c717836b9d7728d7b9ad42aaaadd62a42f6d68e805",
+      "windows_104_reference_sha256": "0f57b1f11427bbb26aa494b9d615ea4c6a8f7df30611f0c0bc1367c8672b0b56",
+      "result_sha256": "0f57b1f11427bbb26aa494b9d615ea4c6a8f7df30611f0c0bc1367c8672b0b56"
+    },
+    {
+      "path": "desktop/SZChat/ChatStyle.cpp",
+      "strategy": "three-way",
+      "linux_baseline_sha256": "db39d8897b04b6b51e38402c4d012f784aba2e40419eef66b7a5b86b595fe4ae",
+      "windows_104_reference_sha256": "9acbd0c5a5027cba24d306cfa104cf2a7a798d3a256ed469e7be6a99d6795263",
+      "result_sha256": "c66a3a467ea4cc80c397c31de7a6d73bd850af60f6f906003c9074653ef5949e"
+    },
+    {
+      "path": "desktop/SZChat/ChatThread.cpp",
+      "strategy": "copy",
+      "linux_baseline_sha256": "33f0f148acab13c4015fc5a0742e968735a619738d71ca051066057c81583cdd",
+      "windows_104_reference_sha256": "9dafaf3100de1da04f812b936cc9b93ec47abb2d70e3c7e264a0a65befd71996",
+      "result_sha256": "9dafaf3100de1da04f812b936cc9b93ec47abb2d70e3c7e264a0a65befd71996"
+    },
+    {
+      "path": "desktop/SZChat/ChatWindowState.h",
+      "strategy": "copy",
+      "linux_baseline_sha256": "d7f1af815b1c25e2422a5fee46217b476b13e457229bb52dd411885cd6a27d60",
+      "windows_104_reference_sha256": "4f3f022385360fe4a3e1787866fe31dd6268846772a374eea4f0e149fb972a92",
+      "result_sha256": "4f3f022385360fe4a3e1787866fe31dd6268846772a374eea4f0e149fb972a92"
+    }
+  ],
+  "core": [
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-core/src/presentation/linked.rs",
+      "linux_baseline_sha256": "e591e91050ff88f1657d9a2b8a4eaf4018a10479c69e02de81c6a04e78da4fe2",
+      "reference_sha256": "3bffa05b2dc6e279a4a70bea7e4b76d6f5ef49ab30bcfdff126217f82a66ac31"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-core/src/store/often.rs",
+      "linux_baseline_sha256": "e94228e80a74fd64686c123d9d03e99169ba3abbc29d8e0a93cc97e81c7506c5",
+      "reference_sha256": "516d0791978ccd2ac4cb27abd94b3cfd628ce06aaa6001d37f2ddcb59a6a751d"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-core/src/store/sync_log.rs",
+      "linux_baseline_sha256": "fa5e530c2fcdb2dd60b73d2cc46717c9da057aac49314a9a7353071aab3fafa3",
+      "reference_sha256": "a8bb5d5c2ea3577ee24ad414440b398b5d31fc0be8f130e7dc2037c2ff2fbc65"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/feedback.rs",
+      "linux_baseline_sha256": "e0829457ca1ebd9777be0491537001b786fbb0f9281edd88132a09b77edb7da3",
+      "reference_sha256": "296897a5f9aa0191875deb6e14bc947fb3b8f59e67317d06588c3f533b09b8db"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/feedback/chat.rs",
+      "linux_baseline_sha256": "eeed845d5ef555bd174831445d9dbf90600b1c3031c878a756d0831df732b7a9",
+      "reference_sha256": "98bb829e54416a4e6e46f43aa3b3b9aa344a90d6e9f30a51188bbbe2a3d1b415"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/feedback/done.rs",
+      "linux_baseline_sha256": "d492dcb3f53512c7b1b93a7041a016f584deca8bb7fe420dabb5a32156d462ab",
+      "reference_sha256": "6edc0a1c00831bc59d7a5843ca9247bdd504100e6f61973f661f2243cb8e5020"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/feedback/post.rs",
+      "linux_baseline_sha256": "908360a054da81bc2a015b2d82ea58b1bd453d2903401b5db247ff64caa6f1f3",
+      "reference_sha256": "e36d8425ce8562205ba9d54d06970dd61fd99a3b5dd3ed5e74f1a5d301b3c4fb"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/feedback/reaction.rs",
+      "linux_baseline_sha256": null,
+      "reference_sha256": "0eb15ea72f00d5d6e3aae2da46d5caa62977c2e0411c3ce020b2bee9fd5b673c"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/feedback/reader.rs",
+      "linux_baseline_sha256": "9a270eb0febcc1267fb43ea013c78cc74e1466da3ec4948672c768a99b798dc5",
+      "reference_sha256": "c755bf78657d9f0de0835e9cd0c544d578a957a5926dfabcdf1b77d31c39e6fd"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/feedback/send.rs",
+      "linux_baseline_sha256": "27d52288d3c89da2b7f9cf12ad955e77f8c4304d92ab76d949b22b1ea58676ac",
+      "reference_sha256": "bad05088467eefa5f2c2eeafd1cf28725066e60184b41eb43b5a45f45892654a"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/mailbox/mod.rs",
+      "linux_baseline_sha256": "af0fe7b1eb7578c62548dfba4b55cebe97d52bfd1a4e06eaf1468d545a0b3e83",
+      "reference_sha256": "78c5895f4eb5cc3e68da1b85b93cf898415676c745a0949303648ca8ef5158b1"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/mailbox/wake.rs",
+      "linux_baseline_sha256": "72bb18330511443742424ebb52a1175cc7d88431a1de063a9b374f58f02c1964",
+      "reference_sha256": "6519b2e75bc45188f2763035c42e41fa630b88aa0d85fdc52a6a91cb0cf81ab0"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/mod.rs",
+      "linux_baseline_sha256": "a0ce59512dca52f7b077d499d92bcb6a3582736efb95cb55da87da3908fe640a",
+      "reference_sha256": "d8d8dac33b5efea944927cdad81e0bf984a487746b48341aca4e930f96b3f3fe"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/nearby/last_known.rs",
+      "linux_baseline_sha256": "730de7cd2263439360570a51e7342b0175d4c7c5c16db34458b0d9d5374d18e7",
+      "reference_sha256": "2ac958a29bae852f55714318a36d577f320ab3ffd9ba5ff6ed4cde9d660841a8"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/chats.rs",
+      "linux_baseline_sha256": "395917870589243381125acaaaa15395fb09ef7dc5b00dc8712b9629a5772134",
+      "reference_sha256": "072dc743d899b1d6fd362caeb1f1dd6b8d37707f030fa00d525dce09d1de58d8"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/plugins/chats/local.rs",
+      "linux_baseline_sha256": null,
+      "reference_sha256": "f9401c00f15155814dec90eb341f5d779d6eb8c90a515c632b98def5f538a9c8"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/routes/status.rs",
+      "linux_baseline_sha256": "88cfd3712828e1fe0ac6efd23d1e8e53a428e005ef334f34cf83d20b436fa447",
+      "reference_sha256": "72805f7699b9f6072fa0de02b602dd318e61cff433cfc604bf56828d92976c29"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/state.rs",
+      "linux_baseline_sha256": "f38d6fbff78b89efab24f532a05570a7f68d0c084949a2d1488188d3b92ef3d5",
+      "reference_sha256": "ab93a6375af7ef7bfe5df465e9e4170b86067155d5888aac6bd090e7f15696d3"
+    },
+    {
+      "path": "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/views.rs",
+      "linux_baseline_sha256": "4982057e814668a226b4f1607043ebd47cd01c3534a3536ab0864ebfd5187058",
+      "reference_sha256": "04681318f6577983fa467d50cb5371a9d868c1c12cb41c2e934e569961c03201"
+    }
+  ],
+  "core_projection": {
+    "roots": [
+      "crates",
+      "vendor"
+    ],
+    "excluded_path_components": [
+      "tests",
+      "benches",
+      "examples"
+    ],
+    "linux_baseline_sha256": "1a44debbd8677065dbf8288513a240872c427c7697119939ca82f28d17017f9f",
+    "reviewed_target_sha256": "a14c39db273c9fece36cadea66d729cca1273651935fbb87f45d6f87931014c8"
+  }
+}

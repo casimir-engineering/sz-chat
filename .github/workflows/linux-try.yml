@@ -10,87 +10,128 @@ concurrency:
   group: linux-try
   cancel-in-progress: true
 jobs:
-  try:
+  parity:
     if: github.repository == 'casimir-engineering/sz-chat'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    runs-on: ubuntu-22.04
+    timeout-minutes: 70
+    env:
+      BASELINE_RUN: "52472779670"
+      BASELINE_SHA: dee2e057ede1019f929d2a822a9187d2f9ac9b9d8f265bc44b0db3082de7cd33
+      CANDIDATE_RUN: "53187660299"
+      CANDIDATE_COMMIT: 17c87a143228b68a4b46027dd94c76c93a760e4b
+      CANDIDATE_SHA: 3802d722f28d05a8108f939beab187d0d19a9bfe032c94c74d5eea9d42305ce6
+      TRIAL: desktop/SZChat/linux/try/parity
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { persist-credentials: false }
-      - name: Acquire and verify archived package
-        id: archive
+        with: { persist-credentials: false, fetch-depth: 3 }
+      - name: Stage the two pinned packages
+        id: inputs
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           umask 077
-          work=$(mktemp -d "$RUNNER_TEMP/sz-linux.XXXXXXXX")
-          package_dir="$work/linux-1/package"
-          mkdir -p "$package_dir"
-          if ! gh run download 52472779670 --repo casimir-engineering/sz-chat --name package --dir "$package_dir" >/dev/null 2>&1; then
-            printf '%s\n' 'Archived package acquisition failed.'
+          work=$(mktemp -d "$RUNNER_TEMP/sz-linux-parity.XXXXXXXX")
+          mkdir -m 700 "$work/old" "$work/new" "$work/inputs"
+          if ! gh run view "$CANDIDATE_RUN" --repo casimir-engineering/sz-chat \
+              --json databaseId,headSha,headBranch,workflowName,status,conclusion,event \
+              > "$work/run.json" 2>/dev/null ||
+              ! jq -e --arg run "$CANDIDATE_RUN" --arg commit "$CANDIDATE_COMMIT" \
+                '.databaseId == ($run | tonumber) and .headSha == $commit and .headBranch == "linux-port"
+                 and .workflowName == "Linux" and .status == "completed" and .conclusion == "success" and .event == "push"' \
+                "$work/run.json" >/dev/null 2>&1 ||
+              ! gh run download "$BASELINE_RUN" --repo casimir-engineering/sz-chat --name package --dir "$work/old" >/dev/null 2>&1 ||
+              ! gh run download "$CANDIDATE_RUN" --repo casimir-engineering/sz-chat --name package --dir "$work/new" >/dev/null 2>&1; then
+            printf '%s\n' 'Could not acquire the fixed Linux packages.'
             exit 1
           fi
-          package="$package_dir/SZChat-linux-x64.AppImage"
-          digest=dee2e057ede1019f929d2a822a9187d2f9ac9b9d8f265bc44b0db3082de7cd33
-          if [[ ! -f "$package" || -L "$package" ]] ||
-              ! printf '%s  %s\n' "$digest" "$package" | sha256sum --strict --check --status; then
-            printf '%s\n' 'Archived package digest check failed.'
+          old="$work/old/SZChat-linux-x64.AppImage"
+          new="$work/new/SZChat-linux-x64.AppImage"
+          if [[ ! -f "$old" || -L "$old" || ! -f "$new" || -L "$new" ]] ||
+              ! printf '%s  %s\n%s  %s\n' "$BASELINE_SHA" "$old" "$CANDIDATE_SHA" "$new" |
+                sha256sum --strict --check --status; then
+            printf '%s\n' 'Fixed Linux package digests did not match.'
             exit 1
           fi
-          if ! chmod 0444 "$package" 2>/dev/null; then
-            printf '%s\n' 'Archived package bind preparation failed.'
-            exit 1
-          fi
+          install -m 0444 "$old" "$work/inputs/archive.AppImage"
+          install -m 0444 "$new" "$work/inputs/candidate.AppImage"
+          install -m 0444 desktop/SZChat/linux/try/offline/smoke.py "$work/inputs/"
+          install -m 0444 "$TRIAL/upgrade.py" "$work/inputs/"
+          git worktree add --detach "$work/source" "$CANDIDATE_COMMIT" >/dev/null 2>&1
           printf 'work=%s\n' "$work" >> "$GITHUB_OUTPUT"
-          printf '%s\n' 'Archived Linux build 99 package hash verified.'
-      - name: Prepare Ubuntu 22.04 amd64 image
+          printf '%s\n' 'Fixed build 99 and build 100 artifacts verified.'
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
+        with: { version: "6.8.3", arch: linux_gcc_64, modules: qtimageformats qtpdf, cache: true }
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: ffmpeg
+        with:
+          path: ffmpeg
+          key: ffmpeg-${{ hashFiles('desktop/SZChat/linux/ffmpeg.sh') }}
+      - name: Prepare the private Qt fixture and offline image
         env:
-          WORK: ${{ steps.archive.outputs.work }}
-        shell: bash
-        run: |
-          docker=(docker --host unix:///var/run/docker.sock)
-          recipe=desktop/SZChat/linux/try/offline/Dockerfile
-          image_tag=sz-chat-offline-trial:ubuntu-22.04
-          if ! "${docker[@]}" pull --platform=linux/amd64 ubuntu:22.04 >/dev/null 2>&1 ||
-              ! base=$("${docker[@]}" image inspect --format '{{index .RepoDigests 0}}' ubuntu:22.04 2>/dev/null) ||
-              [[ ! "${base##*@}" =~ ^sha256:[0-9a-f]{64}$ ]] ||
-              ! "${docker[@]}" build --platform=linux/amd64 --build-arg "BASE_IMAGE=$base" \
-                  --tag "$image_tag" - < "$recipe" >/dev/null 2>&1 ||
-              ! image=$("${docker[@]}" image inspect --format '{{.Id}}' "$image_tag" 2>/dev/null) ||
-              [[ ! "$image" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            printf '%s\n' 'Ubuntu 22.04 amd64 image preparation failed.'
-            exit 1
-          fi
-          printf '%s\n' "$image" > "$WORK/image-id"
-          printf '%s\n' 'Ubuntu 22.04 amd64 image prepared.'
-      - name: Verify extracted app offline
-        env:
-          WORK: ${{ steps.archive.outputs.work }}
+          WORK: ${{ steps.inputs.outputs.work }}
+          FFMPEG_RESTORED: ${{ steps.ffmpeg.outputs.cache-hit }}
         shell: bash
         run: |
           umask 077
-          private="$WORK/test/app/isolated"
-          source=desktop/SZChat/linux/try/offline
-          mkdir -p "$private"
-          if ! install -m 0600 "$source/launch.sh" "$private/" 2>/dev/null ||
-              ! install -m 0444 "$source/smoke.py" "$private/" 2>/dev/null ||
-              ! image=$(cat "$WORK/image-id" 2>/dev/null) ||
+          ffmpeg="$GITHUB_WORKSPACE/ffmpeg"
+          prepare() {
+            python3 -IB "$TRIAL/stage-fixture.py" "$WORK/source" "$CANDIDATE_COMMIT" 100 &&
+            sudo apt-get -q update &&
+            sudo apt-get -qy install ca-certificates curl gnupg &&
+            curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc >/dev/null
+          }
+          if ! prepare > "$WORK/prepare.log" 2>&1; then
+            printf '%s\n' 'Private fixture source or toolchain preparation failed.'
+            exit 1
+          fi
+          build_fixture() {
+            printf '%s\n' 'deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main' |
+                sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null &&
+            sudo apt-get -q update &&
+            sudo apt-get -qy install clang-18 g++-12 ninja-build libssl-dev libtesseract-dev libwebrtc-audio-processing-dev \
+                libgl-dev libxkbcommon-x11-0 libxkbcommon-dev libegl-dev libvulkan-dev \
+                libxcb-{cursor0,icccm4,image0,keysyms1,render-util0,xinerama0,xkb1,shape0,randr0} &&
+            ( [[ "$FFMPEG_RESTORED" == true ]] ||
+                "$WORK/source/desktop/SZChat/linux/ffmpeg.sh" "$ffmpeg" ) &&
+            CC=clang-18 CXX=clang++-18 cmake -S "$WORK/source/desktop" -B "$WORK/out" -G Ninja \
+                -DSZCHAT_DESKTOP=ON -DCMAKE_BUILD_TYPE=Release -DSZCHAT_HELPER_READY=ON \
+                -DCMAKE_CXX_SCAN_FOR_MODULES=OFF -DSZCHAT_FFMPEG="$ffmpeg" &&
+            cmake --build "$WORK/out" --target SZChatLinuxCancelTrial --parallel 3
+          }
+          if ! build_fixture >> "$WORK/prepare.log" 2>&1; then
+            printf '%s\n' 'The private Qt fixture did not compile.'
+            exit 1
+          fi
+          docker=(docker --host unix:///var/run/docker.sock)
+          image_tag=sz-chat-offline-parity:ubuntu-22.04
+          if ! "${docker[@]}" pull --platform=linux/amd64 ubuntu:22.04 >> "$WORK/prepare.log" 2>&1 ||
+              ! base=$("${docker[@]}" image inspect --format '{{index .RepoDigests 0}}' ubuntu:22.04 2>> "$WORK/prepare.log") ||
+              [[ ! "${base##*@}" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+              ! "${docker[@]}" build --platform=linux/amd64 --build-arg "BASE_IMAGE=$base" --tag "$image_tag" - \
+                  < desktop/SZChat/linux/try/offline/Dockerfile >> "$WORK/prepare.log" 2>&1 ||
+              ! image=$("${docker[@]}" image inspect --format '{{.Id}}' "$image_tag" 2>> "$WORK/prepare.log") ||
               [[ ! "$image" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            printf '%s\n' 'Offline smoke setup failed.'
+            printf '%s\n' 'The offline Ubuntu image could not be prepared.'
             exit 1
           fi
-          if ! output=$(bash "$private/launch.sh" /var/run/docker.sock "$image" 2>/dev/null); then
-            printf '%s\n' 'Offline Linux smoke failed.'
-            exit 1
-          fi
-          expected=$(printf '%s\n' \
-            'Archived Linux build 99 package hash verified.' \
-            'Extracted app window and bundled helper IPC are up.' \
-            'Restart restored the saved window size. Both runs exited with their helpers.')
-          if [[ "$output" != "$expected" ]]; then
-            printf '%s\n' 'Offline Linux smoke did not report all expected milestones.'
-            exit 1
-          fi
-          printf '%s\n' 'Extracted app window and bundled helper IPC verified offline.' \
-            'Restart restored the saved window size. Both runs exited with their helpers.'
+          printf '%s\n' "$image" > "$WORK/image-id"
+          install -m 0444 "$WORK/out/SZChatLinuxCancelTrial" "$WORK/inputs/cancel-fixture"
+          fixture=$(sha256sum "$WORK/inputs/cancel-fixture" | cut -d ' ' -f 1)
+          jq -n --arg run "$CANDIDATE_RUN" --arg commit "$CANDIDATE_COMMIT" \
+            --arg app "$CANDIDATE_SHA" --arg fixture "$fixture" \
+            '{candidate_run:($run|tonumber),candidate_commit:$commit,candidate_build:100,
+              candidate_sha256:$app,fixture_sha256:$fixture,
+              core_projection:"a14c39db273c9fece36cadea66d729cca1273651935fbb87f45d6f87931014c8",
+              chat_bubble_sha256:"4e27dab4f3fed65476ee2cdcf286713831f3dfcc7207db97504a6d1ff2f79964"}' \
+            > "$WORK/inputs/trial-pins.json"
+          chmod 0444 "$WORK/inputs/trial-pins.json"
+          sha256sum "$WORK/inputs/trial-pins.json" | cut -d ' ' -f 1 > "$WORK/pin-hash"
+          printf '%s\n' 'Private Qt fixture and local Ubuntu image prepared.'
+      - name: Verify the Linux upgrade and Qt Cancel offline
+        env:
+          WORK: ${{ steps.inputs.outputs.work }}
+        shell: bash
+        run: |
+          bash "$TRIAL/ci-check.sh" /var/run/docker.sock "$(cat "$WORK/image-id")" \
+            "$WORK/inputs" "$(cat "$WORK/pin-hash")" "$WORK/run.json"
