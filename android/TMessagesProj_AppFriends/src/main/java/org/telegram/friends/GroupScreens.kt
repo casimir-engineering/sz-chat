@@ -194,7 +194,10 @@ internal fun GroupInfo(id: String, groups: GroupFeed?, back: () -> Unit, deleted
             }
             failed?.let { Text(it, Modifier.padding(horizontal = 30.dp), color = MaterialTheme.colorScheme.error) }
             if (mutes) AlwaysSection(groupKey(id), hush, feed != null)
-            if (summary?.string("state") in setOf("active", "unavailable")) SharedMediaRow("group:$id", title)
+            if (summary?.string("state") in setOf("active", "unavailable")) {
+                ChatTagsRow("group:$id", feed != null)
+                SharedMediaRow("group:$id", title)
+            }
             val delete = { deleteChats(chat, deleted) }.takeIf { chat.any(::deletableChat) }
             if (feed != null && data != null) GroupPeopleActions(feed, data, delete) { adding = true }
             else if (delete != null) ContactSection { ContactRow("Delete chat", tint = MaterialTheme.colorScheme.error, onClick = delete) }

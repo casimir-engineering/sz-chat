@@ -77,6 +77,7 @@ impl State {
     }
 
     /// Something waits for this person: an outbox entry they may receive now, or a file asked again of them.
+    /// Keep the conservative empty-work check in `rest.rs` aware of these sources.
     pub(crate) fn has_deliverable(&self, person: &Person) -> bool {
         // An open call-capable chat can establish a normal Friends session
         // before the first message. No call information enters discovery.

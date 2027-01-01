@@ -35,7 +35,7 @@ import org.json.JSONObject
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: Boolean = false, marked: Boolean = false,
     draft: Draft? = null, checked: Boolean = false, options: (() -> Unit)? = null, badge: Boolean = true,
-    face: (() -> Unit)? = null, peek: (() -> Unit)? = null, open: () -> Unit) {
+    face: (() -> Unit)? = null, peek: (() -> Unit)? = null, tagMatch: String? = null, open: () -> Unit) {
     val touch = if (options == null) Modifier.clickable(onClick = open) else
         Modifier.combinedClickable(onClick = open, onLongClick = options, onLongClickLabel = "Select chat")
     val unread = row.optInt("unread_count")
@@ -65,6 +65,8 @@ internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: B
         if (typing != null) {
             TypingDots(Tones.chatAction.now, Modifier.align(Alignment.CenterVertically).padding(end = 3.dp))
             Text(typing, style = Texts.chatMessage, color = Tones.chatAction.now, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        } else if (tagMatch != null && row.isNull("waiting")) {
+            Text("Tag · $tagMatch", style = Texts.chatMessage, color = Tones.chatAction.now, maxLines = 1, overflow = TextOverflow.Ellipsis)
         } else if (draft != null && row.isNull("waiting")) {
             Text("Draft: ", style = Texts.chatMessage, color = Tones.chatDraft.now)
             Text(remember(draft.body) { previewWords(draft.body.take(300)) }.ifBlank { draft.files.firstOrNull()?.let(::fileLabel) ?: if (draft.pending.isNotEmpty()) "Pending message" else "Reply" },

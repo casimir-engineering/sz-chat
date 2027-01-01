@@ -89,12 +89,14 @@ object FriendsHost : SZFriends.Listener {
      * and in a guest (another app holds Friends here) `friends.guest` without Stay reachable, which is that app's.
      */
     private fun nativeBitchat() = app.packageName == "app.shenzhen.messenger" && FriendsHome.isolated(app)
+    private fun nativeChatTags() = app.packageName == "app.shenzhen.messenger" && FriendsHome.isolated(app)
 
     private fun capabilities(): List<String> {
         val guest = runCatching { SZFriends.role() == "guest" }.getOrDefault(false)
         if (FriendsHome.isolated(app)) {
             val isolated = (CAPABILITIES - "files.share") + listOf("files.private", "calls.direct", "calls.group", "calls.group.media", "groups", "chats.linked", "push.wake.v1", "feedback.v1", "translate.v1", "translate.v2", "translate.relay", "translate.arrive", "needs_you", "link_state", "chats.presence", "chats.seen", "groups.files", "groups.members", "groups.mention", "stickers", "files.auto", "storage.chats", "calls.history", "voice.text.v1", "chats.channels", "compare", "contacts.add", "chats.ai", "history_import", "edit.confirm")
-            return if (nativeBitchat()) isolated + "bitchat.public.v1" else isolated
+            val tags = if (nativeChatTags()) isolated + "chat.tags" else isolated
+            return if (nativeBitchat()) tags + "bitchat.public.v1" else tags
         }
         val locate = runCatching { com.shenzhen.friends.FriendsPlugin.showsFiles(app) }.getOrDefault(false)
         return CAPABILITIES.filter { !(guest && it == "background.reachable") } +
@@ -379,6 +381,10 @@ object FriendsHost : SZFriends.Listener {
     private suspend fun sendRequest(owner: String, kind: String, fields: JSONObject, native: Boolean,
                                     expectedConnection: Long? = null): Routed {
         if (kind.startsWith("bitchat_") && (!native || owner != HOST || expectedConnection == null || !nativeBitchat())) {
+            return Routed(error(null, "not_allowed", false), null)
+        }
+        if ((kind == "chat_tags" || kind == "chat_tags_apply") &&
+            (!native || owner != HOST || expectedConnection == null || !nativeChatTags())) {
             return Routed(error(null, "not_allowed", false), null)
         }
         if (kind.startsWith("call_") && (owner != HOST || !FriendsHome.isolated(app))) {

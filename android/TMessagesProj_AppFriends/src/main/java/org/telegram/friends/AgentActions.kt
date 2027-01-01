@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.util.Base64
+import app.shenzhen.friends.plugin.FriendsException
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -23,7 +24,7 @@ internal class AgentPage(val name: String, val chat: String? = null, val folder:
 
 /** What the app has open for the account in use. The screens keep it up to date. */
 internal class AgentApp(
-    val context: Context, val style: Appearance, val folders: FolderStore, val library: ChatLibrary,
+    val context: Context, val style: Appearance, val folders: FolderStore, val library: ChatLibrary, val tags: ChatTags?,
     /** The chats in the list, also those of linked apps and groups the person is invited to. Not feedback channels. */
     val chats: Map<String, JSONObject>, val open: (AgentPage) -> Unit, val feedback: (String) -> Unit,
 )
@@ -178,6 +179,7 @@ internal class AgentHands(
             "group_rename", "group_picture" -> "groups.change" in able
             "group_facts", "group_answer" -> "groups" in able
             "call" -> "calls.direct" in able
+            "chat_tags_change" -> session.app?.tags != null && FriendsHost.agreed("chat.tags")
             "device_name" -> "devices" in able
             else -> true
         }
@@ -450,6 +452,7 @@ internal class AgentHands(
         "web_page" -> look { webPage(given.text("address")!!) }
         "list_settings" -> look { settings() }
         "chat_facts" -> look { facts(given.chat()) }
+        "chat_tags_change" -> prepareTags(given)
         "group_facts" -> look { groupFacts(given.chat()) }
         "friend_requests" -> look { requests() }
         "check_update" -> look { update() }
@@ -1197,6 +1200,90 @@ internal class AgentHands(
                     put("name", title(chat)).put("members", JSONArray(people.map { if (it.optBoolean("self")) "the person" else if (blockedIn(chat, it.string("conversation_id"), chats, asked)) MEMBER else it.string("name").ifBlank { MEMBER } }))
                 } else put("note", "Names are missing because you may not read this chat.")
             }
+    }
+
+    private suspend fun prepareTags(given: Map<String, Any>): Prepared {
+        val chat = given.chat()
+        fun targetAllowed() = !isLinkedRef(chat) && !chat.startsWith("contact:") && !blocked(chat) &&
+            (clearly(listOf(chat)) || !blind && (named(chat) || chat in session.initial || chat in once.chats))
+        if (!targetAllowed()) {
+            throw ToolFailure("This chat isn’t available for tag changes in the Assistant.")
+        }
+        val action = given.text("action")!!
+        val tag = given.text("tag")
+        if (action == "clear" && tag != null || action != "clear" &&
+            (tag == null || !validGroupTitle(tag) || !standsIn(plain(words), plain(tag)))) {
+            throw ToolFailure("Use the exact tag the person named, or clear without a tag name.")
+        }
+
+        val owner = agent
+        val store = app.tags ?: throw ToolFailure("Tags are unavailable now.")
+        val connection = FriendsHost.connectionGeneration.value
+        val targetTitle = quoted(chat)
+        fun checkScope() {
+            if (session.account.isBlank() || owner != session.active || Ability.SORT in off || AppLock.locked ||
+                app.tags !== store || !FriendsHost.agreed("chat.tags") || !targetAllowed() ||
+                FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id") != session.account ||
+                FriendsHost.connectionGeneration.value != connection ||
+                chat !in app.chats || blocked(chat) || quoted(chat) != targetTitle) {
+                throw ToolFailure("The account, Assistant, or chat changed. Review the tag change again.")
+            }
+        }
+
+        checkScope()
+        // The native approval surface uses the same profile-local data as the manual Tags editor.
+        val snapshot = store.refresh()
+        checkScope()
+        val current = snapshot.tags.filter { chat in it.chats }
+        val match = snapshot.tags.firstOrNull { it.name == tag } ?: tag?.let { typed ->
+            // ASCII case is shared by Core's tag key and the native client. Keep other spellings exact.
+            if (typed.all { it.code < 128 }) snapshot.tags.singleOrNull {
+                it.name.all { char -> char.code < 128 } && it.name.equals(typed, ignoreCase = true)
+            } else null
+        }
+        val displayTag = match?.name ?: tag
+        val removals = when (action) {
+            "clear" -> current
+            "set" -> current.filter { it != match }
+            "remove" -> current.filter { it == match }
+            else -> emptyList()
+        }
+        val targets = JSONArray().put(chat)
+        val edits = buildList {
+            for (entry in removals) {
+                add(JSONObject().put("op", "remove").put("tag_id", entry.id).put("chat_ids", targets))
+            }
+            if ((action == "add" || action == "set") && (match == null || match !in current)) {
+                add(JSONObject().put("chat_ids", targets).apply {
+                    if (match == null) put("op", "create").put("name", tag)
+                    else put("op", "add").put("tag_id", match.id)
+                })
+            }
+        }
+        val title = when (action) {
+            "add" -> "Add the tag “$displayTag” to $targetTitle?"
+            "remove" -> "Remove the tag “$displayTag” from $targetTitle?"
+            "set" -> "Keep only the tag “$displayTag” on $targetTitle?"
+            else -> "Clear tags from $targetTitle?"
+        }
+        val removed = removals.joinToString { "“${it.name}”" }
+        val detail = when {
+            edits.isEmpty() -> "There are no changes to your tags."
+            removed.isNotEmpty() -> "Remove: $removed"
+            else -> "This changes your private tags."
+        }
+        return Prepared(title, detail, "Apply", always = false) {
+            checkScope()
+            if (edits.isEmpty()) return@Prepared done("No tags needed changing for $targetTitle")
+            if (edits.size > 64) throw ToolFailure("Open Tags in the chat to make this change.")
+            try {
+                store.apply(snapshot.revision, edits, ::checkScope)
+            } catch (error: FriendsException) {
+                if (error.code == "stale") throw ToolFailure("Tags changed. Review the tag change again.")
+                throw ToolFailure("Open Tags in the chat to complete this change.")
+            }
+            done("Updated tags for $targetTitle")
+        }
     }
 
     private suspend fun changeable(chat: String, what: String) {

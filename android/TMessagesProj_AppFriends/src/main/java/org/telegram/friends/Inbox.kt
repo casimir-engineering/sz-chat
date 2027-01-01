@@ -105,6 +105,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     }
     LaunchedEffect(app?.id) { if (app != null) history.edit(null) }
     val search = history.input
+    val tagHits = matchingTags(search, searchTagNames(ready, active && !search.isNullOrBlank()))
     LocalBar.current?.Hide(search != null)
     val index = library.state
     BackHandler(active && archive && search == null) { store.archive = false }
@@ -163,14 +164,14 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
             late = true
         }
     }
-    val lists = remember(combined, search, index, archive, folder, base, waiting, first, appIds) { HashMap<String?, List<JSONObject>>() }
+    val lists = remember(combined, search, index, archive, folder, base, waiting, first, appIds, tagHits) { HashMap<String?, List<JSONObject>>() }
     /** The chats of Chats, or of a linked app: while one tab follows the other, both are on screen. */
     fun rowsOf(app: PluginApp?) = lists.getOrPut(app?.id) {
         if (waiting) return@getOrPut emptyList()
         // A chat in a folder shows there only. One of an app stays in its tab unless the folder is in that tab too.
         val sorted = if (search != null || archive) emptySet() else base?.items.orEmpty()
             .filter { app == null || base?.tabOf(it, appIds) == app.id }.flatMapTo(mutableSetOf()) { it.chats }
-        val chats = index.rows(combined, search, archive).filter { row ->
+        val chats = index.rows(combined, search, archive, tagHits.keys).filter { row ->
             val ref = row.string("conversation_id")
             when {
                 app != null -> if (ref.startsWith("${appTab(app.id)}:")) incomingRequest(row) || ref !in sorted
@@ -578,6 +579,10 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 }, if (drag.key == id) Modifier.held(drag) else Modifier.animateItem()) {
                             DialogRow(row, Modifier.moves(id), pinned = id in index.pins, marked = id in index.reminders,
                                 draft = index.drafts[id],
+                                tagMatch = if (request || tagHits.isEmpty()) null else tagHits[chatRef(row)]?.takeUnless {
+                                    found(search.orEmpty(), row.string("title")) || foundWritten(search.orEmpty(), row.string("subtitle")) ||
+                                        foundWritten(search.orEmpty(), index.drafts[id]?.text.orEmpty())
+                                },
                                 checked = id in localIds, badge = app == null,
                                 // A request has nothing to show but itself. While chats are being selected, the picture selects too.
                                 face = if (localIds.isNotEmpty() || request) null else ({

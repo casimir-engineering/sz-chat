@@ -49,10 +49,10 @@ import java.util.Locale
 /** Somebody to write to. [chat] is the conversation with them, or empty while there is none, [app] the linked app they are
  * in, null for SZ Chat's own. [id] is what the app calls them. [asks]: they want to become a friend. */
 internal data class Contact(val chat: String, val name: String, val avatar: JSONObject?, val app: PluginApp?, val id: String = chat,
-    val asks: Boolean = false) {
+    val asks: Boolean = false, val tagRef: String = "") {
     val key get() = if (app == null) id else "${app.id}:$id"
     /** Where the profile of somebody without a chat is asked for. */
-    fun person() = PersonRef("app:${app?.id}:contacts", id, name, avatar)
+    fun person() = PersonRef("app:${app?.id}:contacts", id, name, avatar, tagRef = tagRef)
 }
 
 /** One letter of the list and the people under it. */
@@ -135,7 +135,7 @@ internal class AppContacts {
             found += rows
         } while (page.optBoolean("more") && rows.isNotEmpty())
         people = people + (app.id to found.distinctBy { it.string("id") }.map {
-            Contact(it.string("conversation_id"), it.string("name"), it.optJSONObject("avatar"), app, it.string("id"))
+            Contact(it.string("conversation_id"), it.string("name"), it.optJSONObject("avatar"), app, it.string("id"), tagRef = it.string("tag_ref"))
         })
         whole = if (found.any { !it.string("id").startsWith("chat:") }) whole + app.id else whole - app.id
         failed = failed - app.id
@@ -181,6 +181,7 @@ internal fun Contacts(list: JSONObject?, ready: Boolean, plugins: PluginStore, b
     remember(start) { start?.also { tabId = it } }
     var query by rememberSaveable { mutableStateOf<String?>(null) }
     BackHandler(query != null) { query = null }
+    val tagHits = matchingTags(query, searchTagNames(ready, !query.isNullOrBlank()))
     val searching by rememberUpdatedState(onSearching)
     LaunchedEffect(query != null) { searching(query != null) }
     val rows = remember(list) { list?.entries("rows").orEmpty().associateBy { it.string("conversation_id") } }
@@ -200,9 +201,9 @@ internal fun Contacts(list: JSONObject?, ready: Boolean, plugins: PluginStore, b
         val words = query
         if (!words.isNullOrBlank()) {
             // The person's own friends come first, then the apps in the order of their tabs.
-            val hits by produceState<List<Contact>?>(null, words, friends, asking, book.people, apps.map { it.id }) {
+            val hits by produceState<List<Contact>?>(null, words, friends, asking, book.people, apps.map { it.id }, tagHits) {
                 value = withContext(Dispatchers.Default) {
-                    asking.filter { found(words, it.name) } + tabs.flatMap { app -> Alphabet.sort(peopleOf(app).orEmpty().filter { found(words, it.name) }).flatMap { it.people } }
+                    asking.filter { found(words, it.name) } + tabs.flatMap { app -> Alphabet.sort(peopleOf(app).orEmpty().filter { it.tagRef in tagHits || it.chat in tagHits || found(words, it.name) }).flatMap { it.people } }
                 }
             }
             val state = rememberLazyListState()
@@ -210,7 +211,7 @@ internal fun Contacts(list: JSONObject?, ready: Boolean, plugins: PluginStore, b
             LazyColumn(Modifier.fillMaxSize(), state, PaddingValues(bottom = bottom)) {
                 if (hits?.isEmpty() == true) item { NothingFound(Modifier.padding(horizontal = 18.dp)) }
                 itemsIndexed(hits.orEmpty(), key = { _, it -> it.key }) { _, one ->
-                    PersonRow(one, rows[one.chat], book, change, badge = true) { show(one) }
+                    PersonRow(one, rows[one.chat], book, change, badge = true, tagMatch = if (one.asks) null else (tagHits[one.tagRef] ?: tagHits[one.chat])?.takeUnless { found(words, one.name) }) { show(one) }
                 }
             }
             return@Column
@@ -366,7 +367,7 @@ private fun Faces(book: AppContacts, state: LazyListState, people: Any?, change:
 
 /** [row] is their chat in the list, which has their picture too. An older chat is not in there: then their profile is asked. */
 @Composable
-private fun PersonRow(one: Contact, row: JSONObject?, book: AppContacts, change: Any?, badge: Boolean, modifier: Modifier = Modifier, open: () -> Unit) {
+private fun PersonRow(one: Contact, row: JSONObject?, book: AppContacts, change: Any?, badge: Boolean, modifier: Modifier = Modifier, tagMatch: String? = null, open: () -> Unit) {
     val listed = one.app != null && LISTED in FriendsHost.helperCapabilities()
     val known = row?.optJSONObject("avatar") ?: book.face(one) ?: one.avatar
     val asked by produceState<JSONObject?>(null, one.chat, change, known == null) {
@@ -383,10 +384,14 @@ private fun PersonRow(one: Contact, row: JSONObject?, book: AppContacts, change:
             if (badge && one.app != null) put("app", JSONObject().put("source", one.app.source).put("name", one.app.name).put("icon", one.app.icon))
         }
     }
-    Row(modifier.fillMaxWidth().clickable(onClick = open).height(58.dp).padding(start = 12.dp, end = 16.dp),
+    Row(modifier.fillMaxWidth().clickable(onClick = open).heightIn(min = 58.dp).padding(start = 12.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
         ChatAvatar(face, 46.dp, badge)
-        Text(one.name, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f)) {
+            Text(one.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (tagMatch != null) Text("Tag · $tagMatch", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

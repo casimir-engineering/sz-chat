@@ -261,7 +261,10 @@ internal fun ConversationDetails(
                             })
                     }
                 }
-                if (request == null && data != null) SharedMediaRow(id, title)
+                if (request == null && data != null) {
+                    ChatTagsRow(id, ready)
+                    SharedMediaRow(id, title)
+                }
                 translate?.takeIf { canTranslateChats() && !closed(it) }?.let { ContactSection {
                     TranslateChat(id, it, Modifier.padding(horizontal = Sizes.rowSide, vertical = 12.dp))
                 } }

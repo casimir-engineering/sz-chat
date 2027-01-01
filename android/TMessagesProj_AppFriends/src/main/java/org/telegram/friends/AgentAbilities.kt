@@ -20,8 +20,8 @@ internal enum class Ability(val key: String, val label: String, val note: String
     WRITE("write", "Write and change messages", "Also delete messages and chats, call, and block or remove friends. It asks you first, unless you allowed it for good.",
         setOf("write_message", "write_draft", "message_react", "message_edit", "message_forward", "message_delete", "message_action", "chat_action", "call",
             "group_create", "group_rename", "group_answer", "friend_add", "friend_answer", "visible_nearby", "my_name", "channel_leave", "channel_done")),
-    SORT("sort", "Folders and pictures", "Also pin, mute, archive, translate and mark chats as read.",
-        setOf("folder_create", "folder_plan", "folder_chats", "folder_rename", "folder_move", "folder_delete", "chat_change", "folder_picture", "group_picture", "my_picture")),
+    SORT("sort", "Folders and pictures", "Also tag, pin, mute, archive, translate and mark chats as read.",
+        setOf("folder_create", "folder_plan", "folder_chats", "folder_rename", "folder_move", "folder_delete", "chat_change", "chat_tags_change", "folder_picture", "group_picture", "my_picture")),
     WEB("web", "Look things up on the web", "What it searches for goes to DuckDuckGo or Bing.", setOf("web_search", "web_page")),
     SETTINGS("settings", "Change settings of the app", "", setOf("list_settings", "change_setting", "device_name", "check_update", "write_feedback"));
 

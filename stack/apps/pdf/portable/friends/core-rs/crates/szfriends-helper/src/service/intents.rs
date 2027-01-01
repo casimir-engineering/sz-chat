@@ -135,6 +135,18 @@ impl State {
                 self.bitchat.app_activity(client, active);
             }
         }
+        if super::tags::INTENTS.contains(&kind.as_str()) {
+            if self.removed_computer()
+                || frame["assistant"] == true || frame["agent"] == true
+                || !connection.client().is_some_and(|c| super::mesh::chat_app(&c.app_id))
+            {
+                return reply.error("not_allowed", None, json!({}));
+            }
+            return match super::tags::handle(self.store.connection(), &kind, frame) {
+                Ok(data) => reply.ok(data),
+                Err(e) => reply.error(e.code, None, Value::Object(e.details)),
+            };
+        }
         // An Undo there puts folders back as they were, with all their chats.
         let asks = frame["assistant"] == true && kind != "chat_folders_apply";
         if asks && super::plugins::chats::names_one_without_ai(self.store.connection(), frame) {

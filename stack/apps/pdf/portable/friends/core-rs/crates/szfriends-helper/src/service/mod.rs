@@ -59,6 +59,7 @@ mod links;
 #[cfg(feature = "online")]
 mod mailbox;
 mod folders;
+mod tags;
 mod plugins;
 mod mesh;
 mod bitchat;
@@ -158,6 +159,7 @@ const CAPABILITIES: &[&str] = &[
     "groups.search",
     "mesh.relay",
     "chat.folders",
+    tags::CAPABILITY,
     "chat.folders.nested",
     folders::TABS,
     folders::MUTE,

@@ -261,8 +261,45 @@ impl State {
     }
 
     fn anything_waits(&self) -> bool {
+        #[cfg(feature = "online")]
+        let caller_pending = self.expected_caller().is_some();
+        #[cfg(not(feature = "online"))]
+        let caller_pending = false;
+
+        // While at rest an open chat alone never makes a peer deliverable. With
+        // no call or in-memory request, only persisted work can justify a scan.
+        if self.rest.on && !caller_pending && !self.calls.busy()
+            && !self.group_files.shared.has_reach() && !self.shares.has_waiting_request()
+            && self.no_persisted_nearby_work()
+        {
+            return false;
+        }
         let people = self.store.people_by_latest_interaction().unwrap_or_default();
         people.iter().any(|p| p.relation == Relation::Friend && self.waits_for(p))
+    }
+
+    fn no_persisted_nearby_work(&self) -> bool {
+        let conn = self.store.connection();
+        let has_work = |sql| {
+            conn.prepare_cached(sql).and_then(|mut query| query.query_row([], |row| row.get::<_, bool>(0)))
+        };
+        // One SQLite snapshot for all durable reasons to scan. Only the
+        // statements are cached, so other writers' commits remain visible.
+        let work = has_work(
+            "SELECT EXISTS(SELECT 1 FROM outbox INDEXED BY outbox_waiting_since WHERE state IN (0,1,2))
+                 OR EXISTS(SELECT 1 FROM transfers INDEXED BY transfers_incoming_wait
+                           WHERE outgoing = 0 AND state IS 4 LIMIT 1)
+                 OR EXISTS(SELECT 1 FROM sync_state WHERE key GLOB 'again/*')"
+        ).or_else(|_| {
+            // The receiving index is optional. Any history with no usable
+            // index still takes the old contact walk, with no full table scan.
+            has_work(
+                "SELECT EXISTS(SELECT 1 FROM outbox INDEXED BY outbox_waiting_since WHERE state IN (0,1,2))
+                     OR EXISTS(SELECT 1 FROM transfers)
+                     OR EXISTS(SELECT 1 FROM sync_state WHERE key GLOB 'again/*')"
+            )
+        });
+        matches!(work, Ok(false))
     }
 
     fn waits_for(&self, person: &Person) -> bool {

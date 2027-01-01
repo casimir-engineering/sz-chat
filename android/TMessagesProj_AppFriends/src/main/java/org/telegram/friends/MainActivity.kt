@@ -436,10 +436,14 @@ private fun MessengerScreens() {
     val window = androidx.activity.compose.LocalActivity.current
     val shutApps = remember(directory, plugins.apps) { ShutApps.find(directory.values, plugins.apps) }
     val assistantDirectory = remember(directory, shutApps) { assistantChats(directory, shutApps) }
+    val tagConnection by FriendsHost.connectionGeneration.collectAsState()
+    val linkedTagApps = plugins.apps.filter { it.linked }.map { it.id }
+    val tags = remember(account, tagConnection, AppLock.locked, linkedTagApps) { ChatTags(tagConnection) }
+    val profileTags = tags.takeIf { account.isNotBlank() && !AppLock.locked }
     SideEffect {
         ShutApps.tabs = shutApps
         assistant.leaveShut()
-        assistant.app = AgentApp(context, style, folders, library, assistantDirectory, ::show) { words ->
+        assistant.app = AgentApp(context, style, folders, library, profileTags, assistantDirectory, ::show) { words ->
             if (Feedback.canStart) Feedback.text = words
             window?.let { Feedback.open(it, "Assistant") }
         }
@@ -671,7 +675,8 @@ private fun MessengerScreens() {
     val profileData = if (accountPages) nativeView("profile") else null
     val settingsData = if (accountPages) nativeView("settings") else null
     LaunchedEffect(account) { Translation.open(account) }
-    CompositionLocalProvider(LocalTranslationSettings provides { dismissInput(); page = Page.Translation(page) }, LocalScan provides scan,
+    CompositionLocalProvider(LocalChatTags provides profileTags,
+        LocalTranslationSettings provides { dismissInput(); page = Page.Translation(page) }, LocalScan provides scan,
         LocalFolderName provides { id -> folders.state?.named(id)?.name },
         LocalFolderAround provides { chat -> folders.state?.around(if (chat.startsWith("group/")) "group:" + chat.removePrefix("group/") else chat)?.name },
         LocalCarriers provides carriers, LocalGroups provides groupList?.data,
@@ -765,7 +770,7 @@ private fun MessengerScreens() {
                         Contacts(visibleList, ready, plugins, null, { fromContacts = true; page = Page.AddFriends },
                             { fromContacts = true; page = Page.NewGroup(account) }.takeIf { groupList != null },
                             { page = Page.AddContact(account, it.id) }, { page = Page.Request(account, it, current) }, barSpace, contactsTab, { searching = it }) {
-                            page = if (it.chat.isBlank()) Page.Person(account, current, it.person())
+                            page = if (it.chat.isBlank() || it.tagRef.isNotBlank()) Page.Person(account, current, it.person())
                                 else Page.Details(Page.Chat(it.chat), account, null, current)
                         }
                     }

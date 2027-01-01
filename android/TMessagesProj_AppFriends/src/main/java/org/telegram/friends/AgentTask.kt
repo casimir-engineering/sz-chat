@@ -287,6 +287,9 @@ internal class AgentTask(
     }
 
     private suspend fun act(tool: ToolSpec, given: Map<String, Any>): JSONObject {
+        if (tool.name == "chat_tags_change" && foreign) {
+            throw ToolFailure("Start a new Assistant conversation to edit tags after reading messages or web content.")
+        }
         if (hands.unasked(tool.name, given)) linked()
         // Reading asks for access where it is missing, and then simply goes on.
         for (chat in hands.needs(tool.name, given)) if (!hands.reads(chat)) read(chat)

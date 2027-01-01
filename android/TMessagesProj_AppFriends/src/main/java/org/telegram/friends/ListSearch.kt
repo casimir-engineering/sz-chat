@@ -44,6 +44,22 @@ private inline fun found(query: String, texts: Array<out String>, spoken: (Strin
     return words.all { it in all || spoken(it) }
 }
 
+/** Match each distinct personal tag once per query, using the same rules as a name.
+ * The input is the account's tag snapshot, never the chat history or address book. */
+@Composable
+internal fun matchingTags(query: String?, tags: Map<String, List<String>>): Map<String, String> =
+    androidx.compose.runtime.remember(query, tags) {
+        val words = query.orEmpty().trim()
+        if (words.isEmpty() || tags.isEmpty()) return@remember emptyMap<String, String>()
+        val matches = mutableMapOf<String, Boolean>()
+        buildMap<String, String> {
+            for ((ref, names) in tags) {
+                val name = names.firstOrNull { matches.getOrPut(it) { found(words, it) } } ?: continue
+                if (ref.isNotBlank()) put(ref, name)
+            }
+        }
+    }
+
 /** The search field above a list. [count] is the size of the whole list: a short one needs no search. */
 @Composable
 internal fun ListSearch(query: String, count: Int, modifier: Modifier = Modifier, hint: String = "Search",

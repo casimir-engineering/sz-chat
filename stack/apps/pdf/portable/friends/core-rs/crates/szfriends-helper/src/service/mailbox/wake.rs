@@ -404,8 +404,12 @@ impl State {
         ).unwrap_or(false)
     }
 
+    pub(in crate::service) fn expected_caller(&self) -> Option<Key> {
+        self.wakes.caller.filter(|(_, at)| at.elapsed() < CALLER_WAIT).map(|(key, _)| key)
+    }
+
     pub(in crate::service) fn expects_caller(&self, person: &Person) -> bool {
-        self.wakes.caller.is_some_and(|(k, at)| Some(k) == person.identity_key && at.elapsed() < CALLER_WAIT)
+        self.expected_caller().is_some_and(|key| Some(key) == person.identity_key)
     }
 
     // The phone may have slept through its host connection dying and every wait counted since. Check that connection,

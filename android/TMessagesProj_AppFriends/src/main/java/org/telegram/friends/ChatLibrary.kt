@@ -33,14 +33,15 @@ internal data class ChatIndex(
     /** What this phone keeps of a chat besides its messages goes with them. */
     fun forget(id: String) = copy(pins = pins - id, archived = archived - id, reminders = reminders - id, drafts = drafts - id)
 
-    fun rows(data: JSONObject?, search: String?, archive: Boolean): List<JSONObject> {
+    fun rows(data: JSONObject?, search: String?, archive: Boolean, tagged: Set<String> = emptySet()): List<JSONObject> {
         val needle = search.orEmpty().trim()
         val ranks = pins.withIndex().associate { it.value to it.index }
         return dialogs(data, null).filter {
             val id = it.string("conversation_id")
             if (needle.isEmpty()) (id in archived) == archive && (!it.optBoolean("chat_deleted") || id in drafts)
             else found(needle, it.string("title")) || foundWritten(needle, it.string("subtitle")) ||
-                foundWritten(needle, drafts[id]?.text.orEmpty())
+                foundWritten(needle, drafts[id]?.text.orEmpty()) ||
+                (tagged.isNotEmpty() && !incomingRequest(it) && !isAppRequest(id) && chatRef(it) in tagged)
         }.sortedBy { ranks[it.string("conversation_id")] ?: Int.MAX_VALUE }
     }
 

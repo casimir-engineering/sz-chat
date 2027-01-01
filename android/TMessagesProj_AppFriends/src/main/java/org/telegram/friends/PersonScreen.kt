@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /** Somebody in a chat, with the name and picture shown where they were tapped. [chat] is a conversation, or "group:" and a group. */
-internal data class PersonRef(val chat: String, val member: String, val name: String, val avatar: JSONObject?)
+internal data class PersonRef(val chat: String, val member: String, val name: String, val avatar: JSONObject?, val tagRef: String = "")
 
 /** Opens somebody's profile from wherever they are named. */
 internal val LocalShowPerson = compositionLocalOf<(PersonRef) -> Unit> { {} }
@@ -184,6 +184,12 @@ internal fun PersonScreen(person: PersonRef, ready: Boolean, back: () -> Unit, b
             }) { PersonPicture(facts?.optJSONObject("avatar") ?: person.avatar, name, Sizes.profilePicture) }
             Column(Modifier.padding(top = Sizes.cardGap)) {
                 PersonFacts(facts)
+                if (facts != null && !facts.optBoolean("self")) {
+                    val contactTag = facts.string("tag_ref")
+                    if (person.tagRef.isBlank() || person.tagRef == contactTag) {
+                        ChatTagsRow(contactTag.ifBlank { facts.string("conversation_id") }, ready, contact = contactTag.isNotBlank())
+                    }
+                }
                 if (profile.failed) {
                     Text("Couldn’t load this profile.", Modifier.padding(horizontal = 30.dp), color = colors.error)
                     TextButton({ scope.launch { profile.load() } }, Modifier.padding(horizontal = Sizes.rowSide)) { Text("Try again") }

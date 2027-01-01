@@ -118,6 +118,10 @@ impl SharesArea {
         self.copies.iter()
     }
 
+    pub(super) fn has_waiting_request(&self) -> bool {
+        self.asked.values().any(|a| !a.sent)
+    }
+
     /// Whether a request waits for a session with this friend: the helper dials them for it.
     pub fn waiting_for(&self, conversation: &str) -> bool {
         self.asked.values().any(|a| !a.sent && a.conversation == conversation)

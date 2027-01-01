@@ -28,7 +28,7 @@ impl Queue {
             }
         }
         ids.retain(|id| {
-            let there = path(store, id).is_file();
+            let there = !missing_payload(&path(store, id));
             if !there {
                 let _ = store.connection().execute("DELETE FROM feedback_out WHERE id=?1", [id]);
             }
@@ -233,7 +233,9 @@ impl State {
         self.feedback.queue.run = Some(Running::new(serial, cancel, 300));
         let (input, file) = (self.input.clone(), path(&self.store, &id));
         let work = move || {
-            let answer = std::fs::read(file).and_then(|item| {
+            let payload = std::fs::read(file);
+            let unreadable = payload.is_err();
+            let answer = payload.and_then(|item| {
                 http.call(&Call {
                     method: "POST",
                     path: "/v1/feedback",
@@ -244,14 +246,14 @@ impl State {
                 })
             });
             let tried = tried(&http, answer);
-            let _ = input.send(Input::Deferred(Box::new(move |state| state.feedback_posted(&id, tried))));
+            let _ = input.send(Input::Deferred(Box::new(move |state| state.feedback_posted(&id, tried, unreadable))));
         };
         std::thread::Builder::new().name("szfriends-feedback".into()).spawn(work).ok();
     }
 
-    fn feedback_posted(&mut self, id: &str, tried: Tried) {
+    fn feedback_posted(&mut self, id: &str, tried: Tried, unreadable: bool) {
         let file = path(&self.store, id);
-        let gone = !file.is_file();
+        let gone = missing_payload(&file);
         let rests = self.at_rest();
         let queue = &mut self.feedback.queue;
         queue.run = None;
@@ -259,7 +261,7 @@ impl State {
         // 400 and 413: the relay will never take it.
         let done = matches!(status, 200 | 400 | 413) || gone;
         if !done {
-            queue.pace.failed(id, tried, rests);
+            queue.pace.upload_failed(id, tried, rests, unreadable);
             crate::log!("feedback: not sent yet (answer {status}), {} waiting", queue.waiting);
             return;
         }
