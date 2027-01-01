@@ -84,12 +84,13 @@ jobs:
         run: |
           umask 077
           prepare() {
+            printf '%s\n' 'Linux updater preparation phase: FFmpeg.' >&3
             if [[ "$FFMPEG_RESTORED" != true ]]; then
               "$WORK/source/desktop/SZChat/linux/ffmpeg.sh" "$GITHUB_WORKSPACE/ffmpeg" || return
             fi
             bash "$INPUTS/prepare.sh" "$WORK"
           }
-          if ! prepare > "$WORK/package.log" 2>&1; then
+          if ! prepare 3>&1 > "$WORK/package.log" 2>&1; then
             printf '%s\n' 'Private Linux updater packaging failed.'
             exit 1
           fi

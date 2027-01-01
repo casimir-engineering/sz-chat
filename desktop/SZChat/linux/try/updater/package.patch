@@ -273,7 +273,7 @@
 +};
 +
 +struct Installation {
-+	Fd directory;
++	Fd directory{};
 +	QByteArray name;
 +	struct stat directoryInfo{}, appInfo{};
 +};
