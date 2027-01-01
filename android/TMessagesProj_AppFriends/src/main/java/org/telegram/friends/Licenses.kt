@@ -27,6 +27,7 @@ internal enum class License(val title: String, vararg val files: String) {
     JAVA("Java and Kotlin libraries", "library-licenses.txt"),
     SCANNER("Code and ID scanner", "scanner-licenses/NOTICE.txt", "scanner-licenses/zxing.txt", "scanner-licenses/leptonica.txt",
         "scanner-licenses/libjpeg.txt", "scanner-licenses/libpng.txt", "tessdata/LICENSE"),
+    BITCHAT("bitchat for Android", "Bitchat-Android-LICENSE.txt"),
     EMOJI("Emoji list", "emoji/LICENSE.txt"),
     ZSTD("Zstandard", "zstd-LICENSE.txt"),
 }

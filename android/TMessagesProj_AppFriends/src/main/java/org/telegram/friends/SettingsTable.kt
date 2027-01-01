@@ -25,6 +25,7 @@ internal enum class SettingsPlace(val title: String, val above: SettingsPlace?, 
     STORAGE("Data and storage", null, R.drawable.settings_data, Tile.DEEP_BLUE),
     FOLDERS("Chat folders", null, R.drawable.settings_folders, Tile.BLUE),
     APPS("Linked apps", null, R.drawable.settings_apps, Tile.PURPLE),
+    MARKETPLACE("Plugins", null, R.drawable.settings_apps, Tile.PURPLE),
     DEVICES("Devices", null, R.drawable.settings_devices, Tile.CYAN),
     TRANSLATION("Translation", null, R.drawable.settings_language, Tile.PURPLE),
     MESH("Help people nearby", null, R.drawable.msg_link, Tile.GRAY),
@@ -168,6 +169,7 @@ internal fun settingsTable(search: SettingsSearch, profile: JSONObject?, setting
         page(SettingsPlace.FOLDERS, "tabs groups sort order organize", "chat.folders" in can)
         row(SettingsPlace.FOLDERS, "New folder", "create add make tab", "chat.folders" in can)
         page(SettingsPlace.APPS, "connect unlink accounts older messages history import bots", "chat.folders" in can)
+        page(SettingsPlace.MARKETPLACE, "bitchat nearby bluetooth install extensions")
 
         val devices = profile?.optJSONObject("devices")
         page(SettingsPlace.DEVICES, "computer tablet phone desktop sync backup transfer move new sessions")

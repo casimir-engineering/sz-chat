@@ -124,6 +124,7 @@ impl State {
             #[cfg(feature = "translate")]
             translate,
             mesh: mesh::Relay::load(&store),
+            bitchat: Default::default(),
             identity,
             store,
             clients: HashMap::new(),
@@ -234,6 +235,7 @@ impl State {
                 self.dirty |= before;
             }
             Input::Disconnected(id) => {
+                self.bitchat.disconnected(id);
                 self.calls_disconnected(id);
                 self.presence_gone(id);
                 self.call_history();
@@ -270,6 +272,7 @@ impl State {
         match event {
             // Before sleep, received bytes are made durable at a verified offset; sessions end with the network.
             SystemEvent::Sleep => {
+                self.bitchat.stop();
                 let _ = self.store.flush_progress();
                 crate::events::sleep_flushed(); // a Mac holds its sleep until now (events.rs)
             }

@@ -35,6 +35,9 @@ sed '/<!-- home-only:begin -->/,/<!-- home-only:end -->/d' "$friends/tauri/andro
 sed -E '/^    id\("/s/ version "[^"]+"//' "$friends/android/package/build.gradle.kts" > "$stage/friends.gradle.kts"
 cp "$so" "$stage/jniLibs/arm64-v8a/"
 cp "$friends"/{LICENSE,NOTICE,ACKNOWLEDGEMENTS.txt} "$stage/assets/friends-licenses/"
+if [[ -f "$friends/core-rs/BITCHAT-NOTICES.txt" ]]; then
+  { printf '\n\n'; cat "$friends/core-rs/BITCHAT-NOTICES.txt"; } >> "$stage/assets/friends-licenses/ACKNOWLEDGEMENTS.txt"
+fi
 # The shared list ends with the library. What only this app adds follows here.
 { printf '\n\n'; cat src/main/assets/emoji/LICENSE.txt; } >> "$stage/assets/friends-licenses/ACKNOWLEDGEMENTS.txt"
 cp "$friends"/../../../3d/licenses/Tauri-plugins-LICENSE-* "$stage/assets/friends-licenses/"

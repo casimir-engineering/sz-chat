@@ -1,0 +1,241 @@
+package org.telegram.friends
+
+import android.Manifest
+import android.app.Application
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+private const val NICKNAME_BYTES = 32
+private const val MESSAGE_BYTES = 96
+
+private fun peerNickname(raw: String) = raw.filterNot {
+    it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' ||
+        it in "\u061c\u200e\u200f"
+}.replace('\u2028', ' ').replace('\u2029', ' ').trim().ifBlank { "Unnamed peer" }
+
+internal class BitchatAccess {
+    private var pendingNickname: String? = null
+    private var approvedNickname: String? = null
+    private var asking by mutableStateOf(false)
+    private var joiningAt by mutableStateOf<Long?>(null)
+    var error by mutableStateOf<String?>(null)
+        private set
+    val busy get() = asking || approvedNickname != null || joiningAt != null
+
+    fun leave() {
+        pendingNickname = null
+        approvedNickname = null
+        error = null
+        stop()
+    }
+
+    private fun stop() {
+        if (joiningAt != null || BitchatSession.state.value.joined) BitchatSession.leave()
+        joiningAt = null
+    }
+
+    private fun missing(app: Application): List<String> {
+        val permissions = if (Build.VERSION.SDK_INT >= 31)
+            listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.BLUETOOTH_ADVERTISE)
+        else listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        return permissions.filter { app.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+    }
+
+    private fun resume(app: Application, visible: Boolean) {
+        val nickname = approvedNickname ?: return
+        approvedNickname = null
+        if (!visible) return
+        if (missing(app).isNotEmpty()) {
+            error = if (Build.VERSION.SDK_INT >= 31) "Allow Nearby devices to join."
+                else "Allow location access to find Bluetooth devices."
+            return
+        }
+        joiningAt = BitchatSession.state.value.joinRevision
+        BitchatSession.join(app, nickname)
+    }
+
+    @Composable
+    fun bind(app: Application, visible: () -> Boolean): (String) -> Unit {
+        val owner = LocalLifecycleOwner.current
+        val currentVisible by rememberUpdatedState(visible)
+        fun resumed() = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            asking = false
+            val nickname = pendingNickname
+            pendingNickname = null
+            if (nickname != null && currentVisible()) {
+                approvedNickname = nickname
+                if (resumed()) resume(app, true)
+            }
+        }
+        val inRoom = visible()
+        LaunchedEffect(inRoom) { if (!inRoom) leave() }
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resume(app, currentVisible()) }
+        LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { stop() }
+        LifecycleEventEffect(Lifecycle.Event.ON_STOP) { leave() }
+        DisposableEffect(owner) { onDispose { leave() } }
+        LaunchedEffect(Unit) {
+            BitchatSession.state.map { it.joinRevision }.distinctUntilChanged().collect { revision ->
+                if (joiningAt?.let { it != revision } == true) joiningAt = null
+            }
+        }
+        return join@ { nickname ->
+            if (!currentVisible() || !resumed() || busy || BitchatSession.state.value.joined) return@join
+            error = null
+            val required = missing(app)
+            if (required.isEmpty()) {
+                approvedNickname = nickname
+                resume(app, true)
+            } else {
+                pendingNickname = nickname
+                asking = true
+                permission.launch(required.toTypedArray())
+            }
+        }
+    }
+}
+
+private data class NearbySend(val text: String, val previousOwnId: String?, val revision: Long)
+
+@Composable
+internal fun BitchatScreen(marketplace: PluginMarketplace, access: BitchatAccess, active: Boolean,
+                           join: (String) -> Unit, settings: () -> Unit) {
+    val app = LocalContext.current.applicationContext
+    val supported = remember(app) { app.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) }
+    val snapshot by BitchatSession.state.collectAsState()
+    var nickname by remember { mutableStateOf(marketplace.nickname) }
+    var message by remember { mutableStateOf("") }
+    var pending by remember(active) { mutableStateOf<NearbySend?>(null) }
+    val newestOwn = snapshot.messages.lastOrNull { it.mine }
+    val focus = LocalFocusManager.current
+    val nicknameToSend = nickname.trim()
+    val nameReady = nicknameToSend.isNotBlank() && nicknameToSend.toByteArray().size <= NICKNAME_BYTES &&
+        nicknameToSend.none { it.isISOControl() }
+    val messageReady = message.isNotBlank() && message.toByteArray().size <= MESSAGE_BYTES &&
+        message.none { it != '\n' && it.isISOControl() }
+
+    LaunchedEffect(snapshot.sendRevision, snapshot.joined) {
+        val sent = pending ?: return@LaunchedEffect
+        if (!snapshot.joined || snapshot.sendRevision != sent.revision) {
+            if (newestOwn != null && newestOwn.id != sent.previousOwnId && newestOwn.text == sent.text &&
+                message == sent.text) message = ""
+            pending = null
+        }
+    }
+
+    val keyboardShown = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    Column(Modifier.fillMaxSize().background(Tones.page.now).padding(bottom = if (keyboardShown) 0.dp else barSpace)) {
+        Header("bitchat", if (snapshot.joined) "${snapshot.peers} nearby" else "Public nearby chat") {
+            if (active) TelegramButton(R.drawable.tab_settings, "bitchat settings", onClick = settings)
+        }
+        if (snapshot.messages.isEmpty()) {
+            Box(Modifier.fillMaxWidth().weight(1f).padding(20.dp), contentAlignment = Alignment.Center) {
+                if (snapshot.joined) Text("No messages yet", color = Tones.textGray.now, style = Texts.note)
+            }
+        } else {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), reverseLayout = true,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(snapshot.messages.takeLast(100).asReversed(), key = { it.id }) { line ->
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (line.mine) Alignment.End else Alignment.Start) {
+                        Surface(shape = RoundedCornerShape(16.dp), color = Tones.card.now, contentColor = Tones.text.now) {
+                            Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp).semantics(mergeDescendants = true) {}) {
+                                Text(if (line.mine) "You" else "Peer", style = Texts.note,
+                                    color = Tones.text.now, fontWeight = FontWeight.SemiBold)
+                                if (!line.mine) Text("Nickname: \u2068${peerNickname(line.nickname)}\u2069", style = Texts.note,
+                                    color = Tones.textGray.now, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(line.text)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val problem = access.error ?: snapshot.error
+            if (problem != null) Text(problem, color = Tones.danger.now, style = Texts.note)
+            if (snapshot.joined) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("Public Bluetooth chat", style = Texts.note, color = Tones.textGray.now)
+                    TextButton(onClick = access::leave, enabled = active) { Text("Leave") }
+                }
+                OutlinedTextField(message, { message = it }, Modifier.fillMaxWidth(),
+                    label = { Text("Message") }, maxLines = 3, enabled = active,
+                    supportingText = if (message.toByteArray().size > MESSAGE_BYTES) ({ Text("Shorten your message to 96 bytes.") }) else null)
+                Button(onClick = {
+                    val current = BitchatSession.state.value
+                    if (active && current.joined && current.peers > 0 && pending == null) {
+                        pending = NearbySend(message, current.messages.lastOrNull { it.mine }?.id, current.sendRevision)
+                        BitchatSession.send(message)
+                    }
+                }, enabled = active && snapshot.peers > 0 && messageReady && pending == null, modifier = Modifier.align(Alignment.End)) {
+                    Text("Send")
+                }
+            } else if (!supported) {
+                Text("Bluetooth chat is unavailable on this device.", color = Tones.textGray.now, style = Texts.note)
+            } else {
+                Text(BITCHAT_PUBLIC_NOTICE, style = Texts.note, color = Tones.textGray.now)
+                OutlinedTextField(nickname, { nickname = it }, Modifier.fillMaxWidth(), label = { Text("Public nickname") },
+                    singleLine = true, enabled = active && !access.busy,
+                    supportingText = if (nicknameToSend.toByteArray().size > NICKNAME_BYTES) ({ Text("Shorten your nickname to 32 bytes.") }) else null)
+                Button(onClick = {
+                    focus.clearFocus()
+                    marketplace.rememberNickname(nicknameToSend)
+                    join(nicknameToSend)
+                }, enabled = active && nameReady && !access.busy, modifier = Modifier.align(Alignment.End)) {
+                    Text(if (access.busy) "Joining…" else "Join")
+                }
+            }
+        }
+    }
+}

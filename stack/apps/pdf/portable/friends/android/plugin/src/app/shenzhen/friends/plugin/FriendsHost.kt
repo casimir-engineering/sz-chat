@@ -88,9 +88,14 @@ object FriendsHost : SZFriends.Listener {
      * This connection's capabilities: Locate on received files when SZ Files is here to show them (`files.locate`),
      * and in a guest (another app holds Friends here) `friends.guest` without Stay reachable, which is that app's.
      */
+    private fun nativeBitchat() = app.packageName == "app.shenzhen.messenger" && FriendsHome.isolated(app)
+
     private fun capabilities(): List<String> {
         val guest = runCatching { SZFriends.role() == "guest" }.getOrDefault(false)
-        if (FriendsHome.isolated(app)) return (CAPABILITIES - "files.share") + listOf("files.private", "calls.direct", "calls.group", "calls.group.media", "groups", "chats.linked", "push.wake.v1", "feedback.v1", "translate.v1", "translate.v2", "translate.relay", "translate.arrive", "needs_you", "link_state", "chats.presence", "chats.seen", "groups.files", "groups.members", "groups.mention", "stickers", "files.auto", "storage.chats", "calls.history", "voice.text.v1", "chats.channels", "compare", "contacts.add", "chats.ai", "history_import", "edit.confirm")
+        if (FriendsHome.isolated(app)) {
+            val isolated = (CAPABILITIES - "files.share") + listOf("files.private", "calls.direct", "calls.group", "calls.group.media", "groups", "chats.linked", "push.wake.v1", "feedback.v1", "translate.v1", "translate.v2", "translate.relay", "translate.arrive", "needs_you", "link_state", "chats.presence", "chats.seen", "groups.files", "groups.members", "groups.mention", "stickers", "files.auto", "storage.chats", "calls.history", "voice.text.v1", "chats.channels", "compare", "contacts.add", "chats.ai", "history_import", "edit.confirm")
+            return if (nativeBitchat()) isolated + "bitchat.public.v1" else isolated
+        }
         val locate = runCatching { com.shenzhen.friends.FriendsPlugin.showsFiles(app) }.getOrDefault(false)
         return CAPABILITIES.filter { !(guest && it == "background.reachable") } +
             listOfNotNull("files.locate".takeIf { locate }, "friends.guest".takeIf { guest })
@@ -121,6 +126,8 @@ object FriendsHost : SZFriends.Listener {
     private class Kept(val view: String, val requires: String?, val onData: (JSONObject?) -> Unit)
 
     private val _ready = MutableStateFlow(false)
+    private val _connectionGeneration = MutableStateFlow(0L)
+    val connectionGeneration: StateFlow<Long> = _connectionGeneration.asStateFlow()
     /** The core answered hello and the app may send intents. */
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
 
@@ -279,6 +286,7 @@ object FriendsHost : SZFriends.Listener {
         synchronized(lock) {
             unavailable = true
             linkState = "unavailable"
+            _connectionGeneration.value++
         }
         announce()
     }
@@ -312,6 +320,7 @@ object FriendsHost : SZFriends.Listener {
 
     /** The connection closed or a new one opened: subscriptions are void and waiting intents answer as lost. */
     private fun connectionLost() {
+        _connectionGeneration.value++
         _ready.value = false
         owners.clear()
         held.clear()
@@ -364,7 +373,14 @@ object FriendsHost : SZFriends.Listener {
     // --- Intents -----------------------------------------------------------------------------------------------
 
     /** Sends one intent for [owner]; resolves with its reply (and, for a subscription, its first snapshot). */
-    suspend fun request(owner: String, kind: String, fields: JSONObject = JSONObject()): Routed {
+    suspend fun request(owner: String, kind: String, fields: JSONObject = JSONObject()): Routed =
+        sendRequest(owner, kind, fields, native = false)
+
+    private suspend fun sendRequest(owner: String, kind: String, fields: JSONObject, native: Boolean,
+                                    expectedConnection: Long? = null): Routed {
+        if (kind.startsWith("bitchat_") && (!native || owner != HOST || expectedConnection == null || !nativeBitchat())) {
+            return Routed(error(null, "not_allowed", false), null)
+        }
         if (kind.startsWith("call_") && (owner != HOST || !FriendsHome.isolated(app))) {
             return Routed(error(null, "not_allowed", false), null)
         }
@@ -374,6 +390,9 @@ object FriendsHost : SZFriends.Listener {
         val sending = if (kind == "send_files") prepared(fields) ?: return Routed(error(null, "file_unreadable", false), null)
         else fields
         synchronized(lock) {
+            if (expectedConnection != null && expectedConnection != _connectionGeneration.value) {
+                return Routed(error(null, "connection_lost", true), null)
+            }
             if (linkState != "ready") return Routed(error(null, "not_ready", true), null)
             id = (nextId++).toString()
             val frame = JSONObject(sending.toString()).put("type", kind).put("id", id)
@@ -398,8 +417,13 @@ object FriendsHost : SZFriends.Listener {
     }
 
     /** An intent from the app's own Kotlin: its `result`, or [FriendsException] with the error's code. */
-    suspend fun call(kind: String, fields: JSONObject = JSONObject(), timeoutMs: Long = 30_000): JSONObject {
-        val routed = withTimeout(timeoutMs) { request(HOST, kind, fields) }
+    suspend fun call(kind: String, fields: JSONObject = JSONObject(), timeoutMs: Long = 30_000): JSONObject =
+        callOnConnection(null, kind, fields, timeoutMs)
+
+    suspend fun callOnConnection(connection: Long?, kind: String, fields: JSONObject, timeoutMs: Long): JSONObject {
+        val routed = withTimeout(timeoutMs) {
+            sendRequest(HOST, kind, fields, native = true, expectedConnection = connection)
+        }
         val reply = routed.reply
         if (!reply.optBoolean("ok")) {
             val error = reply.optJSONObject("error")

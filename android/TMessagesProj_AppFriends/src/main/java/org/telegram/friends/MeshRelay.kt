@@ -122,18 +122,64 @@ internal class MeshScanBudget {
 }
 
 /** No background service, wake lock, or permission prompts of its own. */
+internal class BitchatTransit(val availability: Any, val connection: Long)
+
 internal object MeshRelay {
-    private val state = MutableStateFlow(false)
+    private val state = MutableStateFlow<Any?>(null)
     /** Whether the app is on screen. Behind it, looking for others nearby costs more battery than it is worth. */
     val front = MutableStateFlow(false)
     private val scans = MeshScanBudget()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    internal val dispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val transit = MutableStateFlow<BitchatTransit?>(null)
+    private val transitLock = Any()
+    private var settingsObserver: Any? = null
+    private val publicDemand = MutableStateFlow<BitchatTraffic?>(null)
+    private val radioGeneration = MutableStateFlow(0L)
+    private val publicPresence = MutableStateFlow(false)
+    internal val publicForeground: StateFlow<Boolean> = publicPresence
+
+    fun setPublic(traffic: BitchatTraffic) {
+        synchronized(transitLock) { publicDemand.value = traffic }
+    }
+    fun clearPublic(traffic: BitchatTraffic) {
+        synchronized(transitLock) {
+            if (publicDemand.compareAndSet(traffic, null)) retireIdleRadio()
+        }
+    }
+
+    // All writers hold transitLock. A new Join cannot revive work belonging to an idle radio.
+    private fun retireIdleRadio() {
+        if (publicDemand.value == null && currentTransit() == null) radioGeneration.update { it + 1 }
+    }
+
+    private fun setTransit(lease: BitchatTransit?) {
+        val previous = transit.value
+        transit.value = lease
+        if (previous != null && lease == null) retireIdleRadio()
+    }
+
+    fun currentRadio(generation: Long) = radioGeneration.value == generation
+    fun currentTransit(): BitchatTransit? = transit.value?.takeIf {
+        it.availability === state.value && it.connection == FriendsHost.connectionGeneration.value &&
+            FriendsHost.ready.value
+    }
+    fun submitTransit(lease: BitchatTransit, action: () -> Boolean?): Boolean? = synchronized(transitLock) {
+        if (currentTransit() === lease) action() else null
+    }
     private lateinit var app: Application
 
     fun availability(foreground: Boolean, listening: Boolean, call: Boolean) {
         front.value = foreground
-        state.value = meshAllowed(Build.VERSION.SDK_INT, foreground, listening, call,
-            ::app.isInitialized && granted(app))
+        val permission = ::app.isInitialized && granted(app)
+        publicPresence.value = foreground && !call
+        if (!publicForeground.value || !permission) BitchatSession.leave()
+        val allowed = meshAllowed(Build.VERSION.SDK_INT, foreground, listening, call, permission)
+        synchronized(transitLock) {
+            val hadAvailability = state.value != null
+            state.update { lease -> if (allowed) lease ?: Any() else null }
+            if (!allowed && hadAvailability) retireIdleRadio()
+        }
     }
 
     /** Without internet, the phones nearby are the only way for a message. */
@@ -154,22 +200,48 @@ internal object MeshRelay {
     fun install(application: Application) {
         app = application
         scope.launch {
-            combine(state, FriendsHost.ready, FriendsHost.list) { allowed, ready, list ->
-                if (allowed && ready && SZFriends.role() == "standalone" &&
+            combine(state, FriendsHost.ready, FriendsHost.list, FriendsHost.connectionGeneration) { allowed, ready, list, connection ->
+                if (allowed != null && ready && SZFriends.role() == "standalone" &&
                     "mesh.relay" in FriendsHost.helperCapabilities())
                     list?.optJSONObject("footer")?.string("friends_id")?.takeIf(String::isNotBlank)
+                        ?.let { account -> Triple(account, allowed, connection) }
                 else null
-            }.distinctUntilChanged().collectLatest { account ->
-                if (account == null) return@collectLatest
-                val manager = app.getSystemService(BluetoothManager::class.java) ?: return@collectLatest
-                val adapter = manager.adapter ?: return@collectLatest
-                val options = channelFlow {
+            }.distinctUntilChanged().collectLatest { demand ->
+                val (account, availability, connection) = demand ?: return@collectLatest
+                val observer = Any()
+                synchronized(transitLock) { settingsObserver = observer }
+                try {
                     watchNativeView("settings", account) { settings ->
-                        trySend(MeshOptions.read(settings.optJSONObject("mesh")))
+                        val options = MeshOptions.read(settings.optJSONObject("mesh"))
+                        synchronized(transitLock) {
+                            if (settingsObserver === observer && state.value === availability &&
+                                FriendsHost.connectionGeneration.value == connection) {
+                                setTransit(if (options?.bitChat == true)
+                                    transit.value ?: BitchatTransit(availability, connection)
+                                else null)
+                            }
+                        }
                     }
-                }.conflate()
-                radioSessions(options, { bluetooth(adapter) }) {
-                    if (granted(app)) BitChatRadio(app, manager, adapter, scans).run()
+                } finally {
+                    synchronized(transitLock) {
+                        if (settingsObserver === observer) {
+                            settingsObserver = null
+                            setTransit(null)
+                        }
+                    }
+                }
+            }
+        }
+        scope.launch {
+            val manager = app.getSystemService(BluetoothManager::class.java) ?: return@launch
+            val adapter = manager.adapter ?: return@launch
+            combine(state, transit, publicDemand, radioGeneration) { availability, relay, session, generation ->
+                generation.takeIf { session != null || relay != null && relay.availability === availability }
+            }.distinctUntilChanged().collectLatest { generation ->
+                if (generation == null || !granted(app)) return@collectLatest
+                bluetooth(adapter).distinctUntilChanged().collectLatest { powered ->
+                    if (powered) BitChatRadio(app, manager, adapter, scans, transit, publicDemand, generation).run()
+                    else if (currentRadio(generation)) BitchatSession.radioUnavailable(app)
                 }
             }
         }

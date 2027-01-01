@@ -104,6 +104,37 @@ impl State {
             return reply.error("not_ready", None, json!({}));
         };
         let kind = frame["type"].as_str().unwrap_or_default().to_owned();
+        if super::bitchat::INTENTS.contains(&kind.as_str()) {
+            if frame["assistant"] == true || !connection.client().as_ref().is_some_and(super::bitchat::allows) {
+                return reply.error("not_allowed", None, json!({}));
+            }
+            let closing = kind == "bitchat_leave" || (kind == "bitchat_foreground" && frame["active"] == false);
+            if !closing {
+                let blocked = if self.removed_computer() {
+                    Some("not_allowed")
+                } else if self.calls.using_media() {
+                    Some("busy")
+                } else if self.phone_in_background() {
+                    Some("not_active")
+                } else {
+                    None
+                };
+                if let Some(code) = blocked {
+                    self.bitchat.stop();
+                    self.bitchat.invalidate(client, frame);
+                    return reply.error(code, None, json!({}));
+                }
+            }
+            return match self.bitchat.handle(client, &kind, frame) {
+                Ok(data) => reply.ok(data),
+                Err(code) => reply.error(code, None, json!({})),
+            };
+        }
+        if kind == "set_active" && connection.client().as_ref().is_some_and(super::bitchat::allows) {
+            if let Some(active) = frame["active"].as_bool() {
+                self.bitchat.app_activity(client, active);
+            }
+        }
         // An Undo there puts folders back as they were, with all their chats.
         let asks = frame["assistant"] == true && kind != "chat_folders_apply";
         if asks && super::plugins::chats::names_one_without_ai(self.store.connection(), frame) {

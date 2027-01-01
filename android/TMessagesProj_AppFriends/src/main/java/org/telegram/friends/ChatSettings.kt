@@ -74,7 +74,7 @@ internal suspend fun watchNativeView(view: String, account: String, params: JSON
 
 @Composable
 internal fun ChatSettings(back: (() -> Unit)?, profile: () -> Unit, appearance: () -> Unit, updates: () -> Unit,
-                          devices: () -> Unit, notifications: () -> Unit, storage: () -> Unit, mesh: () -> Unit, folders: () -> Unit, apps: () -> Unit, assistant: () -> Unit,
+                          devices: () -> Unit, notifications: () -> Unit, storage: () -> Unit, mesh: () -> Unit, folders: () -> Unit, apps: () -> Unit, marketplace: () -> Unit, assistant: () -> Unit,
                           phoneAssistant: () -> Unit, translation: () -> Unit, privacy: () -> Unit, lock: () -> Unit, calls: () -> Unit, licenses: () -> Unit,
                           search: SettingsSearch, shown: Boolean, results: @Composable () -> Unit) {
     val context = LocalContext.current
@@ -116,6 +116,7 @@ internal fun ChatSettings(back: (() -> Unit)?, profile: () -> Unit, appearance: 
             SettingsRow("Data and storage", R.drawable.settings_data, Tile.DEEP_BLUE, open = storage)
             if ("chat.folders" in capabilities) SettingsRow("Chat folders", R.drawable.settings_folders, Tile.BLUE, open = folders)
             if ("chat.folders" in capabilities) SettingsRow("Linked apps", R.drawable.settings_apps, Tile.PURPLE, open = apps)
+            SettingsRow("Plugins", R.drawable.settings_apps, Tile.PURPLE, open = marketplace)
             SettingsRow("Devices", R.drawable.settings_devices, Tile.CYAN, open = devices)
             if (Translation.offered) SettingsRow("Translation", R.drawable.settings_language, Tile.PURPLE, open = translation)
             if ("mesh.relay" in capabilities) SettingsRow("Help people nearby", R.drawable.msg_link, Tile.GRAY, open = mesh)

@@ -42,6 +42,7 @@ import org.json.JSONObject
 internal enum class MainTab(val title: String, val icon: Int, val filled: Int) {
     CHATS("Chats", R.drawable.tab_chats, R.drawable.tab_chats_filled),
     CONTACTS("Contacts", R.drawable.tab_contacts, R.drawable.tab_contacts_filled),
+    BITCHAT("bitchat", R.drawable.msg_link, R.drawable.msg_link),
     SETTINGS("Settings", R.drawable.tab_settings, R.drawable.tab_settings_filled),
     PROFILE("Profile", 0, 0),
 }
@@ -67,7 +68,7 @@ internal val barSpace: Dp @Composable get() = if (LocalBar.current == null) 0.dp
 
 /** The main pages beside each other, with the bar over them. [tab] is null for any other page, which is shown alone. */
 @Composable
-internal fun MainTabs(tab: MainTab?, unread: Int, me: JSONObject?, choose: (MainTab) -> Unit, page: @Composable (MainTab?) -> Unit) {
+internal fun MainTabs(tab: MainTab?, unread: Int, me: JSONObject?, bitchat: Boolean, choose: (MainTab) -> Unit, page: @Composable (MainTab?) -> Unit) {
     if (tab == null) return page(null)
     val bar = remember { BarPlace() }
     CompositionLocalProvider(LocalBar provides bar) {
@@ -77,7 +78,7 @@ internal fun MainTabs(tab: MainTab?, unread: Int, me: JSONObject?, choose: (Main
                 ContentTransform(slideInHorizontally(tween(TAB_MS, easing = ease)) { way * it },
                     slideOutHorizontally(tween(TAB_MS, easing = ease)) { -way * it }, sizeTransform = null)
             }, label = "Main page") { shown -> Box(Modifier.fillMaxSize()) { page(shown) } }
-            BottomBar(tab, !bar.hidden && !typing(), unread, me, Modifier.align(Alignment.BottomCenter), choose)
+            BottomBar(tab, !bar.hidden && !typing(), unread, me, bitchat, Modifier.align(Alignment.BottomCenter), choose)
         }
     }
 }
@@ -86,7 +87,7 @@ internal fun MainTabs(tab: MainTab?, unread: Int, me: JSONObject?, choose: (Main
 private fun typing() = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
 @Composable
-private fun BottomBar(tab: MainTab, shown: Boolean, unread: Int, me: JSONObject?, modifier: Modifier, choose: (MainTab) -> Unit) {
+private fun BottomBar(tab: MainTab, shown: Boolean, unread: Int, me: JSONObject?, bitchat: Boolean, modifier: Modifier, choose: (MainTab) -> Unit) {
     val at by animateFloatAsState(if (shown) 1f else 0f, tween(Motion.SHOW_MS, easing = Motion.easeOutQuint), label = "Bottom bar")
     if (at == 0f) return
     val page = MaterialTheme.colorScheme.surface
@@ -99,9 +100,12 @@ private fun BottomBar(tab: MainTab, shown: Boolean, unread: Int, me: JSONObject?
             .background(Tones.glass.now, CircleShape)
             .border(.5.dp, if (dark) Color(0x20FFFFFF) else Color(0x11000000), CircleShape)
             .padding(4.dp).selectableGroup()) {
-            MainTab.entries.forEach { one ->
-                BarEntry(one, one == tab, if (one == MainTab.CHATS) unread else 0, me, Modifier.weight(1f)) {
-                    if (shown) choose(one)
+            for (one in MainTab.entries) {
+                if (one == MainTab.BITCHAT && !bitchat) continue
+                key(one) {
+                    BarEntry(one, one == tab, if (one == MainTab.CHATS) unread else 0, me, Modifier.weight(1f)) {
+                        if (shown) choose(one)
+                    }
                 }
             }
         }
@@ -120,8 +124,11 @@ private fun BarEntry(tab: MainTab, chosen: Boolean, count: Int, me: JSONObject?,
         if (tab == MainTab.PROFILE) Box(Modifier.align(Alignment.TopCenter).padding(top = 5.dp).size(22.dp).then(
             if (at > 0) Modifier.border(1.33.dp, ink.copy(alpha = at), CircleShape).padding(2.dp * at) else Modifier)) { FriendsAvatar(me, 22.dp - 4.dp * at) }
         else Box(Modifier.align(Alignment.TopCenter).padding(top = 4.dp).size(24.dp)) {
-            Icon(painterResource(tab.icon), null, Modifier.fillMaxSize().graphicsLayer { alpha = 1 - at }, tint = ink)
-            Icon(painterResource(tab.filled), null, Modifier.fillMaxSize().graphicsLayer { alpha = at }, tint = ink)
+            if (tab.icon == tab.filled) Icon(painterResource(tab.icon), null, Modifier.fillMaxSize(), tint = ink)
+            else {
+                Icon(painterResource(tab.icon), null, Modifier.fillMaxSize().graphicsLayer { alpha = 1 - at }, tint = ink)
+                Icon(painterResource(tab.filled), null, Modifier.fillMaxSize().graphicsLayer { alpha = at }, tint = ink)
+            }
         }
         // There is room for one line of this height only, so it grows a little with the text size of the phone, not all the way.
         val size = with(LocalDensity.current) { minOf(12.sp.toDp(), 14.dp).toSp() }
