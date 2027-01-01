@@ -58,7 +58,7 @@ subprocess.run([str(exe), "--quit"], timeout=60)
 assert setup.wait(timeout=300) == 0
 assert helper.read_bytes() == (exe.parent / "szchat-helper.exe").read_bytes()
 screen.window(60)
-assert identify() == original
+assert until(identify) == original
 print("Existing profile retained after upgrade", flush=True)
 peer = Peer(helper, work, "second")
 with open(os.devnull, "w") as silent, contextlib.redirect_stdout(silent):
