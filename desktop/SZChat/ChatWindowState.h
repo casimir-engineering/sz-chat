@@ -383,7 +383,7 @@ private:
 	// Without a member: the other person in a chat of two.
 	// `place` is what the group’s list says about them.
 	// `begin`: go on to the chat with them, without another click.
-	void showPerson(const QString &member = {}, const QString &chat = {}, const QJsonObject &place = {}, bool begin = false);
+	void showPerson(const QString &member = {}, const QString &chat = {}, const QJsonObject &place = {}, bool begin = false, const QString &expectedTagRef = {});
 	void removeMember(const QString &group, const QJsonObject &member);
 	void loadMembers(const QString &chat, int offset, QJsonArray before,
 		std::function<void(QJsonArray, bool)> done);
@@ -764,6 +764,16 @@ private:
 		int chats = -1; // With photos or files that can be deleted. Not known yet: -1.
 		std::function<void()> refresh, form;
 	} sought;
+	bool canTag(const QString &ref, bool linkedContact = false) const;
+	bool tagMatches(const QString &ref, const QString &query) const;
+	void queueChatTags(const QString &query);
+	void acceptChatTags(const QJsonObject &data);
+	QPushButton *chatTagsButton(const QString &ref, QDialog *parent = nullptr, bool linkedContact = false);
+	void editChatTags(const QString &ref, QDialog *parent = nullptr, bool linkedContact = false);
+	QHash<QString, QStringList> tagsByChat;
+	QTimer tagsRefresh;
+	qint64 tagsRevision = -1;
+	bool supportsChatTags = false;
 	bool joining() const;
 	QPushButton *existingButton();
 	void startOver(bool join);

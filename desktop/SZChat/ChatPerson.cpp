@@ -21,7 +21,7 @@ QString ChatWindow::State::senderKey(const QJsonObject &item) const {
 	return key == u"you" ? QString() : key;
 }
 
-void ChatWindow::State::showPerson(const QString &member, const QString &from, const QJsonObject &place, bool begin) {
+void ChatWindow::State::showPerson(const QString &member, const QString &from, const QJsonObject &place, bool begin, const QString &expectedTagRef) {
 	const auto chat = from.isEmpty() ? openRef() : from;
 	if (!online || chat.isEmpty() || (dialog && dialog->findChild<QDialog*>(u"personDialog"_q))) return;
 	const auto page = pages->currentWidget();
@@ -150,6 +150,12 @@ void ChatWindow::State::showPerson(const QString &member, const QString &from, c
 		field(tr("Friends ID"), str(person, "friends_id"), u"friends_id"_q);
 		auto theirs = str(person, "conversation_id");
 		if (theirs.isEmpty() && member.isEmpty()) theirs = chat;
+		const auto tagRef = str(person, "tag_ref");
+		if (expectedTagRef.isEmpty() || tagRef == expectedTagRef) {
+			if (const auto tags = chatTagsButton(tagRef.isEmpty() ? theirs : tagRef, popup, !tagRef.isEmpty())) {
+				box->addWidget(tags, 0, Qt::AlignCenter);
+			}
+		}
 		const auto friendsId = str(person, "friends_id");
 		const auto blocked = flag(person, "blocked");
 		const auto note = blocked ? tr("You blocked this person.")

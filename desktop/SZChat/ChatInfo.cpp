@@ -169,6 +169,7 @@ void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
 	change->setObjectName(u"groupPicture"_q);
 	box->addWidget(change, 0, Qt::AlignCenter);
 	const auto heading = ChatHide::personal(line(box, {}, u"heading"_q));
+	if (const auto tags = chatTagsButton(ref)) box->addWidget(tags, 0, Qt::AlignCenter);
 	const auto summary = line(box, {}, u"meta"_q);
 	const auto choices = centered(box);
 	const auto message = control(u"infoMessage"_q, tr("Message"), [=, this] { openChat(ref); }, true);

@@ -203,6 +203,7 @@ struct Contact {
 	QString ref, name, app; // Without a chat the ref is only the place in the list.
 	QString spoken, letter;
 	QString id;
+	QString tagRef;
 };
 
 // A part of a message that somebody chose with the mouse, to copy it.
