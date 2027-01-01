@@ -1106,6 +1106,8 @@ internal class AgentHands(
         row(chat)
         val snapshot = chatSnapshot(chat)
         val item = findMessage(items(chat, snapshot), id)
+        if (isAppRef(chat) && snapshot?.strings("features")?.contains("react") != true)
+            throw ToolFailure("This chat doesn’t support reactions.")
         if (!canReactTo(item)) throw ToolFailure("This message can’t take a reaction.")
         val emoji = given.text("emoji").orEmpty()
         val choices = reactionsIn(chat, snapshot)

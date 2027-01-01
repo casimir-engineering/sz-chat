@@ -1,5 +1,5 @@
 //! A reaction kept on this device when the chat cannot carry one. Never enters changes, sync or the outbox.
-//! The message owns the row. Linked chats use the same underlying message and their own visible thread ID.
+//! The message owns the row. Linked chats only offer choices supported by their connector.
 use super::*;
 
 const CREATE: &str = "CREATE TABLE IF NOT EXISTS device_reactions(
@@ -27,6 +27,11 @@ pub(in crate::service) fn shown(state: &State, id: &str, group: bool, data: &mut
         return;
     }
     if !data["features"].as_array().is_some_and(|all| all.iter().any(|f| f == "react")) {
+        // A linked app without reaction support must not advertise a private substitute.
+        // Keep earlier local choices stored in case the connector later gains support.
+        if !group && id.starts_with(REF) {
+            return;
+        }
         if !data["features"].is_array() {
             data["features"] = json!([]);
         }
@@ -89,12 +94,16 @@ pub(super) fn change(state: &mut State, id: &str, req: &Value) -> Answer {
     } else if id.starts_with(REF) {
         sync(c)?;
         let (app, thread) = find(state, id)?;
-        let (chat, _) = Reader::new(c)?.chat(state, &app, &thread)?.ok_or_else(unknown)?;
+        // Older snapshots may still offer a private reaction. Only permit clearing one.
+        if !emoji.is_empty() {
+            return Err(unavailable());
+        }
+        Reader::new(c)?.chat(state, &app, &thread)?.ok_or_else(unknown)?;
         let row = item_in(state, req, &app, &thread)?;
         if row.extra["recalled"] == true || row.extra["notice"] == true {
             return Err(IntentError::new("stale"));
         }
-        (row.seq, chat.features.iter().any(|f| f == "react"))
+        (row.seq, true)
     } else {
         let person = state.store.person_with_conversation(id).map_err(internal)?.ok_or_else(unknown)?;
         let row = crate::service::facts::item_row(&state.store, id, item).ok_or_else(unknown)?;
