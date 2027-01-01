@@ -2,7 +2,7 @@
 
 import argparse
 import contextlib
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import hashlib
 import os
 import pathlib
@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import winreg
+from _ctypes import COMError
 
 
 def until(check, label, timeout=60):
@@ -87,31 +88,103 @@ def installed_build(exe):
     return int(result.stdout.strip())
 
 
-def exercise(scope, screen, profile, work, build, stages):
-    from _ctypes import COMError
-    from PIL import Image, ImageGrab
+PAINT = (210, 61, 169)
+
+
+@dataclass(frozen=True)
+class StickerCase:
+    title: str
+    seed: str
+    seed_id: str
+    event_id: str
+    media_id: str
+
+    def persisted(self, profile):
+        return read_row(
+            profile, "SELECT count(DISTINCT event) FROM szp_items WHERE event IN (?, ?)",
+            (self.seed_id, self.event_id),
+        ) == (2,)
+
+    def state(self, profile):
+        # A successful read returns an empty string before the first request.
+        # The read_row error sentinel must never count as an idle transfer.
+        return read_row(
+            profile, "SELECT coalesce((SELECT state FROM szp_media WHERE media=? AND part='original'), '')",
+            (self.media_id,),
+        )
+
+
+def select_chat(screen, title):
     from pywinauto import mouse
 
-    stage = "B" if build == 103 else "C"
+    def target():
+        row = None
+        for widget in screen.parts():
+            info = widget.element_info
+            try:
+                if not widget.is_visible():
+                    continue
+                identifier = (info.automation_id or "").split(".")[-1]
+                name = info.name or ""
+                bounds = info.rectangle
+                if identifier == "title" and name == title and bounds.width() > 0:
+                    return bounds, True
+                if info.control_type == "Button" and name.startswith(title + ",") and bounds.width() >= 100:
+                    row = bounds
+            except (COMError, KeyError):
+                continue
+        return (row, False) if row else None
+
+    row, selected = until(target, "Synthetic chat row or selected heading", 30)
+    if not selected:
+        mouse.click(coords=(row.left + 70, (row.top + row.bottom) // 2))
+
+
+def prepare(scope, screen, profile, work, build, stages):
+    from PIL import Image
+
+    stage = "B" if build == 103 else "A"
     stages[0] = stage + "01"
     title = f"Synthetic preview controls {build}"
     thread = f"preview-controls-{build}"
     seed = f"Synthetic chat ready {build}"
-    file_name = f"trial-preview-{build}.png"
+    path = work / f"trial-preview-{build}.png"
     message = f"preview-{build}"
-    path = work / file_name
-    paint = (210, 61, 169)
-    Image.new("RGB", (360, 240), paint).save(path)
+    Image.new("RGB", (360, 240), PAINT).save(path)
     media = replace(scope["Media"].of(path, sticker=True), on_tap=True)
     assert media.preview
     app = scope["Connector"].open(work / "demo")
     media_id = app._media(thread, message, media)["id"]
     app.thread(thread, title=title, can_reply=True, features=("photo",))
-    app.publish(thread, "seed", thread=title, sender="Synthetic sender", can_reply=True, text=seed,
-                history=True, message_timestamp_ms=int(time.time() * 1000))
+    seed_id = app.publish(thread, "seed", thread=title, sender="Synthetic sender", can_reply=True, text=seed,
+                          history=True, message_timestamp_ms=int(time.time() * 1000))
+    stages[0] = stage + "02"
+    if build == 103:
+        ui(screen.chat, title)
+    else:
+        ui(screen.window).set_focus()
+        select_chat(screen, title)
+        ui(screen.find, "title", text=title, seconds=15)
+    ui(screen.find, text=seed, seconds=30)
+    ui(screen.window).set_focus()
+    # History omits inline preview bytes. Send the sticker into the focused chat.
+    stages[0] = stage + "03"
+    event_id = app.publish(thread, message, thread=title, sender="Synthetic sender", can_reply=True, media=media,
+                           message_timestamp_ms=int(time.time() * 1000))
+    case = StickerCase(title, seed, seed_id, event_id, media_id)
+    if build == 104:
+        until(lambda: case.persisted(profile), "Candidate fixture stored before upgrade", 30)
+    return case
+
+
+def exercise(case, screen, profile, work, build, stages, *, prepare_only=False):
+    from PIL import ImageGrab
+    from pywinauto import mouse
+
+    stage = "A" if prepare_only else "B" if build == 103 else "C"
 
     def state():
-        return read_row(profile, "SELECT state FROM szp_media WHERE media=? AND part='original'", (media_id,))
+        return case.state(profile)
 
     def picture():
         for widget in screen.parts(control_type="Button"):
@@ -138,20 +211,11 @@ def exercise(scope, screen, profile, work, build, stages):
         return ImageGrab.grab(bbox=(x - radius, y - radius, x + radius + 1, y + radius + 1)).convert("RGB")
 
     def visible_preview(point):
-        return all(max(abs(a - b) for a, b in zip(pixel, paint)) <= 18 for pixel in sample(point, 2).getdata())
+        return all(max(abs(a - b) for a, b in zip(pixel, PAINT)) <= 18 for pixel in sample(point, 2).getdata())
 
     def light_glyph(patch):
         return any(min(pixel) > 222 for pixel in patch.getdata())
 
-    stages[0] = stage + "02"
-    ui(screen.chat, title)
-    ui(screen.find, text=seed, seconds=30)
-    ui(screen.window).set_focus()
-    # History deliberately omits inline preview bytes. Publish a new sticker
-    # into the focused chat and leave the original request pending.
-    stages[0] = stage + "03"
-    app.publish(thread, message, thread=title, sender="Synthetic sender", can_reply=True, media=media,
-                message_timestamp_ms=int(time.time() * 1000))
     stages[0] = stage + "04"
     rect = until(picture, f"{build}: visible sticker button", 20)
     # Wait for the inline picture by sampling away from either possible control.
@@ -159,7 +223,9 @@ def exercise(scope, screen, profile, work, build, stages):
     preview_point = ((rect.left + center[0]) // 2, center[1])
     until(lambda: visible_preview(preview_point), f"{build}: visible inline preview", 20)
     stages[0] = stage + "05"
-    assert state() in (None, ("",)), f"{build}: original requested before click"
+    assert state() == ("",), f"{build}: original was not confirmed idle before click"
+    if prepare_only:
+        return
     waiting_sign = sample(center, 6)
     mouse.click(coords=center)
     until(lambda: state() == ("wanted",), f"{build}: original fetch requested", 15)
@@ -233,7 +299,12 @@ def trial(args, stages):
         original = until(identity, "Windows 103 identity", 90)
         stages[0] = "P05"
         scope = connect_fixture(args.trial_dir, args.helper, args.work)
-        exercise(scope, screen, profile, args.work, 103, stages)
+        baseline = prepare(scope, screen, profile, args.work, 103, stages)
+        exercise(baseline, screen, profile, args.work, 103, stages)
+        candidate = prepare(scope, screen, profile, args.work, 104, stages)
+        assert candidate.seed_id != baseline.seed_id and candidate.event_id != baseline.event_id
+        assert candidate.media_id != baseline.media_id
+        exercise(candidate, screen, profile, args.work, 104, stages, prepare_only=True)
 
         stages[0] = "P06"
         setup = subprocess.Popen([str(args.new), *flags, "/UPDATE=1"])
@@ -245,7 +316,20 @@ def trial(args, stages):
         ui(screen.window, 60)
         assert until(identity, "Windows 104 identity") == original
         print("Existing profile retained after 103 → 104 upgrade", flush=True)
-        exercise(scope, screen, profile, args.work, 104, stages)
+        stages[0] = "C01"
+        until(lambda: candidate.persisted(profile), "Candidate fixture retained after upgrade", 20)
+        assert candidate.state(profile) == ("",)
+        stages[0] = "C02"
+        ui(screen.window).set_focus()
+        stages[0] = "C09"
+        select_chat(screen, candidate.title)
+        stages[0] = "C10"
+        ui(screen.find, "title", text=candidate.title, seconds=20)
+        stages[0] = "C11"
+        ui(screen.find, text=candidate.seed, seconds=30)
+        stages[0] = "C12"
+        ui(screen.window).set_focus()
+        exercise(candidate, screen, profile, args.work, 104, stages)
         stages[0] = "P08"
     finally:
         if setup is not None and setup.poll() is None:

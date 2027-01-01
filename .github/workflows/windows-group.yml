@@ -52,7 +52,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               if ((Test-Path -LiteralPath $marker -PathType Leaf) -and (Get-Item -LiteralPath $marker).Length -eq 3) {
                 $code = Get-Content -LiteralPath $marker -Raw
-                if ($code -cmatch '\A(?:P0[1-8]|B0[1-7]|C0[1-8])\z') { $failure = $code }
+                if ($code -cmatch '\A(?:P0[1-8]|A0[1-5]|B0[1-7]|C0[124-9]|C1[0-2])\z') { $failure = $code }
               }
               throw 'Trial failed'
             }
