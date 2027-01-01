@@ -48,7 +48,12 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     // Opening the chat marks it read, so this is what the list says before.
     val place = rememberChatPlace(id, if (highlight != null) 0 else firstRow?.optInt("unread_count") ?: 0)
     var snapshot by remember(id, ownerId, ready) { mutableStateOf<JSONObject?>(null) }
-    val cached = remember(id, ownerId, ready, inbox) {
+    // A preview can finish after opening while the inbox row is still the same.
+    val readAtEntry = remember(id, ownerId) { firstRow?.optInt("unread_count") == 0 }
+    val previewRevision = if (ready && readAtEntry && isLinkedRef(id) &&
+        !depth.waiting && snapshot == null && anchor == null
+    ) recentChats.revisions.collectAsState().value else 0L
+    val cached = remember(id, ownerId, ready, inbox, previewRevision) {
         if (ready && !depth.waiting && snapshot == null && anchor == null) recentChats.get(id, ready, inbox) else null
     }
     var pending by remember(id, ownerId, ready) { mutableStateOf<PendingAction?>(null) }

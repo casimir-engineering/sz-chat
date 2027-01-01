@@ -43,17 +43,6 @@ internal fun stickerSize(shown: MessagePicture): DpSize {
     return if (ratio >= 1f) DpSize(longest, longest / ratio) else DpSize(longest * ratio, longest)
 }
 
-private class Sticker(val picture: Drawable, val filled: Boolean)
-
-// Whether it has a background of its own up to its corners. One without is drawn as it is.
-private fun filled(path: String): Boolean {
-    val small = ImageDecoder.decodeBitmap(ImageDecoder.createSource(privateFile(path))) { decoder, _, _ ->
-        decoder.setTargetSize(24, 24)
-        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-    }
-    return listOf(1 to 1, 22 to 1, 1 to 22, 22 to 22).all { (x, y) -> small.getPixel(x, y) ushr 24 > 250 }
-}
-
 private val corners = RoundedCornerShape(12.dp)
 
 /** A sticker, moving if it can. It rests while nobody sees it: the view tells the picture. */
@@ -61,16 +50,15 @@ private val corners = RoundedCornerShape(12.dp)
 @Composable
 internal fun StickerContent(item: JSONObject, shown: MessagePicture, size: DpSize, doubleTap: (() -> Unit)?, load: () -> Unit, menu: () -> Unit) {
     val edge = with(LocalDensity.current) { maxOf(size.width, size.height).roundToPx() }
-    val sticker by produceState<Sticker?>(null, shown.path, edge) {
+    val picture by produceState<Drawable?>(null, shown.path, edge) {
         value = if (shown.path.isBlank()) null else withContext(Dispatchers.IO) {
             runCatching {
-                val picture = ImageDecoder.decodeDrawable(ImageDecoder.createSource(privateFile(shown.path))) { decoder, info, _ ->
+                ImageDecoder.decodeDrawable(ImageDecoder.createSource(privateFile(shown.path))) { decoder, info, _ ->
                     val longest = maxOf(info.size.width, info.size.height)
                     require(longest in 1..8192)
                     if (longest > edge) decoder.setTargetSize((info.size.width * edge / longest).coerceAtLeast(1),
                         (info.size.height * edge / longest).coerceAtLeast(1))
                 }
-                Sticker(picture, runCatching { filled(shown.path) }.getOrDefault(false))
             }.getOrNull()
         }
     }
@@ -79,9 +67,8 @@ internal fun StickerContent(item: JSONObject, shown: MessagePicture, size: DpSiz
         onLongClick = menu, onDoubleClick = doubleTap, onClick = if (again == null) ({}) else load)
     if (shown.path.isBlank()) return EmptyPlace("Sticker", onItsWay(item), coming(item)?.string("label").orEmpty(), again?.string("label").orEmpty(),
         Modifier.size(size).clip(corners).then(taps), color = MaterialTheme.colorScheme.onSurface)
-    val picture = sticker?.picture
     AndroidView({ ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "Sticker" } },
-        Modifier.size(size).then(if (sticker?.filled == true) Modifier.clip(corners) else Modifier).then(taps),
+        Modifier.size(size).then(taps),
         update = { view ->
             if (view.drawable !== picture) {
                 view.setImageDrawable(picture)

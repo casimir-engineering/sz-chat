@@ -13,6 +13,8 @@ import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,6 +25,8 @@ internal class RecentChats {
     private var account = ""
     private data class Tail(val data: JSONObject, val summary: Pair<String, String>)
     private val chats = LinkedHashMap<String, Tail>(8, .75f, true)
+    private val revision = MutableStateFlow(0L)
+    val revisions = revision.asStateFlow()
 
     @Synchronized fun update(ready: Boolean, list: JSONObject?) {
         val current = if (ready && list?.string("state") != "device_removed")
@@ -86,12 +90,15 @@ internal class RecentChats {
             rows += row
         }
         rows.asReversed().forEach { tail.put(it) }
-        if (tail.length() == 0) chats.remove(id)
-        else chats[id] = Tail(JSONObject().put("items", tail).put("group", data.optBoolean("group"))
+        if (tail.length() == 0) {
+            if (chats.remove(id) == null) return
+        } else chats[id] = Tail(JSONObject().put("items", tail).put("group", data.optBoolean("group"))
             .put("member_count", data.optInt("member_count")).putOpt("translate", data.optJSONObject("translate"))
             // The field to write in would push the messages up if it came after them.
             .putOpt("composer", data.optJSONObject("composer")).putOpt("features", data.optJSONArray("features")), summary(current))
         if (chats.size > 6) chats.remove(chats.keys.first())
+        // The preview can finish after the person taps the chat, while its inbox row stays the same.
+        revision.value++
     }
 }
 
