@@ -382,12 +382,31 @@ QCheckBox *settingCheck(QVBoxLayout *box, QString key, QString title, bool check
 	return check;
 }
 
+static QIcon feedbackIcon(QColor ink) {
+	auto glyph = QPixmap(72, 72);
+	glyph.fill(Qt::transparent);
+	glyph.setDevicePixelRatio(3.);
+	auto p = QPainter(&glyph);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setPen(Qt::NoPen);
+	p.setBrush(ink);
+	auto bubble = QPainterPath();
+	bubble.addRoundedRect(QRectF(2, 2, 20, 16), 5, 5);
+	p.drawPath(bubble);
+	p.drawPolygon(QPolygonF{ {6, 16}, {6, 22}, {13, 17} });
+	p.setCompositionMode(QPainter::CompositionMode_Clear);
+	p.drawRoundedRect(QRectF(10.9, 4.8, 2.2, 6.4), 1.1, 1.1);
+	p.drawEllipse(QPointF(12, 14), 1.25, 1.25);
+	p.end();
+	return QIcon(glyph);
+}
+
 void setIcon(QPushButton *button, QString name, const Colors &c) {
 	button->setProperty("symbol", name);
 	const auto ink = button->property("kind").toString() == u"send" || button->property("kind").toString() == u"primary"
 		? TelegramUi::contrastText(c.accent)
 		: button->property("onCall").toBool() ? QColor(Qt::white) : c.muted;
-	button->setIcon(TelegramUi::icon(name, ink));
+	button->setIcon(name == u"feedback" ? feedbackIcon(ink) : TelegramUi::icon(name, ink));
 }
 
 void refreshIcons(QWidget *root, const Colors &c) {

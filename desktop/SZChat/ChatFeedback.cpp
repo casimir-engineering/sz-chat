@@ -4,10 +4,13 @@
 #include <QtCore/QBuffer>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QLocale>
+#include <QtCore/QMimeData>
 #include <QtCore/QSettings>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
+#include <QtGui/QShortcut>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QDialogButtonBox>
@@ -29,6 +32,54 @@ namespace {
 
 constexpr auto kPictureBytes = 1500 * 1024;
 constexpr auto kTextLimit = 8000;
+
+class FeedbackText final : public QPlainTextEdit {
+public:
+	using QPlainTextEdit::QPlainTextEdit;
+	QImage pasted;
+	std::function<void()> usePicture;
+	std::function<void()> failed;
+
+protected:
+	bool canInsertFromMimeData(const QMimeData *data) const override {
+		return data->hasImage() || !imageFile(data).isEmpty() || QPlainTextEdit::canInsertFromMimeData(data);
+	}
+
+	void insertFromMimeData(const QMimeData *data) override {
+		// A file copied from the desktop can have its icon on the clipboard too.
+		const auto path = imageFile(data);
+		if (path.isEmpty() && (!data->hasImage() || data->hasUrls())) {
+			return QPlainTextEdit::insertFromMimeData(data);
+		}
+		if (!path.isEmpty()) {
+			const auto file = QFileInfo(path);
+			if (!file.isFile() || file.size() > 64 * 1024 * 1024) return failed();
+		}
+		auto image = path.isEmpty() ? qvariant_cast<QImage>(data->imageData()) : ChatPreview::chosen(path, 6144, true);
+		if (image.isNull()) return failed();
+		image.setDevicePixelRatio(1.);
+		// Flatten transparency against the same background in the preview and in the JPEG.
+		const auto size = image.size().boundedTo(QSize(6144, 6144));
+		auto copy = QImage(image.size().scaled(size, Qt::KeepAspectRatio), QImage::Format_RGB32);
+		if (copy.isNull()) return failed();
+		copy.fill(Qt::white);
+		{
+			auto painter = QPainter(&copy);
+			painter.setRenderHint(QPainter::SmoothPixmapTransform);
+			painter.drawImage(copy.rect(), image);
+		}
+		pasted = std::move(copy);
+		usePicture();
+	}
+
+private:
+	static QString imageFile(const QMimeData *data) {
+		const auto urls = data->urls();
+		if (urls.size() != 1 || !urls.front().isLocalFile() || !urls.front().host().isEmpty()) return {};
+		const auto path = urls.front().toLocalFile();
+		return ChatPreview::isPicture(QFileInfo(path).suffix()) ? path : QString();
+	}
+};
 
 class FeedbackButton final : public QPushButton {
 public:
@@ -315,7 +366,7 @@ void ChatWindow::State::giveFeedback(const QString &words) {
 	view->setAlignment(Qt::AlignCenter);
 	view->setAccessibleName(tr("Screenshot"));
 	box->addWidget(view);
-	const auto text = new QPlainTextEdit(words);
+	const auto text = new FeedbackText(words);
 	text->setObjectName(u"feedbackText"_q);
 	text->setAccessibleName(tr("What went wrong, or what would you like?"));
 	text->setPlaceholderText(tr("What went wrong, or what would you like?"));
@@ -329,6 +380,10 @@ void ChatWindow::State::giveFeedback(const QString &words) {
 	box->addLayout(choices);
 	const auto include = settingCheck(choices, u"feedbackPictureOn"_q, tr("Include screenshot"), true);
 	const auto hide = settingCheck(choices, u"feedbackHide"_q, tr("Hide messages and names"), true);
+	const auto visible = label(tr("Names and messages in pasted pictures stay visible."), u"meta"_q, true);
+	choices->addWidget(visible);
+	const auto restore = button(tr("Use the original screenshot"), u"feedbackRestore"_q);
+	choices->addWidget(restore, 0, Qt::AlignLeft);
 	const auto answer = settingCheck(choices, u"feedbackAnswer"_q,
 		tr("You can answer me (sends your name and Friends ID)"), false);
 	box->addWidget(label(tr("This goes to the people who make SZ Chat, with the screen you were on, your language, "
@@ -345,30 +400,60 @@ void ChatWindow::State::giveFeedback(const QString &words) {
 	row->addWidget(cancel);
 	const auto send = button(tr("Send"), u"sendFeedback"_q, u"primary"_q);
 	row->addWidget(send);
+	for (const auto key : { Qt::Key_Return, Qt::Key_Enter }) {
+		const auto shortcut = new QShortcut(QKeySequence(Qt::CTRL | key), popup);
+		shortcut->setAutoRepeat(false);
+		connect(shortcut, &QShortcut::activated, send, &QPushButton::click);
+	}
+	send->setToolTip(QKeySequence(Qt::CTRL | Qt::Key_Return).toString(QKeySequence::NativeText));
 	box->addLayout(row);
 	const auto fit = [=] {
 		box->activate();
 		popup->setFixedHeight(box->totalHeightForWidth(popup->width()));
 	};
-	const auto update = [=] {
-		view->setVisible(include->isChecked());
-		hide->setEnabled(include->isChecked());
-		if (include->isChecked()) {
-			const auto shown = preview(hide->isChecked() ? picture.hidden : picture.open,
-				{ st::columnWidth - st::margin, st::sideMin }, popup->devicePixelRatioF());
-			view->setPixmap(shown);
-			view->setFixedHeight(qRound(shown.deviceIndependentSize().height()));
-		}
+	const auto selected = [=] {
+		return !text->pasted.isNull() ? text->pasted : hide->isChecked() ? picture.hidden : picture.open;
+	};
+	const auto validate = [=] {
 		const auto length = text->toPlainText().trimmed().toUcs4().size();
 		send->setEnabled(length <= kTextLimit && (length || include->isChecked()));
 		problem->setVisible(length > kTextLimit);
 		if (length > kTextLimit) problem->setText(tr("Shorten your text to 8,000 characters."));
 		fit();
 	};
+	const auto update = [=] {
+		const auto own = !text->pasted.isNull();
+		hide->setVisible(!own);
+		visible->setVisible(own && include->isChecked());
+		restore->setVisible(own && include->isChecked());
+		view->setVisible(include->isChecked());
+		hide->setEnabled(include->isChecked());
+		if (include->isChecked()) {
+			const auto shown = preview(selected(),
+				{ st::columnWidth - st::margin, st::sideMin }, popup->devicePixelRatioF());
+			view->setPixmap(shown);
+			view->setFixedHeight(qRound(shown.deviceIndependentSize().height()));
+		}
+		validate();
+	};
 	for (const auto check : { include, hide }) {
 		connect(check, &QCheckBox::toggled, popup, update);
 	}
-	connect(text, &QPlainTextEdit::textChanged, popup, update);
+	text->failed = [=] {
+		problem->setText(tr("Couldn’t paste this picture. Try another one."));
+		problem->show();
+		fit();
+	};
+	text->usePicture = [=] {
+		if (include->isChecked()) update();
+		else include->setChecked(true);
+	};
+	connect(restore, &QPushButton::clicked, popup, [=] {
+		text->pasted = {};
+		update();
+		text->setFocus();
+	});
+	connect(text, &QPlainTextEdit::textChanged, popup, validate);
 	update();
 	connect(send, &QPushButton::clicked, popup, [=, this] {
 		const auto fail = [=](const QString &message) {
@@ -384,7 +469,7 @@ void ChatWindow::State::giveFeedback(const QString &words) {
 			{ u"text"_q, text->toPlainText().trimmed() },
 			{ u"screen"_q, screen },
 			{ u"language"_q, QLocale().bcp47Name() },
-			{ u"hidden"_q, hide->isChecked() },
+			{ u"hidden"_q, text->pasted.isNull() && hide->isChecked() },
 			{ u"contact"_q, answer->isChecked() },
 		};
 		addDevice(fields);
@@ -392,7 +477,7 @@ void ChatWindow::State::giveFeedback(const QString &words) {
 		if (include->isChecked()) {
 			// The helper takes the file from here and deletes it.
 			path = QDir::tempPath() + u"/szchat-feedback-"_q + token() + u".jpg"_q;
-			if (!storePicture(hide->isChecked() ? picture.hidden : picture.open, path)) {
+			if (!storePicture(selected(), path)) {
 				fail(tr("Couldn’t add the screenshot. Turn it off to send your text."));
 				return;
 			}
