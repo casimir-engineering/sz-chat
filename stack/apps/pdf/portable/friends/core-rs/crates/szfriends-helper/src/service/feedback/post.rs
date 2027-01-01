@@ -469,8 +469,9 @@ impl State {
                 })?;
                 Ok((item, content))
             });
-            let back = move |state: &mut State| state.channel_sealed(&id, made, sealed, taken, edit, then);
-            let _ = input.send(Input::Deferred(Box::new(back)));
+            let feedback = !signed && edit.is_none();
+            let back = Box::new(move |state: &mut State| state.channel_sealed(&id, made, sealed, taken, edit, then));
+            let _ = input.send(if feedback { Input::FeedbackSaved(back) } else { Input::Deferred(back) });
         };
         std::thread::Builder::new().name("szfriends-feedback".into()).spawn(work).ok();
     }

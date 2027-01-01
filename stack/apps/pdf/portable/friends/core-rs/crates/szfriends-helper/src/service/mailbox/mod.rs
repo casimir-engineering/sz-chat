@@ -235,7 +235,8 @@ impl Mailbox {
                 state.rest_interrupted();
                 self.prompt(0.0);
                 if r["own"] == true {
-                    state.last_known_wake(false);
+                    // The host identified another device of ours, not an unknown friend.
+                    state.last_known_wake(true);
                     state.reach_siblings();
                     state.reach_online();
                 }

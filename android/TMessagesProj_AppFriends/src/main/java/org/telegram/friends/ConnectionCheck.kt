@@ -76,7 +76,7 @@ internal object ConnectionCheck {
                 Quiet.watch(context)
             } else if (!Quiet.justChecked(context) || Quiet.askDue(context) || Quiet.tries(context) || PushWake.due(context)) {
                 BackgroundCalls.work(context) {
-                    Quiet.fetch(context)
+                    Quiet.fetch(context, poll = true)
                     if (Quiet.askDue(context)) Quiet.ask(context, rest = false, push = true)
                 }
                 if (Quiet.tries(context)) BackgroundCalls.testing(context) { Quiet.attempt(context) }

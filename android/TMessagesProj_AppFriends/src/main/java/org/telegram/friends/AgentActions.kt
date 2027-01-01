@@ -449,7 +449,7 @@ internal class AgentHands(
         "open" -> plan { page(given) }
         "call" -> plan { call(given.chat()) }
         "write_feedback" -> plan {
-            if (Feedback.text.isNotBlank()) throw ToolFailure("The person has another feedback that isn’t sent yet. It must be sent or emptied first.")
+            if (!Feedback.canStart) throw ToolFailure("The person has another feedback that isn’t sent yet. It must be sent or emptied first.")
             Outcome(JSONObject().put("opens_after_your_answer", true), open = { app.feedback(given.text("text")!!) })
         }
         "change_setting" -> plan { setting(given.text("name")!!, given.text("value")!!) }

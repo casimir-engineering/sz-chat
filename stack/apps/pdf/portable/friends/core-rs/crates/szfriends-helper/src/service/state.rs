@@ -251,6 +251,8 @@ impl State {
             #[cfg(feature = "online")]
             Input::Online(event) => self.online_event(event),
             Input::Deferred(work) => work(self),
+            #[cfg(feature = "feedback")]
+            Input::FeedbackSaved(work) => work(self),
             Input::Shutdown(done) => {
                 self.boost_quitting();
                 drop(self.online.take());

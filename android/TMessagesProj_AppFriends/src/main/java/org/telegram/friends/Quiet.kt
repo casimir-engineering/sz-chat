@@ -238,9 +238,16 @@ internal object Quiet {
         checkedOn == network(context)
 
     /** Fetch what waits, as after a push. */
-    suspend fun fetch(context: Context) {
+    suspend fun fetch(context: Context, poll: Boolean = false) {
         val route = network(context)
-        val reply = FriendsHost.call("push_refresh", JSONObject().put("event", UUID.randomUUID().toString()).put("from", JSONObject.NULL), 10_000)
+        val request = JSONObject().put("event", UUID.randomUUID().toString()).put("from", JSONObject.NULL)
+        if (poll) {
+            // Only a scheduled check with a working Internet connection can skip the wider local search.
+            val manager = context.getSystemService(ConnectivityManager::class.java)
+            if (manager?.getNetworkCapabilities(manager.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
+                request.put("poll", true)
+        }
+        val reply = FriendsHost.call("push_refresh", request, 10_000)
         checked(context, route, reply)
     }
 

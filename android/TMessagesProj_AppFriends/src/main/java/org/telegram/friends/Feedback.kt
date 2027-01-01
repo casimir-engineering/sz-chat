@@ -10,6 +10,7 @@ import android.os.Build
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -22,8 +23,9 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.core.content.edit
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -130,8 +132,15 @@ internal class FeedbackPicture private constructor(val hidden: Bitmap, val open:
     }
 }
 
+/** Only the picture actually chosen for the previous attempt. Never attach it without a new choice. */
+internal class PreviousFeedback(val screen: String, val image: Bitmap?, val hidden: Boolean, val problem: String)
+
 /** One feedback being written. */
-internal class FeedbackDraft(picture: FeedbackPicture?, val screen: String, val owner: Class<*>, field: View?) {
+internal class FeedbackDraft(picture: FeedbackPicture?, val screen: String, val owner: Class<*>, field: View?,
+    val previous: PreviousFeedback? = null) {
+    var include by mutableStateOf(picture != null)
+    var hide by mutableStateOf(true)
+    var contact by mutableStateOf(false)
     var picture by mutableStateOf(picture)
     /** Where the person was typing, while the picture doesn't show the keyboard. */
     var field by mutableStateOf(field)
@@ -147,6 +156,20 @@ internal object Feedback {
     var draft by mutableStateOf<FeedbackDraft?>(null)
     // Stays until it is sent, also when the sheet is closed.
     var text by mutableStateOf("")
+    private var sending = false
+    private var previous: PreviousFeedback? = null
+    val canStart get() = !sending && previous == null && draft == null && text.isBlank()
+    private var cleaning: Job? = null
+
+    // The embedded helper died with the previous process. It only retains sealed items on disk.
+    fun cleanUp(context: Context) {
+        cleaning = FriendsHost.scope.launch(Dispatchers.IO) {
+            File(context.noBackupFilesDir, "Friends/Feedback").listFiles()?.forEach {
+                if (it.extension == "jpg" && it.isFile) it.delete()
+            }
+        }
+    }
+
     // Where controls reach the edge of a window. The feedback button keeps out of there.
     val taken = mutableStateMapOf<Any, Pair<View, Rect>>()
     /** How many pages are open that no picture is made of, not even one the person would agree to. */
@@ -154,6 +177,15 @@ internal object Feedback {
 
     fun open(activity: Activity, screen: String) {
         if (draft != null) return
+        if (sending) {
+            Toast.makeText(activity, "Still sending your feedback.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        previous?.let {
+            draft = FeedbackDraft(null, it.screen, activity.javaClass, null, it)
+            previous = null
+            return
+        }
         val windows = shownWindows(activity)
         draft = FeedbackDraft(FeedbackPicture.take(windows), screen + layer(windows), activity.javaClass, if (withoutPicture > 0) null else typingIn(windows))
     }
@@ -177,36 +209,69 @@ internal object Feedback {
         return null
     }
 
-    /** Null [picture]: without one. */
-    suspend fun send(context: Context, picture: Bitmap?, hidden: Boolean, contact: Boolean, screen: String) {
-        val file = picture?.let { bitmap ->
-            withContext(Dispatchers.IO) {
-                val folder = File(context.noBackupFilesDir, "Friends/Feedback").apply { mkdirs() }
-                // The library deletes them. These are left from a send that was cut short.
-                folder.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000 }?.forEach(File::delete)
-                File(folder, "${UUID.randomUUID()}.jpg").also { target ->
-                    // Leaves room for the text within the 2 MB of one item.
-                    for (quality in listOf(88, 70, 50, 30)) {
-                        target.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality, it)) }
-                        if (target.length() <= 1_500_000) break
-                    }
-                }
+    // Dismiss now. The request belongs to the app. Only the original reply can finish this submission.
+    fun send(context: Context, current: FeedbackDraft, picture: Bitmap?, hidden: Boolean) {
+        if (sending || current !== draft) return
+        sending = true
+        draft = null
+        val words = text
+        val screen = current.screen
+        val contact = current.contact
+        FriendsHost.scope.launch(Dispatchers.Main.immediate) {
+            val progress = launch {
+                delay(1000)
+                Toast.makeText(context, "Sending feedback…", Toast.LENGTH_SHORT).show()
+            }
+            val error = withContext(Dispatchers.IO) {
+                cleaning?.join()
+                submit(context, words, picture, hidden, contact, screen)
+            }
+            progress.cancel()
+            sending = false
+            if (error == null) {
+                if (text == words) text = ""
+                Toast.makeText(context, "Thank you. Your feedback is on its way.", Toast.LENGTH_SHORT).show()
+            } else {
+                previous = PreviousFeedback(screen, picture, hidden, error)
+                Toast.makeText(context, error, Toast.LENGTH_LONG).show()
             }
         }
+    }
+
+    private suspend fun submit(context: Context, words: String, picture: Bitmap?, hidden: Boolean,
+        contact: Boolean, screen: String): String? {
+        val failed = "Couldn’t send your feedback. You can try again."
+        val uncertain = "Couldn’t confirm whether your feedback was sent. Sending again may send it twice."
+        var file: File? = null
+        var pending = false
         try {
-            withContext(NonCancellable) { FriendsHost.call("feedback_send", JSONObject().put("text", text.trim()).put("screen", screen)
+            if (picture != null) {
+                val folder = File(context.noBackupFilesDir, "Friends/Feedback").apply { mkdirs() }
+                val target = File(folder, "${UUID.randomUUID()}.jpg")
+                file = target
+                // Leaves room for the text within the 2 MB of one item.
+                for (quality in listOf(88, 70, 50, 30)) {
+                    target.outputStream().use { check(picture.compress(Bitmap.CompressFormat.JPEG, quality, it)) }
+                    if (target.length() <= 1_500_000) break
+                }
+            }
+            val fields = JSONObject().put("text", words.trim()).put("screen", screen)
                 .put("language", Locale.getDefault().toLanguageTag()).put("hidden", hidden).put("contact", contact)
                 .put("build", BuildConfig.VERSION_CODE.toString())
                 .put("system", "Android ${Build.VERSION.RELEASE}").put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
-                .putOpt("image_path", file?.absolutePath)) }
-        } catch (late: TimeoutCancellationException) {
-            // It may have been accepted, then the picture is still needed.
-            throw IllegalStateException(late)
-        } catch (failure: Exception) {
-            file?.delete()
-            throw failure
+                .putOpt("image_path", file?.absolutePath)
+            // The usual 30 s timeout ends only the wait. A second attempt could post twice.
+            pending = true
+            val reply = FriendsHost.request(FriendsHost.HOST, "feedback_send", fields).reply
+            if (reply.optJSONObject("error")?.optString("code") == "connection_lost") return uncertain
+            pending = false
+            return if (reply.optBoolean("ok")) null else failed
+        } catch (_: Exception) {
+            return if (pending) uncertain else failed
+        } finally {
+            // While the outcome is unknown the helper may still be reading the picture.
+            if (!pending) file?.delete()
         }
-        text = ""
     }
 }
 

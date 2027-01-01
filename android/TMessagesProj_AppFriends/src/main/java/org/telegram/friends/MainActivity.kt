@@ -55,6 +55,7 @@ class Messenger : Application() {
         AppLock.started()
         FriendsHost.install(this, FriendsConfig("SZ Chat", "szmessenger", listOf("*"),
             qrImage = ::friendsIdQr, supportsIdScanner = true, releaseHints = BuildConfig.UPDATE_ENABLED))
+        Feedback.cleanUp(this)
         MeshRelay.install(this)
         GroupPictures.install()
     }
@@ -410,7 +411,7 @@ private fun MessengerScreens() {
         ShutApps.tabs = shutApps
         assistant.leaveShut()
         assistant.app = AgentApp(context, style, folders, library, assistantDirectory, ::show) { words ->
-            if (Feedback.text.isBlank()) Feedback.text = words
+            if (Feedback.canStart) Feedback.text = words
             window?.let { Feedback.open(it, "Assistant") }
         }
     }

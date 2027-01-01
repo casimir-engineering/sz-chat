@@ -42,6 +42,9 @@ pub fn there(conn: &Connection, table: &str) -> bool {
 /// SQLite keeps them right there too.
 const INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS sync_events_lamport ON sync_events(lamport)",
+    // Read markers need the last incoming item in receipt order, even in long linked histories.
+    "CREATE INDEX IF NOT EXISTS messages_incoming ON messages(conversation_id,received_at DESC,item_id DESC) WHERE direction=0 AND kind IN (0,1)",
+    "CREATE INDEX IF NOT EXISTS szp_member_picture ON szp_members(app,member,thread) WHERE picture<>''",
     "CREATE INDEX IF NOT EXISTS messages_calls ON messages(conversation_id,sent_at) WHERE kind=2 AND event_kind='call'",
     "CREATE INDEX IF NOT EXISTS messages_item ON messages(item_id)",
     "CREATE INDEX IF NOT EXISTS szp_shown ON szp_items(app,thread,ts DESC,seq DESC) WHERE kind=outgoing",

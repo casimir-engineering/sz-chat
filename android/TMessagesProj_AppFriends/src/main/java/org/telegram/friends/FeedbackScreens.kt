@@ -1,7 +1,6 @@
 package org.telegram.friends
 
 import android.app.Activity
-import android.widget.Toast
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -74,21 +73,19 @@ internal fun FeedbackSheet() {
     val draft = Feedback.draft?.takeIf { it.owner == activity?.javaClass } ?: return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var include by remember(draft) { mutableStateOf(draft.picture != null) }
-    var hide by remember(draft) { mutableStateOf(true) }
-    var contact by remember(draft) { mutableStateOf(false) }
-    var sending by remember(draft) { mutableStateOf(false) }
-    var failed by remember(draft) { mutableStateOf(false) }
+    val include = draft.include
+    val hide = draft.hide
+    val previous = draft.previous
     var large by remember(draft) { mutableStateOf(false) }
     val own = draft.own
-    val picture = if (!include) null else own ?: draft.picture?.let { if (hide) it.hidden else it.open }
+    val picture = if (!include) null else own ?: previous?.image ?: draft.picture?.let { if (hide) it.hidden else it.open }
     var unread by remember(draft) { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
         if (uri != null) scope.launch {
             unread = false
             try {
                 draft.own = withContext(Dispatchers.IO) { profileBitmap(context, uri, 2400) }
-                include = true
+                draft.include = true
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { unread = true }
         }
@@ -107,7 +104,7 @@ internal fun FeedbackSheet() {
     }
     val tooLong = Feedback.text.length > 8000
     val colors = MaterialTheme.colorScheme
-    fun close() { if (!sending) Feedback.draft = null }
+    fun close() { if (Feedback.draft === draft) Feedback.draft = null }
     var typing by remember { mutableStateOf(false) }
     if (draft.retaking) return
     // Cancel and Send stay above the keyboard; the texts scroll, and the picture makes room.
@@ -116,6 +113,7 @@ internal fun FeedbackSheet() {
         title = { Text("Send feedback") },
         text = { typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            previous?.let { Text(it.problem, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error) }
             if (picture != null) Image(remember(picture) { picture.asImageBitmap() }, "Screenshot that will be sent",
                 Modifier.align(Alignment.CenterHorizontally).heightIn(max = if (typing) 110.dp else 260.dp).border(1.dp, colors.outlineVariant)
                     .clickable(onClickLabel = "Enlarge") { large = true })
@@ -124,45 +122,36 @@ internal fun FeedbackSheet() {
                     missed = false
                     draft.retaking = true
                     try { question.launch(screenQuestion(context)) } catch (_: Exception) { draft.retaking = false; missed = true }
-                }, enabled = !sending, contentPadding = PaddingValues(vertical = 8.dp)) { Text("Show the keyboard too") }
+                }, contentPadding = PaddingValues(vertical = 8.dp)) { Text("Show the keyboard too") }
                 Text(if (missed) "Couldn’t show the keyboard. The picture stays as it was."
                     else "Android will ask to share your screen. The app takes one picture, then sharing stops.",
                     Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 13.sp,
                     color = if (missed) colors.error else colors.onSurfaceVariant)
             }
-            OutlinedTextField(Feedback.text, { Feedback.text = it }, Modifier.fillMaxWidth(), enabled = !sending, minLines = 3,
+            OutlinedTextField(Feedback.text, { if (Feedback.draft === draft) Feedback.text = it }, Modifier.fillMaxWidth(), minLines = 3,
                 maxLines = 8, isError = tooLong, placeholder = { Text("What went wrong, or what would you like?") })
             if (tooLong) Text("Message is too long.", color = colors.error)
+            if (previous?.hidden == false && own == null && picture != null)
+                Text("Names and messages aren’t hidden in this screenshot.", color = colors.onSurface)
             if (own != null && include) Text("Names can’t be hidden in your own screenshot. We can read everything in it.", color = colors.onSurface)
             val flush = PaddingValues(vertical = 8.dp)
-            if (own != null && draft.picture != null) TextButton({ draft.own = null }, enabled = !sending, contentPadding = flush) { Text("Use the picture of this screen") }
+            if (own != null && draft.picture != null) TextButton({ draft.own = null }, contentPadding = flush) { Text("Use the picture of this screen") }
             else TextButton({
                 try { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) } catch (_: Exception) { unread = true }
-            }, enabled = !sending, contentPadding = flush) { Text(if (draft.picture != null || own != null) "Use a screenshot instead" else "Add a screenshot") }
+            }, contentPadding = flush) { Text(if (draft.picture != null || own != null) "Use a screenshot instead" else "Add a screenshot") }
             if (unread) Text("This photo couldn’t be opened. Try another one.", color = colors.error)
-            if (draft.picture != null || own != null) {
-                FeedbackChoice("Include screenshot", include, !sending) { include = it }
-                if (include && own == null) FeedbackChoice("Hide messages and names", hide, !sending) { hide = it }
+            if (draft.picture != null || own != null || previous?.image != null) {
+                FeedbackChoice(if (previous?.image != null && own == null) "Include previous screenshot" else "Include screenshot", include) { draft.include = it }
+                if (include && own == null && previous == null) FeedbackChoice("Hide messages and names", hide) { draft.hide = it }
             }
-            FeedbackChoice("You can answer me", contact, !sending, "Sends your name and Friends ID") { contact = it }
+            FeedbackChoice("You can answer me", draft.contact, "Sends your name and Friends ID") { draft.contact = it }
             Text("The SZ Chat team gets this with your app and Android version, phone model, language and the name of this screen.",
                 fontSize = 13.sp, color = colors.onSurfaceVariant)
-            if (failed) Text("Couldn’t send. Please try again.", Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                color = colors.error)
         } },
-        confirmButton = { TextButton(enabled = !sending && !tooLong && (picture != null || Feedback.text.isNotBlank()), onClick = {
-            sending = true
-            failed = false
-            scope.launch {
-                try {
-                    Feedback.send(context.applicationContext, picture, hide && own == null, contact, draft.screen)
-                    Feedback.draft = null
-                    Toast.makeText(context, "Thank you. Your feedback is on its way.", Toast.LENGTH_SHORT).show()
-                } catch (cancel: CancellationException) { sending = false; throw cancel }
-                catch (_: Exception) { failed = true; sending = false }
-            }
-        }) { Text(if (sending) "Sending…" else "Send") } },
-        dismissButton = { TextButton(::close, enabled = !sending) { Text("Cancel") } })
+        confirmButton = { TextButton(enabled = !tooLong && (picture != null || Feedback.text.isNotBlank()), onClick = {
+            Feedback.send(context.applicationContext, draft, picture, own == null && (previous?.hidden ?: hide))
+        }) { Text("Send") } },
+        dismissButton = { TextButton(::close) { Text("Cancel") } })
     if (large && picture != null) Dialog({ large = false }, DialogProperties(usePlatformDefaultWidth = false,
         decorFitsSystemWindows = false)) {
         Image(remember(picture) { picture.asImageBitmap() }, "Screenshot that will be sent",
@@ -171,13 +160,13 @@ internal fun FeedbackSheet() {
 }
 
 @Composable
-private fun FeedbackChoice(title: String, value: Boolean, enabled: Boolean, note: String = "", set: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(value, enabled = enabled, role = Role.Switch, onValueChange = set).heightIn(min = 48.dp),
+private fun FeedbackChoice(title: String, value: Boolean, note: String = "", set: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(value, role = Role.Switch, onValueChange = set).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
             if (note.isNotEmpty()) Text(note, fontSize = 13.sp)
         }
-        Switch(value, null, enabled = enabled)
+        Switch(value, null)
     }
 }
