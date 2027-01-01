@@ -187,10 +187,10 @@ void ChatWindow::State::renderChats() {
 	// Newest first. The library sorts people already, so one without a time stays below the one before.
 	auto above = std::numeric_limits<qint64>::max();
 	const auto add = [&](QJsonObject summary, bool isGroup) {
-		if (!matches(summary, query)) return;
 		const auto key = str(summary, isGroup ? "group_id" : "conversation_id");
 		if (key.isEmpty() || (!isGroup && carrier(key))) return;
 		const auto ref = isGroup ? u"group:"_q + key : key;
+		if (!matches(summary, query) && !tagMatches(ref, query)) return;
 		// Gone from the list until somebody writes. The search still finds it, and Contacts has the person.
 		if (query.isEmpty() && flag(summary, "chat_deleted") && !drafts.contains((isGroup ? u"g/"_q : u"p/"_q) + key)) return;
 		const auto from = obj(summary, "app");

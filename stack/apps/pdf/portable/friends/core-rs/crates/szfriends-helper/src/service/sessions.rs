@@ -59,6 +59,8 @@ pub struct Sessions {
     /// When small files that wait were last looked for (small_files.rs).
     #[cfg(feature = "online")]
     pub small_files_looked: Option<std::time::Instant>,
+    #[cfg(feature = "online")]
+    pub(super) small_files_after: Option<super::small_files::WaitCursor>,
     /// When messages that no session is about to bring were last looked for ([`State::left_behind`]).
     #[cfg(feature = "online")]
     pub(super) behind_looked: Option<Instant>,

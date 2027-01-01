@@ -547,7 +547,20 @@ pub(super) fn ask(state: &mut State, want: &Want) -> Result<()> {
     )
     .map_err(internal)?;
     let more = json!({"media_id":want.media,"part":want.part});
-    super::chats::act(state, &want.app, &want.thread, &want.event, "fetch", more, &reply)
+    let result = super::chats::act(state, &want.app, &want.thread, &want.event, "fetch", more, &reply);
+    if result.is_err() {
+        // The action can fail after it was queued. Only a fetch with no outbox entry can be retried now.
+        let token = format!("szp2.{reply}");
+        let failed = state.store.connection().execute(
+            "UPDATE szp_media SET state='failed' WHERE app=?1 AND media=?2 AND part=?3 AND reply=?4
+             AND state='wanted' AND transfer='' AND NOT EXISTS(SELECT 1 FROM outbox WHERE client_token=?5)",
+            params![want.app, want.media, want.part, reply, token],
+        );
+        if failed.is_ok_and(|rows| rows > 0) {
+            state.changed();
+        }
+    }
+    result
 }
 
 /// Whether another of the person's devices has the whole file of `transfer`, and if so, whether one is connected.

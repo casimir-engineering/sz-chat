@@ -159,7 +159,7 @@ struct Pace {
     failed: Option<Instant>,
     /// There was a reason to try again while a try was under way.
     again: bool,
-    /// How often one of them got through to the relay, which did not take it.
+    /// Per-item retry weight. Each full tier lets newer reports go first.
     lost: HashMap<String, u32>,
 }
 
@@ -197,11 +197,22 @@ impl Pace {
             self.hurry(false);
         }
     }
+    fn upload_failed(&mut self, id: &str, tried: Tried, rests: bool, unreadable: bool) {
+        if unreadable {
+            // A local read failure belongs to this item. Yield one tier on
+            // the next scheduled attempt even though no relay was reached.
+            let weight = self.lost.entry(id.to_owned()).or_default();
+            *weight = weight.saturating_add(3);
+            self.failed(id, (0, None, false), rests);
+        } else {
+            self.failed(id, tried, rests);
+        }
+    }
     fn went(&mut self, id: &str) {
         self.lost.remove(id);
         *self = Self { lost: std::mem::take(&mut self.lost), ..Self::default() };
     }
-    /// The oldest, but one that the relay did not take three times lets the others go first.
+    /// Oldest within a tier. Three relay failures or one unreadable file yield a tier.
     fn next(&self, oldest_first: Vec<String>) -> Option<String> {
         oldest_first.into_iter().min_by_key(|id| self.lost.get(id).map_or(0, |lost| lost / 3))
     }
@@ -486,6 +497,15 @@ impl State {
             self.channels_woke();
             self.channels_pump();
         }
+    }
+}
+
+// A temporary metadata error must not discard an accepted report on restart
+// or turn a retryable upload into a terminal failure.
+fn missing_payload(path: &Path) -> bool {
+    match path.metadata() {
+        Ok(info) => !info.is_file(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
     }
 }
 

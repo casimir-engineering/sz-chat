@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   helper:
-    if: ${{ github.event_name != 'push' || github.event.head_commit.message != 'Prepare Windows 107 Marketplace opt-in' }}
+    if: ${{ github.event_name != 'push' || github.event.head_commit.message != 'Prepare Windows 108 maintenance opt-in' }}
     runs-on: windows-2022
     timeout-minutes: 90
     steps:

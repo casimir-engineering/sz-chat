@@ -37,7 +37,7 @@ constexpr auto kAgain = 2000;
 constexpr auto kAskFaces = 120;
 constexpr auto kRequests = 3; // The others are behind “All requests”.
 
-enum Role { Ref = Qt::UserRole, Letter, First };
+enum Role { Ref = Qt::UserRole, Letter, First, ContactApp, ContactMember, ContactTag };
 
 constexpr auto kFacesAtOnce = 100;
 
@@ -174,6 +174,7 @@ void ChatWindow::State::buildContacts() {
 	book.search->setMinimumHeight(st::button);
 	book.search->setMaxLength(120);
 	connect(book.search, &QLineEdit::textChanged, this, [this] { renderContacts(); });
+	connect(book.search, &QLineEdit::textChanged, this, &State::queueChatTags);
 	takesCodes(book.search);
 	box->addWidget(book.search);
 	book.tabs = new QTabBar();
@@ -222,13 +223,22 @@ void ChatWindow::State::buildContacts() {
 	below->addWidget(book.list, 1);
 	book.strip = new QHBoxLayout();
 	below->addLayout(book.strip);
-	connect(book.list, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) { openContact(item->data(Ref).toString()); });
-	connect(book.search, &QLineEdit::returnPressed, this, [this] {
-		if (book.list->count() && !book.search->text().trimmed().isEmpty()) openContact(book.list->item(0)->data(Ref).toString());
+	const auto openRow = [this](QListWidgetItem *item) {
+		const auto tag = item->data(ContactTag).toString();
+		if (!tag.isEmpty()) {
+			const auto app = item->data(ContactApp).toString();
+			const auto member = item->data(ContactMember).toString();
+			return showPerson(member, listOf(app), {}, false, tag);
+		}
+		openContact(item->data(Ref).toString());
+	};
+	connect(book.list, &QListWidget::itemClicked, this, openRow);
+	connect(book.search, &QLineEdit::returnPressed, this, [this, openRow] {
+		if (book.list->count() && !book.search->text().trimmed().isEmpty()) openRow(book.list->item(0));
 	});
 	const auto enter = new QShortcut(Qt::Key_Return, book.list, nullptr, nullptr, Qt::WidgetShortcut);
-	connect(enter, &QShortcut::activated, this, [this] {
-		if (const auto item = book.list->currentItem()) openContact(item->data(Ref).toString());
+	connect(enter, &QShortcut::activated, this, [this, openRow] {
+		if (const auto item = book.list->currentItem()) openRow(item);
 	});
 	book.faces.setSingleShot(true);
 	book.faces.setInterval(kAskFaces);
@@ -265,7 +275,7 @@ void ChatWindow::State::loadContacts() {
 		const auto ref = str(person, "conversation_id");
 		if (ref.isEmpty() || ref == u"you" || ref.contains(u':') || str(person, "kind") == u"group" || flag(person, "blocked")
 			|| pending(person) || carrier(ref, false)) continue;
-		friends.append({ ref, str(person, "title"), {}, {}, {}, {} });
+		friends.append({ ref, str(person, "title"), {}, {}, {}, {}, {} });
 	}
 	sortContacts(friends);
 	book.people.insert({}, friends);
@@ -302,7 +312,7 @@ void ChatWindow::State::loadPeople(const QString &app, int offset, QList<Contact
 			// A chat that moved meanwhile can be in two parts.
 			if (flag(row, "group") || had.contains(ref)) continue;
 			had.insert(ref);
-			found.append({ ref, str(row, listed ? "name" : "title"), app, {}, {}, listed ? id : QString() });
+			found.append({ ref, str(row, listed ? "name" : "title"), app, {}, {}, listed ? id : QString(), str(row, "tag_ref") });
 			if (listed && str(book.avatars.value(ref), "kind") != u"image") book.avatars.insert(ref, obj(row, "avatar"));
 		}
 		if (flag(part, "more") && !rows.isEmpty()) return loadPeople(app, offset + int(rows.size()), found);
@@ -351,7 +361,9 @@ void ChatWindow::State::renderContacts() {
 		// One’s own friends come first, then the apps in the order of their tabs.
 		for (auto i = 0; i < book.tabs->count(); ++i) {
 			for (const auto &one : book.people.value(book.tabs->tabData(i).toString())) {
-				if (ListSearch::matches(one.name, query)) shown.append(one);
+				const auto &target = one.tagRef.isEmpty() ? one.ref : one.tagRef;
+				if (ListSearch::matches(one.name, query) || tagMatches(target, query)
+						|| (target != one.ref && tagMatches(one.ref, query))) shown.append(one);
 			}
 		}
 	}
@@ -367,7 +379,7 @@ void ChatWindow::State::renderContacts() {
 	const auto asking = renderRequests(query);
 	if (asking && shown.isEmpty()) book.note->hide();
 	auto now = QStringList{ query.isEmpty() ? book.tab : u"?"_q };
-	for (const auto &one : shown) now << one.ref << one.name;
+	for (const auto &one : shown) now << one.ref << one.name << one.tagRef << one.app << one.id;
 	if (now == book.drawn) {
 		book.list->viewport()->update();
 		return book.faces.start();
@@ -381,6 +393,11 @@ void ChatWindow::State::renderContacts() {
 	for (const auto &one : shown) {
 		const auto item = new QListWidgetItem(one.name, book.list);
 		item->setData(Ref, one.ref);
+		if (!one.tagRef.isEmpty() && !one.app.isEmpty() && !one.id.isEmpty()) {
+			item->setData(ContactApp, one.app);
+			item->setData(ContactMember, one.id);
+			item->setData(ContactTag, one.tagRef);
+		}
 		if (query.isEmpty()) {
 			const auto first = letters.isEmpty() || letters.back() != one.letter;
 			if (first) letters.append(one.letter);

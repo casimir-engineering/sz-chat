@@ -1,6 +1,7 @@
 //! What newer apps say besides text: the fields that go with an event or a conversation record, and the records of
 //! members, reactions, requests, media and actions.
 use super::*;
+use std::collections::HashSet;
 
 /// Fields and kinds that an earlier version read past.
 pub(super) const NEWER: &[&str] = &[
@@ -296,11 +297,17 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
         "read" if !outgoing && !thread.is_empty() && !event.is_empty() => ends::take_read(c, &app, thread, event, v)?,
         "members" if !outgoing && !thread.is_empty() => {
             let Some(ts) = ts else { return Ok(true) };
+            let mut detached = HashSet::new();
             for m in v["members"].as_array().into_iter().flatten().take(200) {
                 let (Ok(id), Some(name)) = (ident(m, "id"), line(m, "name", 120)) else { continue };
                 let shown = "SELECT picture FROM szp_members WHERE app=?1 AND thread=?2 AND member=?3";
                 let before = media::named(c, shown, &[&app, thread, id]);
-                c.execute(
+                let prior_tag_ref = if thread == contacts::CONTACTS && (m["left"] == true || m["me"] == true) {
+                    contacts::current_tag_ref(c, &app, id)?
+                } else {
+                    None
+                };
+                let changed = c.execute(
                     "INSERT INTO szp_members(app,thread,member,name,picture,me,gone,ts,username,phone,chat,start)
                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
                     ON CONFLICT DO UPDATE SET name=excluded.name,picture=excluded.picture,me=excluded.me,
@@ -323,8 +330,12 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
                     ],
                 )
                 .map_err(internal)?;
+                if changed > 0 {
+                    detached.extend(prior_tag_ref);
+                }
                 media::instead(c, &app, &before, &media::named(c, shown, &[&app, thread, id]))?;
             }
+            crate::service::tags::detach_contacts(c, &detached)?;
         }
         "reactions" if !outgoing && !thread.is_empty() && !event.is_empty() => {
             let Some(rev) = time(v, "rev") else { return Ok(true) };

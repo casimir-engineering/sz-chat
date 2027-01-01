@@ -355,6 +355,9 @@ fn prepare(tx: &Connection) -> Result<()> {
     if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_failed'", [])? {
         tx.execute_batch(more::FAILED).map_err(internal)?;
     }
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_member_tag_removed'", [])? {
+        tx.execute_batch(contacts::TAG_IDENTITIES).map_err(internal)?;
+    }
     needs::again(tx)
 }
 

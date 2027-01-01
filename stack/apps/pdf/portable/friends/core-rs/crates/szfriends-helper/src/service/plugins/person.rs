@@ -182,6 +182,11 @@ pub(super) fn of_app(state: &mut State, client: u64, app: &App, thread: &str, ch
             json!({"name":name,"self":about.me,"avatar":builder.linked_avatar(&own, name, name)})
         }
     };
+    if let Some(member) = member.as_deref().filter(|_| !about.me) {
+        if let Some(reference) = contacts::current_tag_ref(c, id, member)? {
+            out["tag_ref"] = json!(reference);
+        }
+    }
     if chat.group && !about.name.is_empty() && out["name"] != about.name.as_str() {
         out["group_name"] = json!(about.name);
     }
