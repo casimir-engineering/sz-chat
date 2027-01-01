@@ -14,7 +14,7 @@ pub(super) const OPEN_AGAIN: &str = "\u{21a9}\u{fe0f} Open again";
 const WORDS_MAX: usize = 200;
 
 /// What a row must be for there to be something to show: a mark without words is only seen at its item.
-pub(super) const VISIBLE: &str = "(done IS NULL OR text<>'')";
+pub(super) const VISIBLE: &str = "((done IS NULL OR text<>'') AND about IS NOT 'react')";
 
 /// Whether these words are a mark's: one short line.
 fn words_fit(words: &str) -> bool {
@@ -69,6 +69,7 @@ pub(super) struct Marks {
     /// By the item they are about, in its version of now.
     by: HashMap<String, Counting>,
     pub was: Was,
+    pub reactions: super::reaction::Choices,
 }
 
 impl Marks {
@@ -97,7 +98,8 @@ impl State {
             let (about, mark): (String, Counting) = mark.map_err(internal)?;
             by.insert(was.now(&about).to_owned(), mark);
         }
-        Ok(Marks { by, was })
+        let reactions = self.channel_reactions(channel, &was)?;
+        Ok(Marks { by, was, reactions })
     }
 
     /// What the item says about being done; `None` while it is open.

@@ -234,8 +234,11 @@ void ChatWindow::State::recall(const QJsonObject &item, const QJsonObject &offer
 	});
 }
 
-void ChatWindow::State::react(const QJsonObject &item, const QString &emoji) {
-	send(u"react"_q, { { u"conversation_id"_q, id }, { u"item_id"_q, itemKey(item) }, { u"emoji"_q, emoji } });
+void ChatWindow::State::react(const QJsonObject &item, const QString &emoji, bool local) {
+	const auto chat = grouped ? u"group:"_q + id : id;
+	auto fields = QJsonObject{{ u"conversation_id"_q, chat }, { u"item_id"_q, itemKey(item) }, { u"emoji"_q, emoji }};
+	if (local) fields.insert(u"local"_q, true);
+	send(u"react"_q, fields);
 }
 
 namespace {

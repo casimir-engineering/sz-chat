@@ -152,7 +152,7 @@ impl State {
             let taken = picture.as_ref().map(|(path, _)| path.clone());
             let by = |json: &[u8], picture: &[u8]| seal::seal_item(&key, json, picture);
             let sealed = seal(content, picture, &by, &out).map(|(id, _)| id);
-            let _ = input.send(Input::Deferred(Box::new(move |state| state.feedback_sealed(sealed, taken, reply))));
+            let _ = input.send(Input::FeedbackSaved(Box::new(move |state| state.feedback_sealed(sealed, taken, reply))));
         };
         std::thread::Builder::new().name("szfriends-feedback".into()).spawn(work).ok();
     }

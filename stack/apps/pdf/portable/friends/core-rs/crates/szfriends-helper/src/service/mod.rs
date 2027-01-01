@@ -207,6 +207,9 @@ pub(crate) enum Input {
     Notify(crate::notify::Response),
     /// Work that finished off the service's thread, to be completed on it.
     Deferred(Box<dyn FnOnce(&mut State) + Send>),
+    /// Finishes a local save that an open feedback form is waiting for.
+    #[cfg(feature = "feedback")]
+    FeedbackSaved(Box<dyn FnOnce(&mut State) + Send>),
     Shutdown(Sender<()>),
 }
 
@@ -631,6 +634,17 @@ const FLOOR: Duration = Duration::from_millis(5);
 const FLOOR_LOG_EVERY: Duration = Duration::from_secs(60);
 const FLOOR_LOG_AFTER: u32 = 10;
 
+// A form waits for its local commit as well as its initial request. Both get the same
+// turn, ahead of incoming file chunks. Network replies stay in their usual order.
+fn for_app(input: &Input) -> bool {
+    match input {
+        Input::Intent(..) | Input::Connected(_) | Input::Disconnected(_) => true,
+        #[cfg(feature = "feedback")]
+        Input::FeedbackSaved(_) => true,
+        _ => false,
+    }
+}
+
 /// Takes everything that waits out of `inbox` and answers the apps' calls in it, in their order (with an app's coming
 /// and going among them) and past what came over the links: the pieces of an arriving file are many, and a call behind them waited for a whole pass after each batch.
 /// Before those, because they open a batch in the store. Whether there was a call.
@@ -641,14 +655,16 @@ fn answer_apps(state: &mut State, inbox: &Receiver<Input>, later: &mut std::coll
         later.extend(inbox.try_iter());
         while let Some(input) = later.get(at) {
             match input {
-                Input::Intent(..) | Input::Connected(_) | Input::Disconnected(_) if since.elapsed() < ASKED_TOGETHER => {
+                _ if for_app(input) => {
+                    if since.elapsed() >= ASKED_TOGETHER {
+                        return answered;
+                    }
                     if let Some(input) = later.remove(at) {
                         state.handle(input);
                         answered = true;
                     }
                 }
-                // The time is over, or everything is.
-                Input::Intent(..) | Input::Connected(_) | Input::Disconnected(_) | Input::Shutdown(_) => return answered,
+                Input::Shutdown(_) => return answered,
                 _ => at += 1,
             }
         }

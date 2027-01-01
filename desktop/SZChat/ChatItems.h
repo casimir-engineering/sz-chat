@@ -227,6 +227,8 @@ struct Bubble {
 	bool collects = false; // Stickers can be added to one’s own.
 	bool makes = false; // And made from any picture.
 	bool react = false;
+	bool localReactions = false;
+	QJsonValue reactionChoices;
 	bool select = false;
 	bool picking = false;
 	bool picked = false;

@@ -86,7 +86,19 @@ fn events(conn: &Connection, tail: &str, binds: &[&dyn rusqlite::ToSql]) -> Resu
 }
 
 pub fn vector(conn: &Connection) -> Result<Vector> {
-    let mut statement = conn.prepare_cached("SELECT author, max(seq) FROM sync_events GROUP BY author")?;
+    // The primary key is (author, seq). Jump backwards from author to author and read only each
+    // one's last sequence. GROUP BY walked the entire log on every sync frame and view refresh.
+    // Keep the reads in one statement so they see the same snapshot, including pending writes.
+    let mut statement = conn.prepare_cached(
+        "WITH RECURSIVE authors(author) AS (
+            SELECT max(author) FROM sync_events
+            UNION ALL
+            SELECT (SELECT max(e.author) FROM sync_events e WHERE e.author < a.author)
+            FROM authors a WHERE a.author IS NOT NULL
+        )
+        SELECT a.author, (SELECT max(e.seq) FROM sync_events e WHERE e.author = a.author)
+        FROM authors a WHERE a.author IS NOT NULL",
+    )?;
     let rows = statement.query_map([], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)))?;
     let mut vector = Vector::new();
     for row in rows {
