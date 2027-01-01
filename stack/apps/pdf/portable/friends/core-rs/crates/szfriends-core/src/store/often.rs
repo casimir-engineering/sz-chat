@@ -41,6 +41,7 @@ pub fn there(conn: &Connection, table: &str) -> bool {
 /// Each is made once, in a transaction of its own; a version without them reads and writes the store as before, and
 /// SQLite keeps them right there too.
 const INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS sync_events_lamport ON sync_events(lamport)",
     "CREATE INDEX IF NOT EXISTS messages_calls ON messages(conversation_id,sent_at) WHERE kind=2 AND event_kind='call'",
     "CREATE INDEX IF NOT EXISTS messages_item ON messages(item_id)",
     "CREATE INDEX IF NOT EXISTS szp_shown ON szp_items(app,thread,ts DESC,seq DESC) WHERE kind=outgoing",
