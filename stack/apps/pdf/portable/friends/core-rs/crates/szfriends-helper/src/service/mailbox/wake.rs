@@ -275,14 +275,18 @@ impl State {
     /// Something of today is neither delivered nor with the host: only this app running can still bring it over.
     fn rest_leaves_waiting(&self) -> bool {
         let now = unix_now();
-        // Avoid walking every contact when there is nothing recent to deliver. Until the
-        // deferred index is ready (or on any query failure), use the ordinary check below.
-        let sql = "SELECT EXISTS(SELECT 1 FROM outbox INDEXED BY outbox_waiting_since
-            WHERE state IN (0,1,2) AND created_at >= ?1)";
-        if matches!(self.store.connection().query_row(sql, [now - WAITS], |r| r.get::<_, bool>(0)), Ok(false)) {
-            return false;
-        }
-        self.store.people_by_latest_interaction().unwrap_or_default().iter().filter(|p| trusted(p)).any(|person| {
+        // Recent queued work is usually sparse. Reuse the waiting index so that
+        // only conversations with candidates need the delivery and trust checks.
+        const SPARSE_ROWS: usize = 16;
+        let recent = (|| -> rusqlite::Result<Vec<String>> {
+            let mut sql = self.store.connection().prepare_cached(
+                "SELECT conversation_id FROM outbox INDEXED BY outbox_waiting_since
+                 WHERE state IN (0,1,2) AND created_at >= ?1 LIMIT ?2"
+            )?;
+            let rows = sql.query_map(rusqlite::params![now - WAITS, (SPARSE_ROWS + 1) as i64], |row| row.get(0))?;
+            rows.collect()
+        })();
+        let waits = |person: &Person| {
             let conversation = &person.conversation_id;
             let Ok(pending) = self.store.pending_outbox(conversation) else { return false };
             let mut pending = pending.iter().filter(|e| now - e.created_at < WAITS).peekable();
@@ -296,7 +300,21 @@ impl State {
                 OutboxKind::Change if !person.identity_key.is_some_and(|root| super::send::change_goes(&self.store, e, &root)) => false,
                 _ => mail.contains(&e.entry_id) && !self.mailbox.rechecks.contains_key(&e.entry_id),
             })
-        })
+        };
+        if let Ok(mut conversations) = recent {
+            if conversations.len() <= SPARSE_ROWS {
+                conversations.sort_unstable();
+                conversations.dedup();
+                let people: Option<Vec<_>> = conversations.iter()
+                    .map(|id| self.store.person_with_conversation(id).ok().flatten())
+                    .collect();
+                if let Some(people) = people {
+                    return people.iter().filter(|person| trusted(person)).any(waits);
+                }
+            }
+        }
+        // Large outboxes and stores still building the optional index use the regular scan.
+        self.store.people_by_latest_interaction().unwrap_or_default().iter().filter(|p| trusted(p)).any(waits)
     }
 
     pub(in crate::service) fn expects_caller(&self, person: &Person) -> bool {
