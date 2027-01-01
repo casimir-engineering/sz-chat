@@ -25,6 +25,7 @@ internal object ConnectionCheck {
     // Unknown at first: an alarm outlives the process that set it.
     private var waiting: Boolean? = null
     private var often = false
+    private var awaiting = false
     // Android lets go of a lock that nothing refers to any more.
     private var lock: PowerManager.WakeLock? = null
 
@@ -35,7 +36,13 @@ internal object ConnectionCheck {
 
     fun update(context: Context, wanted: Boolean) {
         // Also as soon as pushes stop: the next look must not wait for the old alarm.
-        if (wanted != waiting || wanted && !often && Quiet.silent(context)) set(context, wanted)
+        if (wanted != waiting || wanted && !often && Quiet.silent(context)) {
+            set(context, wanted)
+        } else if (wanted && awaiting != Quiet.rests(context)) {
+            val manager = context.getSystemService(AlarmManager::class.java) ?: return
+            // A change to Stay connected does not move the wakeup alarm.
+            setAwaits(context, manager, SystemClock.elapsedRealtime(), Quiet.silent(context))
+        }
     }
 
     private fun set(context: Context, wanted: Boolean) {
@@ -44,6 +51,7 @@ internal object ConnectionCheck {
         if (!wanted) {
             manager.cancel(alarm(context, WAKES))
             manager.cancel(alarm(context, AWAITS))
+            awaiting = false
             return
         }
         val now = SystemClock.elapsedRealtime()
@@ -53,9 +61,14 @@ internal object ConnectionCheck {
         if (exact && silent)
             manager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, now + OFTEN, alarm(context, WAKES))
         else manager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, now + EVERY, alarm(context, WAKES))
+        setAwaits(context, manager, now, silent)
+    }
+
+    private fun setAwaits(context: Context, manager: AlarmManager, now: Long, silent: Boolean) {
         // This one leaves the phone asleep. With the service, the app is connected anyway. Never exact: Android 12 deletes
         // those when the person takes the permission away, and one must be left.
-        if (!Quiet.rests(context)) manager.cancel(alarm(context, AWAITS))
+        awaiting = Quiet.rests(context)
+        if (!awaiting) manager.cancel(alarm(context, AWAITS))
         else manager.set(AlarmManager.ELAPSED_REALTIME, now + if (silent) SOON else EVERY, alarm(context, AWAITS))
     }
 
