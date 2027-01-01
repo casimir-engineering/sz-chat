@@ -35,11 +35,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import app.shenzhen.friends.plugin.FriendsHost
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -240,6 +244,40 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
         }
         MuteChoices({ muting = null }) { until -> chosen { MuteTimes.mute(id, until) } }
     }
+    val batchScope = LocalLifecycleOwner.current.lifecycleScope
+    val batchRows = rememberUpdatedState(combined)
+    fun currentHush(id: String): Hush? = batchRows.value?.entries("rows")?.firstOrNull {
+        it.string("conversation_id") == id && it.has("muted") && inboxBatchChat(id, it)
+    }?.let(::Hush)
+    var muteBatch by remember(store) { mutableStateOf<Set<String>?>(null) }
+    var discardBatch by remember(store) { mutableStateOf<Map<String, Draft>?>(null) }
+    muteBatch?.let { ids ->
+        MuteChoices({ muteBatch = null }, title = "Mute notifications",
+            note = if (ids.size == 1) "Applies to 1 chat." else "Applies to ${ids.size} chats.") { until ->
+            muteBatch = null
+            picked = emptySet()
+            runInboxBatch(batchScope, context, store.account, ids, "mute") { id ->
+                if (currentHush(id)?.muted == false) MuteTimes.mute(id, until)
+            }
+        }
+    }
+    discardBatch?.let { drafts ->
+        val one = drafts.size == 1
+        AlertDialog(onDismissRequest = { discardBatch = null },
+            title = { Text(if (one) "Discard draft?" else "Discard ${drafts.size} drafts?") },
+            text = { Text("Draft text and attachments will be removed. Messages queued to send will be kept.") },
+            dismissButton = { TextButton({ discardBatch = null }) { Text("Cancel") } },
+            confirmButton = { TextButton({
+                discardBatch = null
+                val current = library.state
+                val unchanged = drafts.filter { (id, draft) -> current.drafts[id] === draft }
+                val kept = (current.drafts - unchanged.keys) + unchanged.filterValues { it.pending.isNotEmpty() }
+                    .mapValues { (_, draft) -> Draft(pending = draft.pending) }
+                library.update(current.copy(drafts = kept))
+                picked = emptySet()
+                if (unchanged.size < drafts.size) Toast.makeText(context, "Changed drafts were kept.", Toast.LENGTH_SHORT).show()
+            }) { Text("Discard", color = MaterialTheme.colorScheme.error) } })
+    }
     LaunchedEffect(swiped) {
         if (swiped != null) {
             kotlinx.coroutines.delay(5000)
@@ -287,6 +325,19 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                             }
                             // Feedback channels never go to Assistant.
                             if (base != null && refs.none { isChannelRef(it) || shut(it) }) MenuAction(R.drawable.msg_bot, "Ask Assistant") { more = false; assistant(refs) }
+                            if (selectedRows.size > 1) {
+                                if (library.loaded) MenuAction(
+                                    if (allArchived) R.drawable.msg_unarchive else R.drawable.msg_archive,
+                                    if (allArchived) "Unarchive" else "Archive") {
+                                    more = false
+                                    batch(library.state.batch(localIds, archive = !allArchived))
+                                }
+                                InboxBatchMenu(selectedRows, groups, store.account, library, ::currentHush,
+                                    close = { more = false },
+                                    finish = { more = false; picked = emptySet() },
+                                    mute = { ids -> more = false; muteBatch = ids },
+                                    discard = { drafts -> more = false; discardBatch = drafts })
+                            }
                             selectedRows.singleOrNull()?.let { row ->
                                 val id = row.string("conversation_id")
                                 val canMute = row.has("muted") && !incomingRequest(row)
@@ -719,6 +770,120 @@ private fun folderRow(folder: ChatFolder, chats: List<JSONObject>, index: ChatIn
         .put("timestamp_ms", newest?.optLong("timestamp_ms") ?: 0L).put("time_label", newest?.string("time_label").orEmpty())
         // The bell is for the folder. The numbers go by its chats: one of them may notify all the same.
         .put("unread_count", count(heard)).put("quiet_count", count(quiet)).put("muted", folder.quiet)
+}
+
+private fun inboxBatchAccount(account: String) = account.isNotBlank() &&
+    FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id") == account
+
+/** Confirmed operations can finish after the overflow and the selection have closed. */
+private fun runInboxBatch(scope: CoroutineScope, context: Context, account: String, ids: Set<String>,
+                          action: String, change: suspend (String) -> Unit) {
+    scope.launch {
+        var failed = 0
+        for (id in ids) {
+            if (!inboxBatchAccount(account)) return@launch
+            try { change(id) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { failed++ }
+        }
+        if (failed > 0 && inboxBatchAccount(account)) {
+            val count = if (failed == 1) "1 chat" else "$failed chats"
+            Toast.makeText(context, "Couldn’t $action $count.", Toast.LENGTH_LONG).show()
+        }
+    }
+}
+
+private fun inboxBatchChat(id: String, row: JSONObject) = id.isNotBlank() && !isAppRequest(id) &&
+    row.string("request_direction").isBlank() && !incomingRequest(row)
+
+private fun batchLabel(label: String, count: Int) = "$label ($count)"
+
+@Composable
+private fun InboxBatchMenu(rows: List<JSONObject>, groups: GroupFeed?, account: String, library: ChatLibrary,
+                           currentHush: (String) -> Hush?, close: () -> Unit, finish: () -> Unit, mute: (Set<String>) -> Unit,
+                           discard: (Map<String, Draft>) -> Unit) {
+    val context = LocalContext.current
+    val scope = LocalLifecycleOwner.current.lifecycleScope
+    val index = library.state
+    val groupFeed = groups?.takeIf { "mesh.relay" in FriendsHost.helperCapabilities() }
+    val chats = rows.associateBy { it.string("conversation_id") }.filter { (id, row) -> inboxBatchChat(id, row) }
+    val mutables = chats.filterValues { it.has("muted") }.mapValues { (_, row) -> Hush(row) }
+    val unread = chats.filter { (id, row) ->
+        row.optInt("unread_count") > 0 && if (row.string("kind") == "group") {
+            groupFeed != null && row.string("latest_history_id").isNotBlank()
+        } else id in mutables
+    }
+    val reminders = if (library.loaded) chats.filter { (id, row) ->
+        id in index.reminders && (!row.optBoolean("unread") || id in unread)
+    }.keys else emptySet()
+    val markRead = unread.keys + reminders
+    if (markRead.isNotEmpty()) {
+        MenuAction(R.drawable.msg_markread, batchLabel("Mark as read", markRead.size)) {
+            finish()
+            val current = library.state
+            library.update(current.copy(reminders = current.reminders - (reminders - unread.keys)))
+            runInboxBatch(scope, context, account, unread.keys, "mark as read in") { id ->
+                val row = unread.getValue(id)
+                val target = chatRef(row)
+                if (row.string("kind") == "group") {
+                    val group = row.string("group_id")
+                    if (groupFeed?.markFromInbox(group, row.string("latest_history_id")) != true) return@runInboxBatch
+                } else {
+                    FriendsHost.call("mark_read", JSONObject().put("conversation_id", id))
+                }
+                if (inboxBatchAccount(account)) {
+                    val latest = library.state
+                    if (id in reminders) library.update(latest.copy(reminders = latest.reminders - id))
+                    MessageNotifications.withdraw(context, target)
+                }
+            }
+        }
+    } else if (library.loaded) {
+        val markUnread = chats.filterValues { !it.optBoolean("unread") && it.optInt("unread_count") == 0 }.keys
+        if (markUnread.isNotEmpty()) MenuAction(R.drawable.msg_markunread, batchLabel("Mark as unread", markUnread.size)) {
+            finish()
+            val current = library.state
+            library.update(current.copy(reminders = current.reminders + markUnread))
+        }
+    }
+    val heard = mutables.filterValues { !it.muted }.keys
+    if (heard.isNotEmpty()) MenuAction(R.drawable.msg_mute, batchLabel("Mute", heard.size)) { mute(heard) }
+    val quiet = mutables.filterValues { it.muted }.keys
+    if (quiet.isNotEmpty()) MenuAction(R.drawable.msg_notifications, batchLabel("Unmute", quiet.size)) {
+        finish()
+        runInboxBatch(scope, context, account, quiet, "unmute") { id ->
+            if (currentHush(id)?.muted == true) MuteTimes.unmute(id)
+        }
+    }
+
+    val folderName = LocalFolderName.current
+    val folderAround = LocalFolderAround.current
+    fun canChooseFolder(id: String, hush: Hush) = !hush.muted && !hush.itself && folderMutes() &&
+        (if (hush.folder != null) folderName(hush.folder) != null else notifiesAhead() && folderAround(id) != null)
+    fun setFolderNotifications(ids: Set<String>, always: Boolean) {
+        finish()
+        runInboxBatch(scope, context, account, ids, "change notifications in") { id ->
+            val hush = currentHush(id)
+            if (hush != null && canChooseFolder(id, hush) && hush.always != always) MuteTimes.always(id, always)
+        }
+    }
+    val folderChoices = mutables.filter { (id, hush) -> canChooseFolder(id, hush) }
+    val always = folderChoices.filterValues { !it.always }.keys
+    val follow = folderChoices.filterValues { it.always }.keys
+    if (always.isNotEmpty()) MenuAction(R.drawable.msg_notifications, batchLabel("Always notify", always.size)) {
+        setFolderNotifications(always, true)
+    }
+    if (follow.isNotEmpty()) MenuAction(R.drawable.msg_mute, batchLabel("Use folder notifications", follow.size)) {
+        setFolderNotifications(follow, false)
+    }
+
+    if (library.loaded) {
+        val drafts = index.drafts.filter { (id, draft) -> id in chats && !draft.blank }
+        if (drafts.isNotEmpty()) MenuAction(R.drawable.msg_delete, batchLabel("Discard drafts", drafts.size)) {
+            val current = library.state.drafts.filter { (id, draft) -> drafts[id] === draft }
+            if (current.isNotEmpty()) discard(current) else close()
+        }
+    }
 }
 
 @Composable
