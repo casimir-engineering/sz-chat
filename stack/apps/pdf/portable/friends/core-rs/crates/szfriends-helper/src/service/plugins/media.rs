@@ -21,12 +21,13 @@ const PATIENCE: i64 = 24 * 3600 * 1000;
 const ASKED: i64 = 120_000;
 /// The device that has a file may be out of reach this long before the source is asked for it.
 const APART: i64 = 10_000;
+const CANCEL_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The files that are copied from another of the person's devices, by transfer: what a tap asked for (else it comes
 /// ahead), and when a device that has it was last connected.
 pub(super) type Copying = std::collections::BTreeMap<String, (Option<Want>, i64)>;
 
-/// The state of one the person deleted here to make room: it comes back when they ask for it, not by being seen.
+/// The person deleted this file or stopped getting it. Only an explicit download brings it back.
 pub(super) const CLEARED: &str = "cleared";
 
 /// Something the screen misses.
@@ -47,14 +48,16 @@ pub(super) struct Held {
     ts: i64,
 }
 pub(super) fn held(c: &Connection, app: &str, media: &str, part: &str) -> Option<Held> {
+    read_held(c, app, media, part).ok().flatten()
+}
+
+pub(super) fn read_held(c: &Connection, app: &str, media: &str, part: &str) -> rusqlite::Result<Option<Held>> {
     c.query_row(
         "SELECT state,path,transfer,ts FROM szp_media WHERE app=?1 AND media=?2 AND part=?3",
         [app, media, part],
         |r| Ok(Held { state: r.get(0)?, path: r.get(1)?, transfer: r.get(2)?, ts: r.get(3)? }),
     )
     .optional()
-    .ok()
-    .flatten()
 }
 pub(super) fn here(held: &Option<Held>) -> Option<String> {
     held.as_ref().filter(|h| h.state == "done" && Path::new(&h.path).is_file()).map(|h| h.path.clone())
@@ -279,9 +282,10 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
         let size = path.and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
         facts.file_size = size.unwrap_or(0);
     }
-    // Its original comes at once: no need for a preview besides.
-    let sticker = media["sticker"] == true && !on_tap && !reply && look != Look::Row && facts.file_size <= STICKER;
     let cleared = found.as_ref().is_some_and(|h| h.state == CLEARED);
+    // Its original comes at once: no need for a preview besides.
+    let sticker = media["sticker"] == true && !cleared && !on_tap && !reply
+        && look != Look::Row && facts.file_size <= STICKER;
     let coming = sticker && matches!(facts.transfer_state, Some(Shown::WaitingForYou | Shown::Receiving | Shown::Received));
     if facts.thumbnail_path.is_none() {
         let preview = match media["preview"].as_str() {
@@ -388,7 +392,7 @@ pub(super) fn pass(state: &mut State) {
             // Shown again as soon as one of these is here.
             break;
         }
-        if get(state, &want).is_ok() {
+        if get(state, &want, true).is_ok() {
             open += 1;
         }
     }
@@ -487,9 +491,17 @@ pub(super) fn resume(state: &mut State) {
 }
 
 /// Gets one: from the offer or the person's other device that has it, else from the app.
-pub(super) fn get(state: &mut State, want: &Want) -> Result<()> {
+pub(super) fn get(state: &mut State, want: &Want, automatic: bool) -> Result<()> {
     let c = state.store.connection();
-    let known = held(c, &want.app, &want.media, want.part);
+    let known = read_held(c, &want.app, &want.media, want.part).map_err(internal)?;
+    if let Some(stopped) = known.as_ref().filter(|h| h.state == CLEARED) {
+        if automatic {
+            return Ok(());
+        }
+        if !stopped.transfer.is_empty() {
+            finish_cancel(state, &want.app, &want.media, &stopped.transfer)?;
+        }
+    }
     if here(&known).is_some() {
         return Ok(());
     }
@@ -595,17 +607,74 @@ pub(super) fn new_id() -> String {
 
 /// Stops getting one.
 pub(super) fn stop(state: &mut State, app: &str, media: &str) -> Result<()> {
-    let known = held(state.store.connection(), app, media, "original").filter(|h| h.state == "wanted");
+    let known = read_held(state.store.connection(), app, media, "original")
+        .map_err(internal)?.filter(|h| h.state == "wanted");
     let Some(known) = known else { return Err(IntentError::new("stale")) };
-    if !known.transfer.is_empty() {
-        let _ = state.act(0, Intent::CancelTransfer { transfer_id: known.transfer });
+    state.store.connection().execute(
+        "UPDATE szp_media SET state=?3,path='' WHERE app=?1 AND media=?2 AND part='original'",
+        params![app, media, CLEARED],
+    ).map_err(internal)?;
+    state.connects.wants.borrow_mut().retain(|want| {
+        want.app != app || want.media != media || want.part != "original"
+    });
+    state.changed();
+    if known.transfer.is_empty() {
+        return Ok(());
     }
-    state
-        .store
-        .connection()
-        .execute("UPDATE szp_media SET state='',transfer='' WHERE app=?1 AND media=?2 AND part='original'", [app, media])
-        .map_err(internal)?;
+    let result = finish_cancel(state, app, media, &known.transfer);
+    if result.is_err() {
+        state.connects.cancel_retry = Some(std::time::Instant::now() + CANCEL_RETRY);
+    }
+    result
+}
+
+/// The cleared row keeps the assigned transfer until both its transport and any own-device request stop.
+fn finish_cancel(state: &mut State, app: &str, media: &str, transfer: &str) -> Result<()> {
+    if state.devices.engine.file_requested(&state.store, transfer).map_err(internal)? {
+        state.devices.engine.cancel_file_request(&state.store, transfer).map_err(internal)?;
+        state.pull_not_wanted(transfer);
+        state.pump_sync();
+    }
+    let active = |state: &State| {
+        state.store.transfer(transfer).map(|row| row.is_some_and(|row| {
+            !row.outgoing && matches!(row.state, TransferState::WaitingForYou | TransferState::Receiving)
+        })).map_err(internal)
+    };
+    if active(state)? {
+        // The generic intent first stops a pending acceptance or Get Again and returns.
+        // Settle those here so the intent also stops the assigned direct transport.
+        state.cancel_again(transfer);
+        state.accepting.remove(transfer);
+        state.act(0, Intent::CancelTransfer { transfer_id: transfer.to_owned() })?;
+        if active(state)? {
+            return Err(IntentError::new("internal"));
+        }
+    }
+    state.store.connection().execute(
+        "UPDATE szp_media SET transfer='' WHERE app=?1 AND media=?2 AND part='original' AND state=?3 AND transfer=?4",
+        params![app, media, CLEARED, transfer],
+    ).map_err(internal)?;
     Ok(())
+}
+
+/// Retry transport cancellation even when no chat client is attached.
+pub(super) fn retry_cancellations(state: &mut State) {
+    if state.connects.cancel_retry.is_some_and(|at| std::time::Instant::now() >= at) {
+        finish_cancellations(state);
+    }
+}
+
+/// Reconcile a cancellation left between the durable request and transport cleanup.
+pub(super) fn finish_cancellations(state: &mut State) {
+    let pending = state.store.connection()
+        .prepare_cached("SELECT app,media,transfer FROM szp_media WHERE state=?1 AND part='original' AND transfer<>''")
+        .and_then(|mut q| q.query_map([CLEARED], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<(String, String, String)>>>());
+    let mut retry = pending.is_err();
+    for (app, media, transfer) in pending.unwrap_or_default() {
+        retry |= finish_cancel(state, &app, &media, &transfer).is_err();
+    }
+    state.connects.cancel_retry = retry.then(|| std::time::Instant::now() + CANCEL_RETRY);
 }
 
 /// The transfer that answers `reply`, when two devices asked for the same file and its row has the other one's ID.

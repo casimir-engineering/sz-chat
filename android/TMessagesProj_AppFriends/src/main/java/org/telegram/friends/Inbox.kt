@@ -394,9 +394,10 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                     }
                                     Box(Modifier.padding(horizontal = 12.dp)) { AlwaysOption(id, hush) }
                                 }
-                                if (library.loaded && id in index.drafts) MenuAction(R.drawable.msg_delete, "Discard draft") {
+                                val draft = index.drafts[id]?.takeUnless { it.blank }
+                                if (library.loaded && draft != null) MenuAction(R.drawable.msg_delete, "Discard draft") {
                                     more = false
-                                    batch(index.edit(id, Draft()))
+                                    if (library.state.drafts[id] === draft) discardBatch = mapOf(id to draft)
                                 }
                             }
                         }

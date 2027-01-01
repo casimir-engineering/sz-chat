@@ -75,6 +75,7 @@ pub(crate) struct Connects {
     /// Files that come from another of the person's devices (`media.rs`).
     pub(super) copying: super::media::Copying,
     pub(super) media_seen: Option<(u64, Option<crate::service::auto_files::Network>)>,
+    pub(super) cancel_retry: Option<std::time::Instant>,
     pub(super) left: super::ahead::Left,
     /// Deletions of another device whose chat was not here, and the newest message they were looked for in.
     pub(super) deleted: Option<(Vec<(String, i64)>, i64)>,
@@ -144,7 +145,9 @@ pub(in crate::service) fn resume(state: &mut State) {
             state.know_source(key, &item.peer, PeerAddr { id, direct: reach.direct, relay: reach.relay }, false);
         }
     }
-    if sync(state.store.connection()).is_ok() {
+    let synced = sync(state.store.connection()).is_ok();
+    super::media::finish_cancellations(state);
+    if synced {
         super::media::resume(state);
     }
 }
@@ -390,6 +393,7 @@ fn usable(c: &Connection, item: &Connect, linked: bool) -> Result<bool> {
 /// After every input: what came in is sorted into its conversations, and the
 /// chat apps' lists are sent again if that changed anything.
 pub(in crate::service) fn pass(state: &mut State) {
+    super::media::retry_cancellations(state);
     if state.connects.adopted != Some(state.store.version()) {
         let _ = adopt(state);
         state.connects.adopted = Some(state.store.version());

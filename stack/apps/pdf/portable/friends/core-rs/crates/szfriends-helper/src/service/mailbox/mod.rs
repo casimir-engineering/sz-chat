@@ -149,7 +149,10 @@ fn waited(conn: &rusqlite::Connection, conversation: &str, now: f64) -> rusqlite
         let offer = "SELECT EXISTS(SELECT 1 FROM outbox WHERE entry_id=?1 AND kind=2)";
         let mut offer = conn.prepare(offer)?;
         let mut young = HashSet::new();
-        for id in all.iter().filter(|id| !files.contains(id)) {
+        let older_ids = (files.len() >= 512).then(|| files.iter().collect::<HashSet<&String>>());
+        for id in all.iter().filter(|id| {
+            older_ids.as_ref().map_or_else(|| !files.contains(id), |older| !older.contains(id))
+        }) {
             if offer.query_row([id], |r| r.get(0))? {
                 young.insert(id.clone());
             }

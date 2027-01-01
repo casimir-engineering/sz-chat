@@ -358,6 +358,40 @@ fn prepare(tx: &Connection) -> Result<()> {
     needs::again(tx)
 }
 
+// Each slot belongs to one fixed SQL write in this drain. Keep a singleton
+// on the ordinary execute path. Reuse only from the second visit, without
+// displacing statements used by the rest of the connection.
+#[derive(Default)]
+enum ReplayWrite<'c> {
+    #[default]
+    First,
+    Again,
+    Prepared(Statement<'c>),
+}
+
+impl<'c> ReplayWrite<'c> {
+    fn execute(&mut self, c: &'c Connection, sql: &str, args: impl rusqlite::Params) -> rusqlite::Result<usize> {
+        if matches!(self, Self::First) {
+            *self = Self::Again;
+            return c.execute(sql, args);
+        }
+        if matches!(self, Self::Again) {
+            *self = Self::Prepared(c.prepare(sql)?);
+        }
+        let Self::Prepared(stmt) = self else { unreachable!() };
+        let result = stmt.execute(args);
+        stmt.clear_bindings();
+        result
+    }
+}
+
+#[derive(Default)]
+struct ReplayWrites<'c> {
+    app: ReplayWrite<'c>,
+    name: ReplayWrite<'c>,
+    item: ReplayWrite<'c>,
+}
+
 /// What came in since is put where it belongs.
 fn take_pending(tx: &Connection) -> Result<()> {
     if !exists(tx, "SELECT 1 FROM szp_pending", [])? {
@@ -366,6 +400,7 @@ fn take_pending(tx: &Connection) -> Result<()> {
     {
         let mut q=tx.prepare_cached("SELECT m.seq,m.conversation_id,m.direction,m.body FROM szp_pending p JOIN messages m ON m.seq=p.seq ORDER BY p.seq").map_err(internal)?;
         let mut rows = q.query([]).map_err(internal)?;
+        let mut writes = ReplayWrites::default();
         while let Some(r) = rows.next().map_err(internal)? {
             let body: String = r.get(3).map_err(internal)?;
             let Some((visible, raw)) = body.rsplit_once(MARK) else { continue };
@@ -383,7 +418,7 @@ fn take_pending(tx: &Connection) -> Result<()> {
                 continue;
             }
             let Ok(item) = Item::parse(&data) else { continue };
-            item.insert(tx, seq, &peer, outgoing)?;
+            item.insert(tx, seq, &peer, outgoing, &mut writes)?;
         }
     }
     tx.execute("DELETE FROM szp_pending", []).map_err(internal).map(drop)
@@ -485,17 +520,25 @@ impl<'a> Item<'a> {
             expires: ends::time(&v["expires"]),
         })
     }
-    fn insert(&self, c: &Connection, seq: i64, peer: &str, outgoing: bool) -> Result<()> {
+    fn insert<'c>(
+        &self,
+        c: &'c Connection,
+        seq: i64,
+        peer: &str,
+        outgoing: bool,
+        writes: &mut ReplayWrites<'c>,
+    ) -> Result<()> {
         let app = app_id(peer, self.source);
         // Only incoming source events can suggest a folder. The server-side
         // copy of a sent event is also indexed to authenticate reply targets.
-        c.execute(
+        writes.app.execute(
+            c,
             "INSERT OR IGNORE INTO szp_apps(app,peer,source,name) VALUES(?1,?2,?3,?4)",
             params![app, peer, self.source, self.name],
         )
         .map_err(internal)?;
         if matches!(self.kind, EVENT | RECORD) {
-            c.execute("UPDATE szp_apps SET name=?1 WHERE app=?2 AND name=source", params![self.name, app])
+            writes.name.execute(c, "UPDATE szp_apps SET name=?1 WHERE app=?2 AND name=source", params![self.name, app])
                 .map_err(internal)?;
         }
         if self.kind == RECORD {
@@ -569,7 +612,8 @@ impl<'a> Item<'a> {
         }
         let ts = if self.kind == REPLY && outgoing { self.below(c, &app)? } else { self.ts };
         // The same message read again by a newer version only gains what that version knows.
-        c.execute(
+        writes.item.execute(
+            c,
             "INSERT INTO szp_items(seq,app,thread,event,kind,outgoing,title,sender,body,ts,replyable,target,status,
             search,seen,mine,grp,rev,twin,extra)
             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)
