@@ -146,6 +146,9 @@ QJsonObject hello(bool calls) {
 	if (ChatListener::offered()) caps.append("voice.text.v1");
 #if defined(SZCHAT_MAC_UPDATES) || defined(SZCHAT_WIN_UPDATES)
 	caps.append("szchat.updates");
+#endif
+#if defined(SZCHAT_MAC_UPDATES) || defined(SZCHAT_WIN_UPDATES) \
+		|| (defined(Q_OS_LINUX) && !defined(SZCHAT_LOCAL_ONLY))
 	caps.append("szchat.notifications");
 	caps.append("notifications.focus");
 #endif
