@@ -17,6 +17,12 @@ void ChatWindow::State::noticesPage() {
 	auto parts = QString::fromUtf8(file.readAll()).remove(u'\r').split(u"\n\n\n"_q, Qt::SkipEmptyParts);
 	if (parts.size() < 2) return;
 	parts.removeFirst();
+#ifdef SZCHAT_WINDOWS_BITCHAT
+	auto bitchat = QFile(u":/szchat/bitchat-notices.txt"_q);
+	if (bitchat.open(QIODevice::ReadOnly)) {
+		parts.append(QString::fromUtf8(bitchat.readAll()).remove(u'\r').split(u"\n\n\n"_q, Qt::SkipEmptyParts));
+	}
+#endif
 	const auto popup = new QDialog(w);
 	dialog = popup;
 	popup->setObjectName(u"noticesDialog"_q);

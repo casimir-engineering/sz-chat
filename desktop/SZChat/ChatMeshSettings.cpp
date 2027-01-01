@@ -12,14 +12,14 @@ using namespace ChatUi;
 void ChatWindow::State::applyMesh(const QJsonObject &settings) {
 	meshOptions = settings;
 	meshButton->setVisible(!settings.isEmpty());
-	menuSettings->setVisible(!settings.isEmpty());
 	mesh.setEnabled(!relayPausedForCall && flag(settings, "bitchat"));
 }
 
 void ChatWindow::State::meshSettings() {
-	if (!online || dialog || meshOptions.isEmpty() || (!currentCall.isEmpty() && !compact)) return;
+	if (dialog || (!currentCall.isEmpty() && !compact)) return;
 	leaveSettings();
 	const auto initial = meshOptions;
+	const auto relayAvailable = online && !initial.isEmpty();
 	const auto popup = new QDialog(w);
 	dialog = popup;
 	popup->setObjectName(u"meshDialog"_q);
@@ -56,17 +56,26 @@ void ChatWindow::State::meshSettings() {
 	});
 	behind->addWidget(background);
 	box->addLayout(behind);
-	box->addWidget(label(tr("Mesh relay"), u"section"_q));
-	box->addWidget(label(tr("Forward encrypted messages for nearby devices."), u"meta"_q, true));
-	const auto friends = settingCheck(box, u"friends"_q, tr("SZ Chat"), flag(initial, "friends"));
-	const auto bitChat = settingCheck(box, u"bitchat"_q, tr("BitChat over Bluetooth"), flag(initial, "bitchat"));
+	const auto plugins = button(tr("Plugins"), u"pluginsSettings"_q);
+	box->addWidget(plugins);
+	connect(plugins, &QPushButton::clicked, popup, [=, this] { openMarketplace(popup); });
+	const auto relay = panel(u"meshRelaySettings"_q);
+	box->addWidget(relay);
+	relay->setVisible(relayAvailable);
+	const auto relayBox = new QVBoxLayout(relay);
+	relayBox->setContentsMargins(0, 0, 0, 0);
+	relayBox->setSpacing(st::inset);
+	relayBox->addWidget(label(tr("Mesh relay"), u"section"_q));
+	relayBox->addWidget(label(tr("Forward encrypted messages for nearby devices."), u"meta"_q, true));
+	const auto friends = settingCheck(relayBox, u"friends"_q, tr("SZ Chat"), flag(initial, "friends"));
+	const auto bitChat = settingCheck(relayBox, u"bitchat"_q, tr("BitChat over Bluetooth"), flag(initial, "bitchat"));
 #if !defined(SZCHAT_MAC_MESH) && !defined(SZCHAT_LOCAL_ONLY)
 	bitChat->hide();
 #endif
 	const auto limits = new QFormLayout();
 	limits->setSpacing(st::gap);
 	limits->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-	box->addLayout(limits);
+	relayBox->addLayout(limits);
 	const auto limit = [&](QString key, QString title, int low, int high) {
 		const auto input = new QSpinBox();
 		input->setAccessibleName(title);
@@ -109,9 +118,9 @@ void ChatWindow::State::meshSettings() {
 	connect(bitChat, &QCheckBox::toggled, popup, update);
 	connect(friends, &QCheckBox::toggled, popup, update);
 	update();
-	const auto debug = settingCheck(box, u"debug"_q, tr("Debug mode"), flag(initial, "debug"));
+	const auto debug = settingCheck(relayBox, u"debug"_q, tr("Debug mode"), flag(initial, "debug"));
 	debug->setVisible(initial.contains(u"debug"_q));
-	if (initial.contains(u"debug"_q)) box->addWidget(label(
+	if (initial.contains(u"debug"_q)) relayBox->addWidget(label(
 		tr("Shows a privacy note in Message info."), u"meta"_q, true));
 	feedbackSettings(box, popup);
 	const auto actions = new QHBoxLayout();
@@ -124,11 +133,13 @@ void ChatWindow::State::meshSettings() {
 	actions->addWidget(save);
 	whole->addLayout(actions);
 	connect(save, &QPushButton::clicked, popup, [=, this] {
-		if (!online || dialog != popup || meshOptions.isEmpty()) return;
+		if (dialog != popup) return;
 		if (looks->currentIndex() != QSettings().value(u"appearance"_q, 0).toInt()) {
 			QSettings().setValue(u"appearance"_q, looks->currentIndex());
 			theme();
 		}
+		if (!relayAvailable) { popup->accept(); return; }
+		if (!online || meshOptions.isEmpty()) return;
 		auto changes = QJsonObject();
 		for (const auto check : { friends, bitChat, debug }) {
 			const auto key = check->objectName();

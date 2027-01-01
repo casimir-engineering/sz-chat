@@ -47,19 +47,22 @@ QList<SettingsEntry> ChatWindow::State::settingsTable() {
 	add(P::Background, photo ? tr("Choose another photo…") : tr("Choose a photo…"), { looks, background },
 		u"wallpaper picture image background"_q, u"backgroundPhoto"_q);
 	add(P::Background, tr("Blur the photo"), { looks, background }, u"wallpaper picture background soft unsharp"_q, u"backgroundBlur"_q, photo);
+	add(P::Settings, tr("Plugins"), {}, u"marketplace bitchat install disable nearby bluetooth"_q, u"pluginsSettings"_q);
 	const auto relay = tr("Mesh relay");
 	const auto settings = dialog && dialog->objectName() == u"meshDialog"_q ? dialog.data() : sought.home.data();
 	const auto there = [&](const QString &name) {
 		const auto view = find(settings, name);
 		return view && !view->isHidden();
 	};
-	add(P::Settings, relay, {}, u"nearby forward pass on share network"_q, byTitle);
-	add(P::Settings, tr("SZ Chat"), { relay }, u"forward nearby pass on friends"_q, u"friends"_q);
-	add(P::Settings, tr("BitChat over Bluetooth"), { relay }, u"forward nearby pass on"_q, u"bitchat"_q, there(u"bitchat"_q));
-	add(P::Settings, tr("Maximum hops"), { relay }, u"distance range"_q, u"hops"_q);
-	add(P::Settings, tr("Photo size limit"), { relay }, u"picture image kib"_q, u"picture_kib"_q);
-	add(P::Settings, tr("Hourly data limit"), { relay }, u"traffic size hour network kib"_q, u"budget_kib_hour"_q);
-	add(P::Settings, tr("Debug mode"), { relay }, u"privacy note developer"_q, u"debug"_q, there(u"debug"_q));
+	if (there(u"meshRelaySettings"_q)) {
+		add(P::Settings, relay, {}, u"nearby forward pass on share network"_q, byTitle);
+		add(P::Settings, tr("SZ Chat"), { relay }, u"forward nearby pass on friends"_q, u"friends"_q);
+		add(P::Settings, tr("BitChat over Bluetooth"), { relay }, u"forward nearby pass on"_q, u"bitchat"_q, there(u"bitchat"_q));
+		add(P::Settings, tr("Maximum hops"), { relay }, u"distance range"_q, u"hops"_q);
+		add(P::Settings, tr("Photo size limit"), { relay }, u"picture image kib"_q, u"picture_kib"_q);
+		add(P::Settings, tr("Hourly data limit"), { relay }, u"traffic size hour network kib"_q, u"budget_kib_hour"_q);
+		add(P::Settings, tr("Debug mode"), { relay }, u"privacy note developer"_q, u"debug"_q, there(u"debug"_q));
+	}
 	const auto opinion = tr("Feedback");
 	add(P::Settings, tr("Feedback button"), { opinion }, u"hide show"_q, u"feedbackButton"_q, feedback.supported);
 	add(P::Settings, tr("Send feedback"), { opinion }, u"help support contact problem bug report idea question"_q, u"giveFeedback"_q, feedback.supported);

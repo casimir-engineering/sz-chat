@@ -1,4 +1,9 @@
 #include "FriendsClient.h"
+#include "ChatBitchat.h"
+
+#ifdef SZCHAT_WINDOWS_BITCHAT
+#include <QGuiApplication>
+#endif
 #include "ChatListener.h"
 #include "ChatTranslator.h"
 
@@ -147,6 +152,13 @@ QJsonObject hello(bool calls) {
 	caps.append("translate.relay");
 #endif
 	if (ChatListener::offered()) caps.append("voice.text.v1");
+#ifdef SZCHAT_MAC_BITCHAT
+	caps.append(QString(ChatBitchat::kCapability));
+#elif defined(SZCHAT_WINDOWS_BITCHAT)
+	if (QGuiApplication::platformName() == QStringLiteral("windows")) {
+		caps.append(QString(ChatBitchat::kCapability));
+	}
+#endif
 #if defined(SZCHAT_MAC_UPDATES) || defined(SZCHAT_WIN_UPDATES)
 	caps.append("szchat.updates");
 	caps.append("szchat.notifications");

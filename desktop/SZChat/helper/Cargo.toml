@@ -6,6 +6,7 @@ publish = false
 
 [features]
 device-qa = ["szfriends-helper/testing"]
+bitchat-windows-host = ["szfriends-helper/bitchat-windows-host"]
 default = ["online"]
 online = [
     "szfriends-helper/online",

@@ -79,6 +79,11 @@ else()
     szchat_resource("${CMAKE_CURRENT_LIST_DIR}/../../stack/apps/pdf/portable/friends/ACKNOWLEDGEMENTS.txt" "notices.txt")
 endif()
 
+if(WIN32 AND SZCHAT_WINDOWS_BITCHAT)
+    szchat_resource("${CMAKE_CURRENT_LIST_DIR}/../../stack/apps/pdf/portable/friends/core-rs/BITCHAT-NOTICES.txt"
+        "bitchat-notices.txt")
+endif()
+
 function(szchat_telegram target)
     target_link_libraries(${target} PRIVATE SZChatTelegramUi)
     qt_add_resources(${target} "${target}_ui" PREFIX "/szchat" FILES ${_td_files})

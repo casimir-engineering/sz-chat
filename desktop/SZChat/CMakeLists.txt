@@ -30,7 +30,7 @@ if(WIN32 AND SZCHAT_HELPER_READY)
 elseif(WIN32)
     add_custom_target(SZChatHelper
         COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/helper/build.ps1"
-            "${CMAKE_BINARY_DIR}" "${SZCHAT_LOCAL_ONLY}" "${SZCHAT_BUILD}" "${PROJECT_VERSION}"
+            "${CMAKE_BINARY_DIR}" "${SZCHAT_LOCAL_ONLY}" "${SZCHAT_BUILD}" "${PROJECT_VERSION}" "${SZCHAT_WINDOWS_BITCHAT}"
         BYPRODUCTS "${CMAKE_BINARY_DIR}/szchat-helper.exe"
         VERBATIM USES_TERMINAL)
 else()

@@ -403,7 +403,8 @@ void ChatWindow::State::searchSettings(QDialog *popup, QVBoxLayout *box, QWidget
 // Another page takes the place of the settings, which come back with their words as soon as it is closed.
 void ChatWindow::State::openSetting(const SettingsEntry &entry) {
 	const auto popup = QPointer<QDialog>(dialog);
-	if (!popup || popup->objectName() != u"meshDialog"_q || sought.opening || !online || (!currentCall.isEmpty() && !compact)) return;
+	if (!popup || popup->objectName() != u"meshDialog"_q || sought.opening || (!currentCall.isEmpty() && !compact)) return;
+	if (!online && entry.place != SettingsPlace::Settings && entry.place != SettingsPlace::Background) return;
 	// It may have gone meanwhile.
 	if (!settingsTable().contains(entry)) return sought.refresh();
 	const auto away = [=, this](const std::function<void()> &run) {

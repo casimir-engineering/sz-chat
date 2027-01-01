@@ -183,6 +183,7 @@ void ChatWindow::State::updateCalls(const QJsonObject &state) {
 	const auto pause = flag(state, "busy") || phase == u"incoming" || phase == u"outgoing" || phase == u"active";
 	if (pause != relayPausedForCall) {
 		relayPausedForCall = pause;
+		refreshBitchatContext();
 		mesh.setEnabled(!pause && online && flag(meshOptions, "bitchat"));
 	}
 	const auto title = !flag(state, "screen") ? tr("SZ Chat")

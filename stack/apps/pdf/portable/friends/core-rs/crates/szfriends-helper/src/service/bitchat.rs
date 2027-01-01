@@ -12,7 +12,9 @@ pub(super) const CAPABILITY: &str = "bitchat.public.v1";
 pub(super) const INTENTS: [&str; 5] = [
     "bitchat_foreground", "bitchat_join", "bitchat_receive", "bitchat_send", "bitchat_leave",
 ];
-pub(super) const SUPPORTED: bool = cfg!(any(target_os = "android", target_os = "ios"));
+const WINDOWS_HOST: bool = cfg!(all(target_os = "windows", feature = "bitchat-windows-host"));
+pub(super) const SUPPORTED: bool =
+    cfg!(any(target_os = "android", target_os = "ios")) || WINDOWS_HOST;
 
 const MAX_PACKET: usize = 512;
 const MAX_BASE64: usize = MAX_PACKET.div_ceil(3) * 4;
@@ -20,7 +22,11 @@ const MAX_BASE64: usize = MAX_PACKET.div_ceil(3) * 4;
 pub(super) fn allows(client: &ClientInfo) -> bool {
     let native = (cfg!(target_os = "android") && client.toolkit == "android")
         || (cfg!(target_os = "ios") && client.toolkit == "ios");
-    native && super::mesh::chat_app(&client.app_id) && client.capabilities.contains(CAPABILITY)
+    let windows = WINDOWS_HOST
+        && client.toolkit == "qt6"
+        && client.app_id == "app.shenzhen.szchat";
+    ((native && super::mesh::chat_app(&client.app_id)) || windows)
+        && client.capabilities.contains(CAPABILITY)
 }
 
 type Result<T> = std::result::Result<T, &'static str>;
