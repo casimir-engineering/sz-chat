@@ -1,0 +1,660 @@
+--- a/desktop/SZChat/CMakeLists.txt
++++ b/desktop/SZChat/CMakeLists.txt
+@@ -54,6 +54,9 @@
+ endfunction()
+ szchat_link(SZChat)
+ add_dependencies(SZChat SZChatHelper)
++if(TARGET SZChatLinuxUpdater)
++    add_dependencies(SZChat SZChatLinuxUpdater)
++endif()
+ 
+ if(APPLE)
+     set(app_id app.shenzhen.szchat)
+--- a/desktop/SZChat/Linux.cmake
++++ b/desktop/SZChat/Linux.cmake
+@@ -5,11 +5,20 @@
+ # Linux has a number of its own: it isn't released with every version for the Mac.
+ set(SZCHAT_BUILD 100)
+ 
+-# Used only to try out an update with a key and a server of one's own: never in a release.
++# Private updater builds use the fixed loopback feed and a disposable public key.
++option(SZCHAT_LINUX_UPDATE_TRIAL "Build the private loopback AppImage updater" OFF)
+ set(SZCHAT_TEST_BUILD "" CACHE STRING "Build number of a trial build")
+-set(SZCHAT_TEST_UPDATES "" CACHE STRING "Definitions for a trial of the updater")
+-if(SZCHAT_TEST_BUILD)
++set(SZCHAT_LINUX_UPDATE_TRIAL_KEY "" CACHE STRING "Disposable updater public key in base64 DER")
++if(SZCHAT_LINUX_UPDATE_TRIAL)
++    string(LENGTH "${SZCHAT_LINUX_UPDATE_TRIAL_KEY}" updater_key_length)
++    if(SZCHAT_LOCAL_ONLY OR NOT SZCHAT_TEST_BUILD MATCHES "^[1-9][0-9]*$" OR SZCHAT_TEST_BUILD GREATER 2147483647
++            OR NOT updater_key_length EQUAL 124 OR NOT SZCHAT_LINUX_UPDATE_TRIAL_KEY MATCHES "^[A-Za-z0-9+/]+==$"
++            OR SZCHAT_TEST_UPDATES)
++        message(FATAL_ERROR "AppImage updater trial requires the regular desktop app, a trial build number and a disposable public key.")
++    endif()
+     set(SZCHAT_BUILD "${SZCHAT_TEST_BUILD}")
++elseif(SZCHAT_TEST_BUILD OR SZCHAT_TEST_UPDATES OR SZCHAT_LINUX_UPDATE_TRIAL_KEY)
++    message(FATAL_ERROR "Clear updater trial inputs before configuring a standard Linux package.")
+ endif()
+ 
+ # Reads and writes QR codes, the same as on Windows.
+@@ -41,8 +50,12 @@
+ target_link_libraries(SZChatWidgets PUBLIC ZXing::ZXing Qt6::DBus Qt6::Pdf PkgConfig::FFMPEG PkgConfig::ECHO PkgConfig::READER
+     PkgConfig::CRYPTO z pthread dl m)
+ set_source_files_properties(ChatFeedback.cpp PROPERTIES COMPILE_DEFINITIONS "SZCHAT_BUILD=${SZCHAT_BUILD}")
+-if(NOT SZCHAT_LOCAL_ONLY)
+-    target_sources(SZChatWidgets PRIVATE LinuxUpdate.cpp LinuxUpdate.h WinUpdate.cpp WinUpdatePieces.cpp WinUpdatePieces.h
++if(SZCHAT_LINUX_UPDATE_TRIAL)
++    add_executable(SZChatLinuxUpdater LinuxUpdateWorker.cpp LinuxUpdateFiles.h)
++    target_compile_features(SZChatLinuxUpdater PRIVATE cxx_std_20)
++    target_link_libraries(SZChatLinuxUpdater PRIVATE Qt6::Core)
++    set_target_properties(SZChatLinuxUpdater PROPERTIES OUTPUT_NAME "szchat-updater" INSTALL_RPATH "$ORIGIN/../lib")
++    target_sources(SZChatWidgets PRIVATE LinuxUpdate.cpp LinuxUpdate.h LinuxUpdateFiles.h WinUpdate.cpp WinUpdatePieces.cpp WinUpdatePieces.h
+         UpdateDifference.cpp UpdateDifference.h)
+     # Puts an update together from what changed. Version 1.5.7, the same as on Windows.
+     set(ZSTD_BUILD_PROGRAMS OFF)
+@@ -56,6 +69,10 @@
+     FetchContent_MakeAvailable(zstd)
+     target_link_libraries(SZChatWidgets PRIVATE libzstd_static)
+     target_compile_definitions(SZChatWidgets PUBLIC SZCHAT_WIN_UPDATES=1)
+-    set_source_files_properties(WinUpdate.cpp PROPERTIES COMPILE_DEFINITIONS
+-        "SZCHAT_BUILD=${SZCHAT_BUILD};SZCHAT_UPDATE_PLATFORM=\"linux-x64\";SZCHAT_UPDATE_EXTENSION=\".AppImage\";${SZCHAT_TEST_UPDATES}")
++    set_property(SOURCE WinUpdate.cpp PROPERTY COMPILE_DEFINITIONS
++        "SZCHAT_BUILD=${SZCHAT_BUILD}"
++        "SZCHAT_UPDATE_PLATFORM=\"linux-x64\""
++        "SZCHAT_UPDATE_EXTENSION=\".AppImage\""
++        "SZCHAT_UPDATE_TEST_BASE=\"http://127.0.0.1:8471/_github_asset/appimage-trial/\""
++        "SZCHAT_UPDATE_TEST_KEY=\"${SZCHAT_LINUX_UPDATE_TRIAL_KEY}\"")
+ endif()
+--- a/desktop/SZChat/LinuxUpdate.cpp
++++ b/desktop/SZChat/LinuxUpdate.cpp
+@@ -1,10 +1,12 @@
+ #include "LinuxUpdate.h"
++#include "LinuxUpdateFiles.h"
+ 
+ #include <QtCore/QCoreApplication>
+ #include <QtCore/QCryptographicHash>
+ #include <QtCore/QFile>
+ #include <QtCore/QFileInfo>
+ #include <QtCore/QProcess>
++#include <QtCore/QRandomGenerator>
+ #include <QtCore/QSettings>
+ 
+ #include <openssl/evp.h>
+@@ -18,7 +20,49 @@
+ namespace {
+ 
+ QString own() {
+-	return qEnvironmentVariable("APPIMAGE");
++	const auto image = qEnvironmentVariable("APPIMAGE");
++	const auto appdir = qEnvironmentVariable("APPDIR");
++	if (!image.startsWith('/') || !appdir.startsWith('/')
++			|| QDir(appdir).canonicalPath() != appdir
++			|| QFileInfo("/proc/self/exe").canonicalFilePath() != appdir + "/usr/bin/szchat") return {};
++	const auto invocation = qEnvironmentVariable("ARGV0");
++	if (!invocation.isEmpty()) {
++		const auto working = qEnvironmentVariable("OWD");
++		const auto opened = invocation.startsWith('/') ? invocation
++			: working.startsWith('/') ? QDir(working).absoluteFilePath(invocation) : QString();
++		if (opened.isEmpty() || opened.split('/').contains(QStringLiteral(".."))
++				|| QDir::cleanPath(opened) != image) return {};
++	}
++	return image;
++}
++
++QByteArray stagingName() {
++	auto *random = QRandomGenerator::system();
++	return ".szchat-update-" + QByteArray::number(random->generate64(), 16).rightJustified(16, '0')
++		+ QByteArray::number(random->generate64(), 16).rightJustified(16, '0');
++}
++
++bool copyCandidate(const QString &input, const QByteArray &sha256, int directory, mode_t mode,
++		struct stat &result) {
++	const auto path = QFile::encodeName(input);
++	if (path.contains('\0') || QFile::decodeName(path) != input) return false;
++	const auto source = Files::Fd(::open(path.constData(), Files::ReadFlags));
++	struct stat info{};
++	if (!Files::regular(source.get(), info) || info.st_size <= 0 || info.st_size > Files::Limit) return false;
++	const auto target = Files::Fd(::openat(directory, "new",
++		O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
++	auto from = QFile(), to = QFile();
++	if (!target || !from.open(source.get(), QIODevice::ReadOnly, QFileDevice::DontCloseHandle)
++			|| !to.open(target.get(), QIODevice::ReadWrite, QFileDevice::DontCloseHandle)) return false;
++	qint64 length = 0;
++	while (!from.atEnd()) {
++		const auto bytes = from.read(512 * 1024);
++		length += bytes.size();
++		if (bytes.isEmpty() || length > info.st_size || to.write(bytes) != bytes.size()) return false;
++	}
++	return length == info.st_size && to.flush() && Files::digest(target.get(), sha256)
++		&& !::fchmod(target.get(), mode & 0777) && !::fsync(target.get())
++		&& Files::regular(target.get(), result);
+ }
+ 
+ }
+@@ -35,45 +79,59 @@
+ }
+ 
+ bool possible() {
+-	return !own().isEmpty() && QFileInfo(own()).isFile();
++	const auto path = own();
++	return !path.isEmpty() && bool(Files::open(path).directory);
+ }
+ 
+ void install(const QString &file, const QByteArray &sha256, int build) {
+-	// A link stays where it is. What it leads to is replaced.
+-	const auto place = QFileInfo(own()).canonicalFilePath();
+-	if (place.isEmpty()) return;
+-	const auto fresh = place + u".new"_s, before = place + u".before"_s;
+-	QFile::remove(fresh);
+-	const auto ready = [&] {
+-		// The copy is checked, so nothing can replace it between the check and the start.
+-		if (!QFile::copy(file, fresh)) return false;
+-		auto check = QFile(fresh);
+-		auto hash = QCryptographicHash(QCryptographicHash::Sha256);
+-		if (!check.open(QIODevice::ReadOnly) || !hash.addData(&check) || hash.result().toHex() != sha256) return false;
+-		check.close();
+-		if (!check.setPermissions(QFileInfo(place).permissions() | QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)) return false;
++	const auto path = own();
++	const auto place = Files::open(path);
++	if (!place.directory) return;
++	const auto directory = place.directory.get();
++	const auto installed = Files::Fd(::openat(directory, place.name.constData(), Files::ReadFlags));
++	struct stat installedInfo{};
++	if (!Files::regular(installed.get(), installedInfo)
++			|| Files::pin(installedInfo) != Files::pin(place.appInfo)) return;
++	const auto oldSha = Files::hashImage(installed.get());
++	if (oldSha.isEmpty()) return;
++	const auto name = stagingName();
++	if (::mkdirat(directory, name.constData(), 0700)) return;
++	const auto staging = Files::stage(directory, name);
++	struct stat fresh{}, stagingInfo{};
++	const auto worker = QCoreApplication::applicationDirPath() + "/szchat-updater";
++	if (staging && Files::trustedDirectory(staging.get(), ::geteuid(), stagingInfo)
++			&& copyCandidate(file, sha256, staging.get(), place.appInfo.st_mode, fresh)
++			&& !::fsync(staging.get()) && !::fsync(directory)
++			&& QProcess::startDetached(worker, {path, QString::fromLatin1(name),
++				QString::number(QCoreApplication::applicationPid()),
++				QString::fromLatin1(Files::pin(place.directoryInfo)),
++				QString::fromLatin1(Files::pin(stagingInfo)),
++				QString::fromLatin1(Files::pin(place.appInfo)),
++				QString::fromLatin1(Files::pin(fresh)), QString::fromLatin1(oldSha),
++				QString::fromLatin1(sha256)})) {
+ 		auto settings = QSettings();
+ 		settings.setValue(u"update/installing"_s, build);
+ 		settings.sync();
+-		return true;
+-	}();
+-	if (!ready) QFile::remove(fresh);
+-	// The second start finds the note above and says that the update didn’t work.
+-	const auto script = uR"(
+-place=$1 fresh=$2 before=$3 old=$4
+-while kill -0 "$old" 2>/dev/null; do sleep 0.2; done
+-if [ -f "$fresh" ] && mv -f "$place" "$before"; then
+-	if mv -f "$fresh" "$place"; then
+-		"$place" & new=$!
+-		sleep 6
+-		if kill -0 $new 2>/dev/null || wait $new; then rm -f "$before"; exit 0; fi
+-	fi
+-	mv -f "$before" "$place"
+-fi
+-exec "$place"
+-)"_s;
+-	QProcess::startDetached(u"/bin/sh"_s, { u"-c"_s, script, u"szchat-update"_s, place, fresh, before,
+-		QString::number(QCoreApplication::applicationPid()) }, QFileInfo(place).path());
++		return;
++	}
++	if (staging) ::unlinkat(staging.get(), "new", 0);
++	::unlinkat(directory, name.constData(), AT_REMOVEDIR);
++}
++
++void confirmStarted() {
++	const auto name = qgetenv("SZCHAT_LINUX_UPDATE_STAGE");
++	qunsetenv("SZCHAT_LINUX_UPDATE_STAGE");
++	if (!Files::stagingName(name)) return;
++	const auto place = Files::open(own());
++	if (!place.directory) return;
++	const auto staging = Files::stage(place.directory.get(), name);
++	if (!staging) return;
++	const auto marker = Files::Fd(::openat(staging.get(), "ready",
++		O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
++	const auto data = name + ':' + QByteArray::number(QCoreApplication::applicationPid()) + '\n';
++	if (!marker || ::write(marker.get(), data.constData(), data.size()) != data.size() || ::fsync(marker.get())) return;
++	auto settings = QSettings();
++	settings.remove(u"update/installing"_s);
+ }
+ 
+ }
+--- a/desktop/SZChat/LinuxUpdate.h
++++ b/desktop/SZChat/LinuxUpdate.h
+@@ -12,5 +12,7 @@
+ [[nodiscard]] bool possible();
+ // Puts the new file in the place of this one, waits for this process and opens it. The old one comes back if that fails.
+ void install(const QString &file, const QByteArray &sha256, int build);
++// A visible replacement has also completed the normal helper handshake.
++void confirmStarted();
+ 
+ }
+--- /dev/null
++++ b/desktop/SZChat/LinuxUpdateFiles.h
+@@ -0,0 +1,137 @@
++#pragma once
++
++#include <QtCore/QByteArray>
++#include <QtCore/QCryptographicHash>
++#include <QtCore/QDir>
++#include <QtCore/QFile>
++#include <QtCore/QStringList>
++
++#include <fcntl.h>
++#include <pwd.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <utility>
++
++namespace LinuxUpdate::Files {
++
++constexpr qint64 Limit = 256 * 1024 * 1024;
++constexpr auto DirectoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
++constexpr auto ReadFlags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
++
++class Fd {
++public:
++	explicit Fd(int value = -1) : _value(value) {}
++	Fd(Fd &&other) noexcept : _value(std::exchange(other._value, -1)) {}
++	Fd &operator=(Fd &&other) noexcept {
++		std::swap(_value, other._value);
++		return *this;
++	}
++	~Fd() { if (_value >= 0) ::close(_value); }
++	explicit operator bool() const { return _value >= 0; }
++	int get() const { return _value; }
++private:
++	int _value;
++};
++
++struct Installation {
++	Fd directory;
++	QByteArray name;
++	struct stat directoryInfo{}, appInfo{};
++};
++
++inline QString home() {
++	struct passwd entry{}, *found = nullptr;
++	char buffer[16384];
++	return (::getpwuid_r(::geteuid(), &entry, buffer, sizeof(buffer), &found) == 0 && found && entry.pw_dir)
++		? QFile::decodeName(entry.pw_dir) : QString();
++}
++
++inline bool trustedDirectory(int fd, uid_t owner, struct stat &result) {
++	return fd >= 0 && !::fstat(fd, &result) && S_ISDIR(result.st_mode) && result.st_uid == owner
++		&& !(result.st_mode & (S_IWGRP | S_IWOTH));
++}
++
++inline bool regular(int fd, struct stat &result) {
++	return fd >= 0 && !::fstat(fd, &result) && S_ISREG(result.st_mode) && result.st_uid == ::geteuid()
++		&& result.st_nlink == 1 && !(result.st_mode & (S_IWGRP | S_IWOTH | S_ISUID | S_ISGID));
++}
++
++inline bool image(int fd) {
++	unsigned char header[20] = {};
++	return ::pread(fd, header, sizeof(header), 0) == sizeof(header)
++		&& header[0] == 0x7f && header[1] == 'E' && header[2] == 'L' && header[3] == 'F'
++		&& header[4] == 2 && header[5] == 1 && header[8] == 'A' && header[9] == 'I' && header[10] == 2
++		&& header[18] == 62 && header[19] == 0;
++}
++
++inline Installation open(const QString &path) {
++	const auto owner = ::geteuid();
++	const auto user = home();
++	if (!owner || user.isEmpty() || user == "/" || QDir::cleanPath(user) != user
++			|| QDir::cleanPath(path) != path || !path.startsWith(user + '/')) return {};
++	auto parts = path.split('/', Qt::SkipEmptyParts);
++	const auto name = QFile::encodeName(parts.takeLast());
++	if (name.isEmpty() || name.contains('\0')) return {};
++	auto directory = Fd(::open("/", DirectoryFlags));
++	struct stat directoryInfo{};
++	if (!trustedDirectory(directory.get(), 0, directoryInfo)) return {};
++	auto prefix = QString();
++	for (const auto &part : parts) {
++		const auto bytes = QFile::encodeName(part);
++		if (bytes.contains('\0') || QFile::decodeName(bytes) != part) return {};
++		prefix += '/' + part;
++		directory = Fd(::openat(directory.get(), bytes.constData(), DirectoryFlags));
++		const auto expected = prefix == user || prefix.startsWith(user + '/') ? owner : 0;
++		if (!trustedDirectory(directory.get(), expected, directoryInfo)) return {};
++	}
++	if (QFile::decodeName(name) != path.section('/', -1) || directoryInfo.st_uid != owner
++			|| !(directoryInfo.st_mode & S_IWUSR)) return {};
++	const auto app = Fd(::openat(directory.get(), name.constData(), ReadFlags));
++	struct stat appInfo{};
++	if (!regular(app.get(), appInfo) || !(appInfo.st_mode & S_IXUSR) || !image(app.get())) return {};
++	return {std::move(directory), name, directoryInfo, appInfo};
++}
++
++inline QByteArray pin(const struct stat &info) {
++	return QByteArray::number(qulonglong(info.st_dev)) + ':' + QByteArray::number(qulonglong(info.st_ino));
++}
++
++inline bool stagingName(const QByteArray &name) {
++	const auto prefix = QByteArray(".szchat-update-");
++	if (!name.startsWith(prefix) || name.size() != prefix.size() + 32) return false;
++	for (const auto byte : name.sliced(prefix.size())) {
++		if ((byte < '0' || byte > '9') && (byte < 'a' || byte > 'f')) return false;
++	}
++	return true;
++}
++
++inline Fd stage(int directory, const QByteArray &name) {
++	if (!stagingName(name)) return Fd();
++	auto fd = Fd(::openat(directory, name.constData(), DirectoryFlags));
++	struct stat info{};
++	if (!trustedDirectory(fd.get(), ::geteuid(), info) || (info.st_mode & 0777) != 0700) return Fd();
++	return fd;
++}
++
++inline QByteArray hashImage(int fd) {
++	struct stat info{};
++	if (!regular(fd, info) || info.st_size <= 0 || info.st_size > Limit || !image(fd)) return {};
++	auto file = QFile();
++	if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::DontCloseHandle) || !file.seek(0)) return {};
++	auto hash = QCryptographicHash(QCryptographicHash::Sha256);
++	auto left = qint64(info.st_size);
++	while (left > 0) {
++		const auto part = file.read(qMin(left, qint64(512 * 1024)));
++		if (part.isEmpty()) return {};
++		hash.addData(part);
++		left -= part.size();
++	}
++	return file.read(1).isEmpty() && file.error() == QFileDevice::NoError ? hash.result().toHex() : QByteArray();
++}
++
++inline bool digest(int fd, const QByteArray &sha) {
++	return sha.size() == 64 && hashImage(fd) == sha;
++}
++
++} // namespace LinuxUpdate::Files
+--- /dev/null
++++ b/desktop/SZChat/LinuxUpdateWorker.cpp
+@@ -0,0 +1,190 @@
++#include "LinuxUpdateFiles.h"
++
++#include <QtCore/QCoreApplication>
++#include <QtCore/QProcessEnvironment>
++
++#include <cerrno>
++#include <csignal>
++#include <linux/fs.h>
++#include <poll.h>
++#include <spawn.h>
++#include <sys/file.h>
++#include <sys/syscall.h>
++#include <sys/wait.h>
++
++#include <vector>
++
++namespace {
++using namespace LinuxUpdate::Files;
++
++bool sameImage(int directory, const QByteArray &name, const QByteArray &expected, const QByteArray &sha) {
++	const auto file = Fd(::openat(directory, name.constData(), ReadFlags));
++	struct stat info{};
++	return regular(file.get(), info) && pin(info) == expected && digest(file.get(), sha);
++}
++
++bool sameStage(int directory, const QByteArray &name, const QByteArray &expected) {
++	const auto fd = stage(directory, name);
++	struct stat info{};
++	return fd && trustedDirectory(fd.get(), ::geteuid(), info) && pin(info) == expected;
++}
++
++bool noMarker(int directory) {
++	struct stat info{};
++	return ::fstatat(directory, "ready", &info, AT_SYMLINK_NOFOLLOW) < 0 && errno == ENOENT;
++}
++
++bool exchange(const Installation &place, int staging) {
++	return ::syscall(SYS_renameat2, place.directory.get(), place.name.constData(), staging,
++		"new", RENAME_EXCHANGE) == 0;
++}
++
++bool waitForExit(pid_t old) {
++	const auto descriptor = Fd(int(::syscall(SYS_pidfd_open, old, 0)));
++	if (!descriptor) return errno == ESRCH;
++	auto event = pollfd{descriptor.get(), POLLIN, 0};
++	return ::poll(&event, 1, 30000) == 1 && (event.revents & POLLIN);
++}
++
++pid_t launch(QByteArray path, const QByteArray &stageName = {}) {
++	auto spawn = posix_spawnattr_t{};
++	if (::posix_spawnattr_init(&spawn)) return 0;
++	const auto setup = ::posix_spawnattr_setflags(&spawn, POSIX_SPAWN_SETPGROUP)
++		|| ::posix_spawnattr_setpgroup(&spawn, 0);
++	auto env = QProcessEnvironment::systemEnvironment();
++	for (const auto *key : {"APPIMAGE", "APPDIR", "ARGV0", "OWD", "LD_LIBRARY_PATH", "LD_PRELOAD",
++			"QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "SZCHAT_LINUX_UPDATE_STAGE"}) {
++		env.remove(QString::fromLatin1(key));
++	}
++	if (!stageName.isEmpty()) env.insert(QStringLiteral("SZCHAT_LINUX_UPDATE_STAGE"), QString::fromLatin1(stageName));
++	auto storage = QList<QByteArray>();
++	for (const auto &entry : env.toStringList()) storage.append(QFile::encodeName(entry));
++	auto values = std::vector<char *>();
++	for (auto &entry : storage) values.push_back(entry.data());
++	values.push_back(nullptr);
++	char *const args[] = {path.data(), nullptr};
++	pid_t child = 0;
++	const auto result = setup || ::posix_spawn(&child, path.constData(), nullptr, &spawn, args, values.data());
++	::posix_spawnattr_destroy(&spawn);
++	return result ? 0 : child;
++}
++
++bool acknowledged(int directory, pid_t group, const QByteArray &stageName) {
++	const auto marker = Fd(::openat(directory, "ready", ReadFlags));
++	struct stat info{};
++	char buffer[128];
++	if (!regular(marker.get(), info) || info.st_size <= 0 || info.st_size >= sizeof(buffer)
++			|| ::read(marker.get(), buffer, info.st_size) != info.st_size) return false;
++	const auto value = QByteArray(buffer, info.st_size);
++	const auto prefix = stageName + ':';
++	if (!value.startsWith(prefix) || !value.endsWith('\n')) return false;
++	const auto number = value.sliced(prefix.size(), value.size() - prefix.size() - 1);
++	const auto process = number.toInt();
++	if (process <= 1 || QByteArray::number(process) != number || ::getpgid(process) != group) return false;
++	const auto proc = QByteArray("/proc/") + number;
++	return !::stat(proc.constData(), &info) && info.st_uid == ::geteuid();
++}
++
++bool started(pid_t child, int stage, const QByteArray &stageName) {
++	if (child <= 0) return false;
++	for (auto i = 0; i != 100; ++i) {
++		auto event = siginfo_t{};
++		if (::waitid(P_PID, child, &event, WEXITED | WNOHANG | WNOWAIT) < 0) {
++			if (errno != EINTR) return false;
++		} else if (event.si_pid == child) {
++			return false;
++		}
++		if (acknowledged(stage, child, stageName)) return true;
++		::usleep(200000);
++	}
++	return false;
++}
++
++bool groupHasLiveMembers(pid_t child) {
++	const auto proc = QDir(QStringLiteral("/proc"));
++	if (!proc.isReadable()) return true;
++	for (const auto &entry : proc.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
++		const auto member = entry.toInt();
++		if (member <= 0 || ::getpgid(member) != child) continue;
++		auto stat = QFile(proc.filePath(entry + "/stat"));
++		if (!stat.open(QIODevice::ReadOnly)) {
++			if (::getpgid(member) == child) return true;
++			continue;
++		}
++		const auto contents = stat.read(4096);
++		const auto end = contents.lastIndexOf(')');
++		if (end < 0 || contents.size() <= end + 2) return true;
++		const auto state = contents[end + 2];
++		if (state != 'Z' && state != 'X' && state != 'x') return true;
++	}
++	return false;
++}
++
++bool stopCandidate(pid_t child) {
++	if (child <= 0) return true;
++	// Keep the known group leader unreaped until no live group members remain.
++	for (const auto signal : {SIGTERM, SIGKILL}) {
++		if (::kill(-child, signal) < 0 && errno != ESRCH) return false;
++		for (auto i = 0; i != 20; ++i) {
++			if (!groupHasLiveMembers(child) && ::waitpid(child, nullptr, WNOHANG) == child) return true;
++			::usleep(100000);
++		}
++	}
++	return false;
++}
++
++} // namespace
++
++int main(int argc, char **argv) {
++	auto app = QCoreApplication(argc, argv);
++	const auto args = app.arguments();
++	if (args.size() != 10) return 2;
++	const auto path = args[1];
++	const auto stageName = args[2].toLatin1();
++	const auto old = args[3].toInt();
++	const auto directoryPin = args[4].toLatin1(), stagePin = args[5].toLatin1();
++	const auto oldPin = args[6].toLatin1(), newPin = args[7].toLatin1();
++	const auto oldSha = args[8].toLatin1(), newSha = args[9].toLatin1();
++	if (old <= 1 || !stagingName(stageName)) return 2;
++	const auto place = open(path);
++	if (!place.directory || pin(place.directoryInfo) != directoryPin || pin(place.appInfo) != oldPin
++			|| ::flock(place.directory.get(), LOCK_EX | LOCK_NB)) return 2;
++	const auto staging = stage(place.directory.get(), stageName);
++	struct stat info{};
++	if (!staging || !trustedDirectory(staging.get(), ::geteuid(), info) || pin(info) != stagePin
++			|| !noMarker(staging.get()) || !waitForExit(old)) return 2;
++	const auto matches = [&](const QByteArray &appPin, const QByteArray &appSha,
++			const QByteArray &sparePin, const QByteArray &spareSha) {
++		const auto current = open(path);
++		return current.directory && pin(current.directoryInfo) == directoryPin && pin(current.appInfo) == appPin
++			&& sameStage(place.directory.get(), stageName, stagePin)
++			&& sameImage(place.directory.get(), place.name, appPin, appSha)
++			&& sameImage(staging.get(), "new", sparePin, spareSha);
++	};
++	if (!matches(oldPin, oldSha, newPin, newSha) || !noMarker(staging.get())) return 2;
++	if (!exchange(place, staging.get())) {
++		launch(QFile::encodeName(path));
++		return 3;
++	}
++	const auto synced = !::fsync(staging.get()) && !::fsync(place.directory.get());
++	const auto child = synced && matches(newPin, newSha, oldPin, oldSha)
++		? launch(QFile::encodeName(path), stageName) : 0;
++	if (started(child, staging.get(), stageName)) {
++		if (!matches(newPin, newSha, oldPin, oldSha) || !acknowledged(staging.get(), child, stageName)) return 4;
++		if (::unlinkat(staging.get(), "new", 0)) return 4;
++		::unlinkat(staging.get(), "ready", 0);
++		::fsync(staging.get());
++		::unlinkat(place.directory.get(), stageName.constData(), AT_REMOVEDIR);
++		::fsync(place.directory.get());
++		return 0;
++	}
++	if (!stopCandidate(child)) return 4;
++	if (!matches(newPin, newSha, oldPin, oldSha) || !exchange(place, staging.get())
++			|| !matches(oldPin, oldSha, newPin, newSha)) return 4;
++	::unlinkat(staging.get(), "new", 0);
++	::unlinkat(staging.get(), "ready", 0);
++	::fsync(staging.get());
++	::unlinkat(place.directory.get(), stageName.constData(), AT_REMOVEDIR);
++	::fsync(place.directory.get());
++	return launch(QFile::encodeName(path)) ? 3 : 4;
++}
+--- a/desktop/SZChat/WinUpdate.cpp
++++ b/desktop/SZChat/WinUpdate.cpp
+@@ -526,7 +526,11 @@
+ 		auto settings = QSettings();
+ 		// Set just before the installer ran. Still this build: it could not finish.
+ 		const auto wanted = settings.value(u"update/installing"_q).toInt();
++#ifdef Q_OS_WIN
+ 		settings.remove(u"update/installing"_q);
++#else
++		if (wanted > current()) settings.remove(u"update/installing"_q);
++#endif
+ 		if (wanted > current()) {
+ 			tell(u"unfinished"_q, current());
+ 			_nextTry = QDateTime::currentSecsSinceEpoch() + 60;
+--- a/desktop/SZChat/linux/package.sh
++++ b/desktop/SZChat/linux/package.sh
+@@ -1,13 +1,27 @@
+ #!/usr/bin/env bash
+-# One file that runs without installing anything: package.sh <build folder> <helper> <Qt folder> <output folder> <tools folder>
++# package.sh <build folder> <helper> <Qt folder> <output folder> <tools folder> [--updater-trial]
+ # The tools folder has appimagetool and the runtime that starts the file.
+ set -euo pipefail
+ here=$(cd "$(dirname "$0")" && pwd)
+ built=$1 helper=$2 qt=$3 output=$4 tools=$5
++name=SZChat-linux-x64
++if [[ $# == 6 && $6 == --updater-trial ]]; then
++    grep -Fxq 'SZCHAT_LINUX_UPDATE_TRIAL:BOOL=ON' "$built/CMakeCache.txt"
++    [[ -f "$built/szchat-updater" && -x "$built/szchat-updater" ]]
++    name+=-updater-trial
++elif [[ $# == 5 ]]; then
++    grep -Fxq 'SZCHAT_LINUX_UPDATE_TRIAL:BOOL=OFF' "$built/CMakeCache.txt"
++else
++    echo 'Invalid Linux package mode' >&2
++    exit 1
++fi
+ app=$output/AppDir
+ rm -rf -- "$output/AppDir"
+ mkdir -p "$app/usr/bin" "$app/usr/lib" "$app/usr/plugins" "$app/usr/share/tessdata" "$app/usr/share/licenses/szchat"
+ cp "$(find "$built" -name szchat -type f -perm -u+x | head -1)" "$app/usr/bin/szchat"
++if [[ $name == *-updater-trial ]]; then
++    cp "$built/szchat-updater" "$app/usr/bin/szchat-updater"
++fi
+ cp "$helper" "$app/usr/bin/szchat-helper"
+ chmod 755 "$app/usr/bin/"*
+ printf '[Paths]\nPrefix = ..\nPlugins = plugins\n' > "$app/usr/bin/qt.conf"
+@@ -38,6 +52,10 @@
+ find "$app/usr/plugins" -name '*.so' -exec patchelf --set-rpath '$ORIGIN/../../lib' {} +
+ patchelf --set-rpath '$ORIGIN/../lib' "$app/usr/bin/szchat"
+ strip --strip-unneeded "$app/usr/bin/szchat"
++if [[ $name == *-updater-trial ]]; then
++    patchelf --set-rpath '$ORIGIN/../lib' "$app/usr/bin/szchat-updater"
++    strip --strip-unneeded "$app/usr/bin/szchat-updater"
++fi
+ for language in eng chi_sim chi_tra jpn fra deu spa rus; do
+     cp "$(dpkg -L "tesseract-ocr-${language//_/-}" | grep "/$language.traineddata$")" "$app/usr/share/tessdata/"
+ done
+@@ -64,8 +82,8 @@
+     [ -e "$app/$needed" ] || { echo "Missing from the package: $needed" >&2; exit 1; }
+ done
+ ARCH=x86_64 "$tools/appimagetool" --appimage-extract-and-run --no-appstream --runtime-file "$tools/runtime" \
+-    "$app" "$output/SZChat-linux-x64.AppImage"
+-chmod 755 "$output/SZChat-linux-x64.AppImage"
+-(cd "$output" && sha256sum SZChat-linux-x64.AppImage | tee SZChat-linux-x64.sums)
++    "$app" "$output/$name.AppImage"
++chmod 755 "$output/$name.AppImage"
++(cd "$output" && sha256sum "$name.AppImage" | tee "$name.sums")
+ ls -la "$output"
+ du -sh "$app/usr/"* "$app/usr/lib/"* | sort -h | tail -12
+--- a/desktop/SZChat/main.cpp
++++ b/desktop/SZChat/main.cpp
+@@ -4,6 +4,9 @@
+ #include "MacUpdate.h"
+ #if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+ #include "WinApp.h"
++#endif
++#if defined(Q_OS_LINUX) && defined(SZCHAT_WIN_UPDATES)
++#include "LinuxUpdate.h"
+ #endif
+ 
+ #include <QtCore/QStandardPaths>
+@@ -50,6 +53,11 @@
+ 	if (!quiet)
+ #endif
+ 	window.show();
++#if defined(Q_OS_LINUX) && defined(SZCHAT_WIN_UPDATES)
++	QObject::connect(&client, &FriendsClient::ready, &app, [&window] {
++		if (window.isVisible()) LinuxUpdate::confirmStarted();
++	});
++#endif
+ 	client.start();
+ 	const auto result = app.exec();
+ 	client.stop();

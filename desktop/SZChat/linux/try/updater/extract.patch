@@ -1,0 +1,23 @@
+--- a/desktop/SZChat/LinuxUpdate.cpp
++++ b/desktop/SZChat/LinuxUpdate.cpp
+@@ -20,6 +20,8 @@
+ namespace {
+ 
+ QString own() {
++	// The runtime can otherwise read a different image from the one invoked.
++	if (qEnvironmentVariableIsSet("TARGET_APPIMAGE")) return {};
+ 	const auto image = qEnvironmentVariable("APPIMAGE");
+ 	const auto appdir = qEnvironmentVariable("APPDIR");
+ 	if (!image.startsWith('/') || !appdir.startsWith('/')
+--- a/desktop/SZChat/LinuxUpdateWorker.cpp
++++ b/desktop/SZChat/LinuxUpdateWorker.cpp
+@@ -52,7 +52,8 @@
+ 	const auto setup = ::posix_spawnattr_setflags(&spawn, POSIX_SPAWN_SETPGROUP)
+ 		|| ::posix_spawnattr_setpgroup(&spawn, 0);
+ 	auto env = QProcessEnvironment::systemEnvironment();
+-	for (const auto *key : {"APPIMAGE", "APPDIR", "ARGV0", "OWD", "LD_LIBRARY_PATH", "LD_PRELOAD",
++	// Keep APPIMAGE_EXTRACT_AND_RUN and TMPDIR across restart and rollback.
++	for (const auto *key : {"APPIMAGE", "APPDIR", "ARGV0", "OWD", "TARGET_APPIMAGE", "LD_LIBRARY_PATH", "LD_PRELOAD",
+ 			"QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "SZCHAT_LINUX_UPDATE_STAGE"}) {
+ 		env.remove(QString::fromLatin1(key));
+ 	}
