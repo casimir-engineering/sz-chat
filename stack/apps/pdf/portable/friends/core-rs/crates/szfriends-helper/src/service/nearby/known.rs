@@ -46,6 +46,11 @@ pub struct Known {
 }
 
 impl State {
+    #[cfg(feature = "online")]
+    pub(in crate::service) fn known_dial_running(&self) -> bool {
+        self.nearby.known.values().any(|known| known.dialing)
+    }
+
     /// The source of an app is at `addr`: asked there from now on, and dialled there later (`fresh`: no session yet).
     pub(crate) fn know_source(&mut self, key: [u8; 32], conversation: &str, addr: PeerAddr, fresh: bool) {
         let next = if fresh { 0.0 } else { unix_now() + OTHERS_FIRST };
