@@ -22,6 +22,7 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace WinBitchat {
 namespace {
@@ -544,12 +545,13 @@ private:
 		if (!channel) return;
 		const auto clients = channel.SubscribedClients();
 		const auto count = std::min<uint32_t>(clients.Size(), kMaxSnapshot);
-		QList<GattSubscribedClient> list;
-		for (uint32_t i = 0; i != count; ++i) list.append(clients.GetAt(i));
+		std::vector<GattSubscribedClient> list;
+		list.reserve(count);
+		for (uint32_t i = 0; i != count; ++i) list.push_back(clients.GetAt(i));
 		updatePeers(list);
 	}
 
-	void updatePeers(const QList<GattSubscribedClient> &list) {
+	void updatePeers(const std::vector<GattSubscribedClient> &list) {
 		std::map<DeviceKey, std::unique_ptr<Peer>> next;
 		for (const auto &client : list) {
 			if (next.size() == kMaxPeers) break;
@@ -585,8 +587,9 @@ private:
 
 	void publishPeers() {
 		if (!active() || !_started) return;
-		QList<std::pair<SubscriptionId, GattSubscribedClient>> snapshot;
-		for (const auto &[name, peer] : _peers) snapshot.append(std::pair(peer->id, peer->client));
+		std::vector<std::pair<SubscriptionId, GattSubscribedClient>> snapshot;
+		snapshot.reserve(_peers.size());
+		for (const auto &[name, peer] : _peers) snapshot.emplace_back(peer->id, peer->client);
 		QList<Subscriber> current;
 		for (const auto &[id, client] : snapshot) {
 			const auto maximum = std::min<int>(client.MaxNotificationSize(), kPacketMax);
