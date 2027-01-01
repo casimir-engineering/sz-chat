@@ -1,5 +1,13 @@
 [
  {
+  "build": 103,
+  "day": "2027-01-01",
+  "lines": [
+   "In linked chats, you’ll see reactions only when the connected app supports them.",
+   "Once a linked attachment can no longer be stopped, Cancel disappears."
+  ]
+ },
+ {
   "build": 102,
   "day": "2027-01-01",
   "lines": [
