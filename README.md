@@ -155,7 +155,7 @@ See the [radio integration notes](stack/apps/pdf/portable/friends/docs/sealed-ra
 
 On iPhone, **Settings → App updates** shows your installation channel. On a registered iPhone, tap **Update now** when a new version is offered, then **Install on iPhone** on the page that opens, and confirm. Your chats stay. SZ Chat looks for updates on GitHub first, then on the Friends mirrors. A build you made yourself in Xcode is updated from your Mac. See [iPhone updates](ios/Friends/README.md#iphone-updates).
 
-Android 30 and Mac 32 support two configured HTTPS mirrors for signed updates. SZ Chat checks GitHub first. If the check or download fails, it can try the Friends mirrors at `friends.meerkat.orgabots.com` and `friends-iroh.numberslabs.com`. The same release signature, build, file integrity and app signing checks apply everywhere.
+Android 30 and Mac 32 support two configured HTTPS mirrors for signed updates. SZ Chat checks GitHub first. If the check or download fails, it can try either update mirror. The same release signature, build, file integrity and app signing checks apply everywhere.
 
 Android 29 and Mac 31 only check GitHub. If that service is blocked, install a newer signed package manually once. Earlier previews also need a manual upgrade. Keep the existing app data and use the same signing identity.
 
