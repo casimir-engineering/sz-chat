@@ -11,8 +11,7 @@ import time
 
 import screen
 from _ctypes import COMError
-from pywinauto import Desktop
-from pywinauto.uia_defines import NoPatternInterfaceError
+from pywinauto import Desktop, keyboard, mouse
 
 old, new, helper, work = [pathlib.Path(arg).resolve() for arg in sys.argv[1:5]]
 profile = pathlib.Path(os.environ["LOCALAPPDATA"]) / "SZChat" / "Friends" / "friends.sqlite"
@@ -67,47 +66,68 @@ try:
 
     app = scope["Connector"].open(work / "demo")
     app.thread("trial", title="Reaction trial", can_reply=True, features=("react",), reaction_choices="any")
+    words = "Test message for the emoji picker"
     app.publish("trial", "one", thread="Reaction trial", sender="Test sender", can_reply=True,
-                text="Test message for the emoji picker", message_timestamp_ms=int(time.time() * 1000))
+                text=words, history=True, message_timestamp_ms=int(time.time() * 1000))
     ui(screen.chat, "Reaction trial")
-    process = ui(screen.window).element_info.process_id
+    owner = ui(screen.window)
+    process = owner.element_info.process_id
     desktop = Desktop(backend="uia")
-    ui(screen.click, text="Test message for the emoji picker", seconds=60, button="right")
-    def matching(kind, name):
-        try:
-            for window in desktop.windows(process=process):
-                for part in window.descendants(control_type=kind):
-                    if (part.element_info.name or "").startswith(name) and part.is_visible():
-                        return part
-        except COMError:
-            return None
-        return None
+    ui(screen.find, text=words, seconds=60)
+    time.sleep(10)
+
+    def matches(name="", widget_id=""):
+        found = []
+        for window in desktop.windows(process=process):
+            try:
+                for part in [window, *window.descendants()]:
+                    info = part.element_info
+                    by_name = name and (info.name or "").startswith(name)
+                    by_id = widget_id and (info.automation_id or "").split(".")[-1] == widget_id
+                    if (by_name or by_id) and part.is_visible():
+                        found.append(part)
+            except (COMError, KeyError):
+                continue
+        return found
 
     def picker():
-        return matching("Button", "React with 🏆")
+        return matches("Type or paste one emoji") and (
+            matches("React with 🏆") or len(matches(widget_id="reactionChoice")) > 7
+        )
 
-    menu = until(lambda: matching("MenuItem", "More reactions"), timeout=15)
-    try:
-        menu.invoke()
-    except (AttributeError, COMError, NoPatternInterfaceError, NotImplementedError):
-        menu.click_input()
+    def menu_coordinates():
+        ui(screen.window).set_focus()
+        ui(screen.click, text=words, seconds=15, button="right")
+        menu = until(lambda: matches("More reactions", "reactMenu"), timeout=10)
+        box = menu[-1].element_info.rectangle
+        point = ((box.left + box.right) // 2, (box.top + box.bottom) // 2)
+        assert box.width() > 0 and box.height() > 0
+        return point
+
+    point = menu_coordinates()
+    mouse.click(coords=point)
     try:
         until(picker, timeout=8)
     except TimeoutError:
-        # Some Qt builds expose a menu item without handling its automation Invoke action.
-        menu = matching("MenuItem", "More reactions")
-        if menu is not None:
-            menu.click_input()
+        keyboard.send_keys("{ESC}")
+        point = menu_coordinates()
+        mouse.move(coords=point)
+        time.sleep(0.2)
+        keyboard.send_keys("{ENTER}")
         try:
-            until(picker, timeout=15)
+            until(picker, timeout=12)
         except TimeoutError:
-            titles = Desktop(backend="win32").windows(process=process)
-            print("Reaction menu visible:", matching("MenuItem", "More reactions") is not None, flush=True)
-            print("Native React window visible:", any(window.window_text() == "React" for window in titles), flush=True)
+            native = Desktop(backend="win32").windows(process=process)
+            print("App window remained:", bool(native), flush=True)
+            print("Synthetic message remained:", bool(matches(words)), flush=True)
+            print("Reaction menu visible:", bool(matches("More reactions", "reactMenu")), flush=True)
+            print("Native React window visible:", any(window.window_text() == "React" for window in native), flush=True)
+            print("Custom emoji editor visible:", bool(matches("Type or paste one emoji")), flush=True)
+            print("Visible reaction choices:", len(matches(widget_id="reactionChoice")), flush=True)
             raise
-    until(lambda: matching("Edit", "Type or paste one emoji"), timeout=10)
-    until(lambda: matching("Button", "Cancel"), timeout=10).click_input()
-    until(lambda: not picker(), timeout=10)
+    cancel = until(lambda: matches(widget_id="cancelReaction") or matches("Cancel"), timeout=10)
+    cancel[-1].click_input()
+    until(lambda: not matches("Type or paste one emoji") and not matches(widget_id="cancelReaction"), timeout=10)
     print("Expanded reaction picker opened and cancelled", flush=True)
 finally:
     if "scope" in globals() and "running" in scope:
