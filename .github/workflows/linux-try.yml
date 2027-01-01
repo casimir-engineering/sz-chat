@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   updater-packages:
-    if: github.repository == 'casimir-engineering/sz-chat'
+    if: github.repository == 'casimir-engineering/sz-chat' && github.event.head_commit.message != 'Verify Linux 101 AppRun offline'
     runs-on: ubuntu-22.04
     timeout-minutes: 70
     env:
@@ -179,3 +179,95 @@ jobs:
             fi
             printf '%s\n' "Linux offline AppImage $mode passed."
           done
+  smoke101:
+    if: github.repository == 'casimir-engineering/sz-chat' && github.event.head_commit.message == 'Verify Linux 101 AppRun offline'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    env:
+      CANDIDATE_RUN: '53212966409'
+      CANDIDATE_COMMIT: '070888b5640bfba158507f0f3aba73bf4fd27631'
+      CANDIDATE_SHA256: 'fd37d5e0726a4b8277423d08dfc70f384f5a839fedad76105a571842dfaab1e3'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - name: Acquire verified Linux 101 AppImage
+        id: candidate
+        env: { GH_TOKEN: "${{ github.token }}" }
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/sz-linux.XXXXXXXX")
+          package_dir="$work/linux-1/package"
+          mkdir -p "$package_dir"
+          fields=databaseId,headSha,headBranch,workflowName,event,status,conclusion
+          record=$(gh run view "$CANDIDATE_RUN" --repo casimir-engineering/sz-chat --json "$fields" \
+            --jq '[.databaseId,.headSha,.headBranch,.workflowName,.event,.status,.conclusion] | join(" ")')
+          test "$record" = "$CANDIDATE_RUN $CANDIDATE_COMMIT linux-port Linux push completed success"
+          gh run download "$CANDIDATE_RUN" --repo casimir-engineering/sz-chat --name package --dir "$package_dir" >/dev/null
+          package="$package_dir/SZChat-linux-x64.AppImage"
+          test -f "$package" && test ! -L "$package"
+          printf '%s  %s\n' "$CANDIDATE_SHA256" "$package" | sha256sum --strict --check --status
+          chmod 0444 "$package"
+          printf 'work=%s\n' "$work" >> "$GITHUB_OUTPUT"
+      - name: Prepare the previous offline Ubuntu image
+        env: { WORK: "${{ steps.candidate.outputs.work }}" }
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          recipe=desktop/SZChat/linux/try/offline/Dockerfile
+          printf '%s  %s\n' 'b1b805bda323b86117312d6dc03d70a9143f4dabb35d492ee403d9b37036ce3b' "$recipe" | sha256sum --strict --check --status
+          docker=(docker --host unix:///var/run/docker.sock)
+          image_tag=sz-chat-smoke101:ubuntu-22.04
+          if ! "${docker[@]}" pull --platform=linux/amd64 ubuntu:22.04 > "$WORK/image.log" 2>&1 ||
+              ! base=$("${docker[@]}" image inspect --format '{{index .RepoDigests 0}}' ubuntu:22.04 2>> "$WORK/image.log") ||
+              [[ ! "${base##*@}" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+              ! "${docker[@]}" build --platform=linux/amd64 --build-arg "BASE_IMAGE=$base" --tag "$image_tag" - \
+                  < "$recipe" >> "$WORK/image.log" 2>&1 ||
+              ! image=$("${docker[@]}" image inspect --format '{{.Id}}' "$image_tag" 2>> "$WORK/image.log") ||
+              [[ ! "$image" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            printf '%s\n' 'Ubuntu 22.04 amd64 image preparation failed.'
+            exit 1
+          fi
+          printf '%s\n' "$image" > "$WORK/image-id"
+      - name: Start and quit the extracted app once offline
+        env: { WORK: "${{ steps.candidate.outputs.work }}" }
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          source=desktop/SZChat/linux/try/offline
+          private="$WORK/runtime/linux/isolated"
+          mkdir -p "$private"
+          printf '%s  %s\n' '2cb9847092736a3844b869af4608b8c516dccb6fa74307ef7cec2b58e9954dba' "$source/launch.sh" '4b24a98cc29a4efb74fa7f384d1dbcbc665e810dbde69c8b629e1538f21b3338' "$source/smoke.py" \
+            | sha256sum --strict --check --status
+          install -m 0600 "$source/launch.sh" "$private/launch.sh"
+          python3 -IB - "$source/smoke.py" "$private/smoke.py" "$CANDIDATE_SHA256" <<'PY'
+          from pathlib import Path
+          import sys
+
+          original, output, digest = sys.argv[1:]
+          text = Path(original).read_text()
+          old_digest = 'dee2e057ede1019f929d2a822a9187d2f9ac9b9d8f265bc44b0db3082de7cd33'
+          assert text.count(old_digest) == 1
+          text = text.replace(old_digest, digest).replace('Archived Linux build 99 package hash verified.',
+                                                         'Linux 101 package hash verified.')
+          anchor = '    target = ("1130", "690")'
+          end_marker = '\n\nif __name__ == "__main__":'
+          assert text.count(anchor) == text.count(end_marker) == 1
+          first, last = text.index(anchor), text.index(end_marker)
+          text = text[:first] + '    close(app, helper)\n    print("App and bundled helper exited cleanly.", flush=True)\n' + text[last:]
+          compile(text, output, 'exec')
+          Path(output).write_text(text)
+          PY
+          chmod 0444 "$private/smoke.py"
+          image=$(cat "$WORK/image-id")
+          if ! output=$(bash "$private/launch.sh" /var/run/docker.sock "$image" 2>/dev/null); then
+            printf '%s\n' 'Offline Linux 101 smoke failed.'
+            exit 1
+          fi
+          expected=$(printf '%s\n' 'Linux 101 package hash verified.' \
+            'Extracted app window and bundled helper IPC are up.' 'App and bundled helper exited cleanly.')
+          test "$output" = "$expected"
+          printf '%s\n' "$expected"
