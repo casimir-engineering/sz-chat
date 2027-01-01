@@ -148,6 +148,7 @@ pub enum Intent {
     /// A send_message (`message`) or send_files whose client token already sent something: the reply is what that
     /// send returned, and nothing is sent twice.
     Resend {
+        conversation_id: String,
         client_token: String,
         message: bool,
     },
@@ -406,10 +407,9 @@ pub trait IntentState {
     fn word_list(&self) -> Option<&WordList>;
     /// The capabilities this client declared in its hello.
     fn client_capabilities(&self) -> &BTreeSet<String>;
-    /// Whether a send with this client token already went out (PROTOCOL.md § Intents, idempotency).
-    fn sent_before(&self, client_token: &str) -> bool {
-        let _ = client_token;
-        false
+    /// Whether a send in this conversation with this client token already went out (PROTOCOL.md § Intents).
+    fn sent_before(&self, _conversation_id: &str, _client_token: &str) -> Result<bool> {
+        Ok(false)
     }
 }
 

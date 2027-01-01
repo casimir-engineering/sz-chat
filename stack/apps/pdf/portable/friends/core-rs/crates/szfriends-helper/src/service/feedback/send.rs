@@ -218,9 +218,14 @@ impl State {
             return;
         }
         let next = post::strings(self.store.connection(), "SELECT id FROM feedback_out ORDER BY seq", []);
-        let next = next.map(|ids| queue.pace.next(ids));
+        let Ok(ids) = next else {
+            // A failed read says nothing about how many reports are still waiting.
+            let rests = self.at_rest();
+            self.feedback.queue.pace.failed("", (0, None, false), rests);
+            return;
+        };
         let Some((mut http, cancel)) = self.feedback.config.as_ref().and_then(|c| client(&c.host)) else { return };
-        let Ok(Some(id)) = next else {
+        let Some(id) = queue.pace.next(ids) else {
             self.feedback.queue.waiting = 0;
             return;
         };

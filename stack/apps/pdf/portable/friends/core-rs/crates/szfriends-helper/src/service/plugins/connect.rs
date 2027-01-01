@@ -68,6 +68,8 @@ pub(crate) struct Connects {
     /// The store as `revision` was last read, and that number.
     read: Option<u64>,
     revision: i64,
+    /// Last reply candidate inspected for sources whose page included missing files.
+    pub(super) reply_scans: std::collections::HashMap<String, i64>,
     /// Files the screen misses (`media.rs`), and the store as they were last looked at.
     pub(super) wants: std::cell::RefCell<std::collections::BTreeSet<super::media::Want>>,
     /// App, chat and message whose text is only begun, on screen now.

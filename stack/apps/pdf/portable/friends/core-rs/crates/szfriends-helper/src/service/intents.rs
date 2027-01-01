@@ -58,8 +58,11 @@ impl IntentState for Context<'_> {
         &self.capabilities
     }
 
-    fn sent_before(&self, client_token: &str) -> bool {
-        !self.state.store.outbox_entries_with_client_token(client_token).unwrap_or_default().is_empty()
+    fn sent_before(&self, conversation_id: &str, client_token: &str) -> Result<bool, IntentError> {
+        self.state.store.has_direct_send(conversation_id, client_token).map_err(|error| match error {
+            szfriends_core::store::StoreError::Stale => IntentError::new("stale"),
+            _ => IntentError::new("internal"),
+        })
     }
 }
 
@@ -543,17 +546,17 @@ impl State {
                 if attachments.is_empty() {
                     return self.send_text(&conversation_id, text, client_token);
                 }
-                let sent = self.queue_whole(|state, staged| {
-                    state.queue_with_files(&conversation_id, text, client_token, &attachments, staged)
+                let sent = self.queue_whole(&conversation_id, &client_token, |state, staged| {
+                    state.queue_with_files(&conversation_id, text, client_token.clone(), &attachments, staged)
                 })?;
                 self.after_send(&conversation_id);
                 Ok(sent)
             }
             Intent::SendFiles { conversation_id, files, client_token, .. } => {
                 self.friend(&conversation_id)?;
-                let sent = self.queue_whole(|state, staged| {
+                let sent = self.queue_whole(&conversation_id, &client_token, |state, staged| {
                     let base = unix_now();
-                    state.offer_files(&conversation_id, &files, Some(client_token), staged)?;
+                    state.offer_files(&conversation_id, &files, Some(client_token.clone()), staged)?;
                     if !staged.is_empty() && state.captions_go(&conversation_id) {
                         state.together(&conversation_id, staged, base, None);
                     }
@@ -562,8 +565,24 @@ impl State {
                 self.after_send(&conversation_id);
                 Ok(sent)
             }
-            Intent::Resend { client_token, message } => {
-                let entries = self.store.outbox_entries_with_client_token(&client_token).unwrap_or_default();
+            Intent::Resend { conversation_id, client_token, message } => {
+                let reply = self.store.direct_send_reply(&conversation_id, &client_token)
+                    .map_err(|_| IntentError::new("internal"))?;
+                if let Some(reply) = reply {
+                    let sent: Value = serde_json::from_str(&reply).map_err(|_| IntentError::new("internal"))?;
+                    if message != sent.get("message_id").is_some() {
+                        return refused("stale");
+                    }
+                    if !sent["transfer_ids"].is_array() {
+                        return refused("internal");
+                    }
+                    return Ok(sent);
+                }
+                let entries = self.store.direct_send_entries(&conversation_id, &client_token)
+                    .map_err(|_| IntentError::new("internal"))?;
+                if entries.is_empty() || (!message && entries.iter().any(|entry| entry.kind == OutboxKind::Message)) {
+                    return refused("stale");
+                }
                 let ids = |kind: OutboxKind| -> Vec<String> {
                     entries.iter().filter(|e| e.kind == kind).filter_map(|e| e.item_id.clone()).collect()
                 };
@@ -836,7 +855,7 @@ impl State {
     ) -> Result<(), IntentError> {
         for file in files {
             let path = Path::new(&file.path);
-            staged.push(self.offer_file(conversation_id, path, file.display_name.as_deref(), token.take())?);
+            self.offer_file_tracked(conversation_id, path, file.display_name.as_deref(), token.take(), Some(&mut *staged))?;
         }
         Ok(())
     }
@@ -844,19 +863,36 @@ impl State {
     /// All that one press of Send queues, or nothing: one store batch and one flush (ADR 0018 § 9.3), for the caller to
     /// deliver. Half of it would go without its words, and pressing Send again would find it already sent. `queue`
     /// names the files it staged as it goes.
-    fn queue_whole(&mut self, queue: impl FnOnce(&mut Self, &mut Vec<String>) -> Answer) -> Answer {
+    fn queue_whole(
+        &mut self,
+        conversation: &str,
+        client_token: &str,
+        queue: impl FnOnce(&mut Self, &mut Vec<String>) -> Answer,
+    ) -> Answer {
+        let quoting = self.connects.quoting.clone();
         let mut staged = Vec::new();
         let _ = self.store.begin_batch();
         let queued = match self.store.begin_part() {
             Ok(()) => {
-                let queued = queue(self, &mut staged);
+                let queued = queue(self, &mut staged).and_then(|sent| {
+                    self.store.keep_direct_send_reply(conversation, client_token, &sent.to_string())
+                        .map_err(|_| IntentError::new("internal"))?;
+                    Ok(sent)
+                });
                 let ended = self.store.end_part(queued.is_err().then_some(&staged[..]));
                 queued.and_then(|sent| ended.map(|()| sent).map_err(|_| IntentError::new("internal")))
             }
             Err(_) => Err(IntentError::new("internal")),
         };
-        let kept = self.end_store_batch();
-        queued.and_then(|sent| kept.then_some(sent).ok_or(IntentError::new("internal")))
+        if !self.end_store_batch() {
+            self.connects.quoting = quoting;
+            self.store.discard_uncommitted_outgoing(&staged);
+            return refused("internal");
+        }
+        if queued.is_err() {
+            self.connects.quoting = quoting;
+        }
+        queued
     }
 
     /// Stages one file and queues its offer; the transfer id. The caller delivers it, once all that goes with it is
@@ -868,10 +904,25 @@ impl State {
         name: Option<&str>,
         token: Option<String>,
     ) -> Result<String, IntentError> {
+        self.offer_file_tracked(conversation_id, path, name, token, None)
+    }
+
+    fn offer_file_tracked(
+        &mut self,
+        conversation_id: &str,
+        path: &Path,
+        name: Option<&str>,
+        token: Option<String>,
+        staged: Option<&mut Vec<String>>,
+    ) -> Result<String, IntentError> {
         let record = self.store.stage_outgoing_file(path, name, conversation_id).map_err(|error| match error {
             szfriends_core::store::StoreError::FileMissing => IntentError::field("not_found", "path"),
             _ => IntentError::new("not_a_file"),
         })?;
+        // A batch owns the snapshot even if its outbox write fails next.
+        if let Some(staged) = staged {
+            staged.push(record.transfer_id.clone());
+        }
         let entry = outbox_entry(conversation_id, OutboxKind::Offer, Some(record.transfer_id.clone()), token);
         self.store.enqueue(&entry, None).map_err(|_| IntentError::new("internal"))?;
         // Its preview follows the offer once drawn (thumbnails.rs).
@@ -889,6 +940,18 @@ impl State {
 
     /// As [`Self::send_text`], for the caller to deliver.
     pub(super) fn queue_text(&mut self, conversation_id: &str, text: String, client_token: String) -> Answer {
+        self.queue_text_with(conversation_id, text, client_token, None)
+    }
+
+    pub(super) fn queue_linked_withdrawal(
+        &mut self, conversation_id: &str, text: String, client_token: String, original: &str,
+    ) -> Answer {
+        self.queue_text_with(conversation_id, text, client_token, Some(original))
+    }
+
+    fn queue_text_with(
+        &mut self, conversation_id: &str, text: String, client_token: String, withdrawal: Option<&str>,
+    ) -> Answer {
         self.friend(conversation_id)?;
         let text = szfriends_core::store::apart::with_rule(self.store.connection(), conversation_id, text);
         let message_id = new_identifier();
@@ -905,9 +968,16 @@ impl State {
             via_assistant: false,
         };
         let entry = outbox_entry(conversation_id, OutboxKind::Message, Some(message_id.clone()), Some(client_token));
-        self.store.enqueue(&entry, Some(&item)).map_err(|_| IntentError::new("internal"))?;
-        if let Some(quoted) = self.connects.quoting.take() {
-            let _ = szfriends_core::store::quotes::set(self.store.connection(), &message_id, &quoted);
+        if let Some(original) = withdrawal {
+            self.store.enqueue_linked_withdrawal(&entry, &item, original).map_err(|error| match error {
+                szfriends_core::store::StoreError::Stale => IntentError::new("stale"),
+                _ => IntentError::new("internal"),
+            })?;
+        } else {
+            self.store.enqueue(&entry, Some(&item)).map_err(|_| IntentError::new("internal"))?;
+            if let Some(quoted) = self.connects.quoting.take() {
+                let _ = szfriends_core::store::quotes::set(self.store.connection(), &message_id, &quoted);
+            }
         }
         Ok(json!({"message_id": message_id, "transfer_ids": []}))
     }
