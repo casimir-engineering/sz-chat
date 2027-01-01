@@ -1,21 +1,29 @@
 name: Windows
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.bitchat && 'Windows Bitchat enabled' || github.event.head_commit.message || 'Windows' }}
 on:
   push:
     branches: [windows-port]
     paths-ignore: ["desktop/SZChat/windows/try/**", ".github/workflows/windows-try.yml", ".github/workflows/windows-group.yml"]
   workflow_dispatch:
     inputs:
+      bitchat:
+        description: Enable the Windows Bitchat transport in both app and helper
+        type: boolean
+        default: false
       trial:
         description: Also build an older and a newer app for a trial of the updater (try/update.py, try/small.py)
         type: boolean
         default: false
 permissions:
   contents: read
+env:
+  SZCHAT_WINDOWS_BITCHAT: ${{ github.event_name == 'workflow_dispatch' && inputs.bitchat && 'ON' || 'OFF' }}
 concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   helper:
+    if: ${{ github.event_name != 'push' || github.event.head_commit.message != 'Prepare Windows 107 Marketplace opt-in' }}
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
@@ -30,7 +38,7 @@ jobs:
         id: built
         with:
           path: desktop/out/win/szchat-helper.exe
-          key: helper-${{ hashFiles('stack/apps/pdf/portable/friends/core-rs/**', 'desktop/SZChat/helper/**', 'desktop/SZChat/Windows.cmake', 'desktop/SZChat/windows/core-rs.patch') }}
+          key: helper-${{ env.SZCHAT_WINDOWS_BITCHAT }}-${{ hashFiles('stack/apps/pdf/portable/friends/core-rs/**', 'desktop/SZChat/helper/**', 'desktop/SZChat/Windows.cmake', 'desktop/SZChat/windows/core-rs.patch') }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: steps.built.outputs.cache-hit != 'true'
         with: { workspaces: "desktop/SZChat/helper -> ../../out/win-helper" }
@@ -40,7 +48,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force desktop/out/win | Out-Null
           $build = [int][regex]::Match((Get-Content -Raw desktop/SZChat/Windows.cmake), 'SZCHAT_BUILD (\d+)').Groups[1].Value
-          desktop/SZChat/helper/build.ps1 "$PWD/desktop/out/win" OFF $build 0.5.0
+          desktop/SZChat/helper/build.ps1 "$PWD/desktop/out/win" OFF $build 0.5.0 $env:SZCHAT_WINDOWS_BITCHAT
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: helper, path: desktop/out/win/szchat-helper.exe, retention-days: 7 }
   app:
@@ -60,13 +68,18 @@ jobs:
       - name: App and installer
         shell: pwsh
         run: |
-          cmake -S desktop -B desktop/out/win -G Ninja -DSZCHAT_DESKTOP=ON -DCMAKE_BUILD_TYPE=Release -DSZCHAT_HELPER_READY=ON
+          cmake -S desktop -B desktop/out/win -G Ninja -DSZCHAT_DESKTOP=ON -DCMAKE_BUILD_TYPE=Release -DSZCHAT_HELPER_READY=ON "-DSZCHAT_WINDOWS_BITCHAT=$env:SZCHAT_WINDOWS_BITCHAT"
           if ($LASTEXITCODE) { exit 1 }
           cmake --build desktop/out/win --target SZChat -- -k 0
           if ($LASTEXITCODE) { exit 1 }
           $app = Get-ChildItem desktop/out/win -Recurse -Filter 'SZ Chat.exe' | Select-Object -First 1
           $build = [int][regex]::Match((Get-Content -Raw desktop/SZChat/Windows.cmake), 'SZCHAT_BUILD (\d+)').Groups[1].Value
           desktop/SZChat/windows/package.ps1 $app.DirectoryName $build 0.5.0 "$PWD/out/release"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($env:SZCHAT_WINDOWS_BITCHAT -eq 'ON') {
+            New-Item -ItemType Directory -Force out/notices | Out-Null
+            Copy-Item -LiteralPath 'stack/apps/pdf/portable/friends/core-rs/BITCHAT-NOTICES.txt' -Destination 'out/notices/BITCHAT-NOTICES.txt' -ErrorAction Stop
+          }
       - name: The licenses of what is in it
         continue-on-error: true
         shell: pwsh
@@ -76,7 +89,7 @@ jobs:
       # The same app, looking for updates on this computer with a throwaway key: an older and a newer one.
       # Only when asked for, after a change to the updater: gh workflow run windows.yml --ref windows-port -f trial=true
       - name: Trial of an update
-        if: inputs.trial
+        if: ${{ inputs.trial && !inputs.bitchat }}
         shell: pwsh
         run: |
           python -m pip install --quiet cryptography==44.0.0
@@ -103,5 +116,5 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: installer, path: out/release, retention-days: 7 }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: inputs.trial
+        if: ${{ inputs.trial && !inputs.bitchat }}
         with: { name: trial, path: out/trial, retention-days: 3 }

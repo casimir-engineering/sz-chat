@@ -91,6 +91,8 @@ pub struct LinkedItem {
     pub actions: Vec<(&'static str, String)>,
     /// The linked reply still looks pending, but there is nothing left to cancel.
     pub transfer_cancel_unavailable: bool,
+    pub withdrawal_requested: bool,
+    pub withdrawal_label: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -503,7 +505,19 @@ impl SnapshotBuilder {
                 entry["accessibility_label"] =
                     if own { json!(said) } else { json!(format!("{}: {said}", from(&item.facts).name.as_deref().unwrap_or(""))) };
             }
+            if let Some(key) = item.withdrawal_label {
+                let label = self.strings.text(key);
+                if item.facts.kind == ItemKind::Transfer {
+                    entry["status_label"] = json!(label);
+                } else if let Some(status) = entry["status"].as_object_mut() {
+                    status.insert("label".into(), json!(label));
+                }
+                entry["accessibility_label"] = json!(format!("{}, {label}", self.linked_said(item)));
+            }
             if let Some(actions) = entry["actions"].as_array_mut() {
+                if item.withdrawal_requested {
+                    actions.retain(|action| !matches!(action["action"].as_str(), Some("retry_item" | "cancel_message" | "cancel_transfer")));
+                }
                 if item.transfer_cancel_unavailable {
                     actions.retain(|action| action["action"] != "cancel_transfer");
                 }

@@ -167,6 +167,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	split->setSizes({ st::sideWidth, st::windowWidth - st::sideWidth });
 	buildSidebar(side);
 	buildBody(body);
+	buildBitchat();
 	buildMenu(root);
 	buildAssistantPage();
 	buildAddPage();
@@ -215,6 +216,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	connect(&codeSeen.again, &QTimer::timeout, this, [this] { useLater(codeSeen.text); });
 	// The fields take it themselves. This is for a click on a chat or beside it.
 	connect(new QShortcut(QKeySequence::Paste, w), &QShortcut::activated, this, [this] {
+		if (pages->currentWidget() == bitchatPage) return;
 		const auto focus = QApplication::focusWidget();
 		if (composerBar->isVisible() && composer->isEnabled() && !(focus && sidebar->isAncestorOf(focus))) {
 			composer->setFocus();
@@ -225,10 +227,17 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 		this, &State::newGroup);
 	connect(pages, &QStackedWidget::currentChanged, this, [this] {
 		if (sought.page && pages->currentWidget() != profilePage) leaveSettings();
+		const auto nearby = pages->currentWidget() == bitchatPage;
+		if (nearby == chatTools->isHidden()) return;
+		chatTools->setVisible(!nearby);
+		chatActions->setVisible(!nearby);
+		list->setVisible(!nearby);
+		updateTabs();
 	});
 	connect(new QShortcut(QKeySequence::Find, w), &QShortcut::activated,
 		this, [this] {
 			if (!currentCall.isEmpty() && !compact) return;
+			if (pages->currentWidget() == bitchatPage) return;
 			if (thread->isVisible() && findButton->isVisible()) {
 				findMessages();
 				return;
@@ -296,6 +305,11 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	menuButton = iconButton(u"menu"_q, tr("Menu"), u"menu"_q);
 	top->addWidget(menuButton);
 	connect(menuButton, &QPushButton::clicked, this, [this] { openMenu(); });
+	chatTools = new QWidget();
+	const auto tools = new QHBoxLayout(chatTools);
+	tools->setContentsMargins(0, 0, 0, 0);
+	top->addWidget(chatTools, 1);
+	top->addStretch();
 	search = new QLineEdit();
 	search->setObjectName(u"search"_q);
 	search->setPlaceholderText(tr("Search chats"));
@@ -308,7 +322,7 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 		if (!search->text().trimmed().isEmpty()) findMessages(true);
 	});
 	takesCodes(search);
-	top->addWidget(search, 1);
+	tools->addWidget(search, 1);
 	sortButton = iconButton(u"sortChats"_q, {}, u"unread"_q);
 	connect(sortButton, &QPushButton::clicked, this, [this] {
 		sortUnreadFirst(!kept.unreadFirst);
@@ -317,7 +331,7 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 		list->verticalScrollBar()->setValue(0);
 		notify(kept.unreadFirst ? tr("Unread first") : tr("Newest first"));
 	});
-	top->addWidget(sortButton);
+	tools->addWidget(sortButton);
 	addButton = iconButton(u"addFriends"_q, tr("Add friends"), u"addFriends"_q);
 	connect(addButton, &QPushButton::clicked, this, [this] { addFriends(); });
 	addCount = ChatHide::plain(new QLabel(addButton));
@@ -326,12 +340,12 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	addCount->setAttribute(Qt::WA_TransparentForMouseEvents);
 	addCount->setFixedHeight(st::inset);
 	addCount->hide();
-	top->addWidget(addButton);
-	if (const auto scan = scanButton()) top->addWidget(scan);
+	tools->addWidget(addButton);
+	if (const auto scan = scanButton()) tools->addWidget(scan);
 	left->addLayout(top);
 	appTabs = new QTabBar();
 	appTabs->setObjectName(u"appTabs"_q);
-	appTabs->setAccessibleName(tr("Chats and linked apps"));
+	appTabs->setAccessibleName(tr("Chats and apps"));
 	appTabs->setDrawBase(false);
 	appTabs->setExpanding(false);
 	appTabs->setElideMode(Qt::ElideNone);
@@ -342,16 +356,18 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	});
 	// The open tab leads back out of its folders.
 	connect(appTabs, &QTabBar::tabBarClicked, this, [this](int index) {
-		tellTabCode(index);
-		if (index < 0 || index != appTabs->currentIndex()) return;
 		const auto key = appTabs->tabData(index).toString();
-		if (key != currentFolder) chooseFolder(key);
+		tellTabCode(key.startsWith(u"app:") ? index : -1);
+		if (index < 0 || index != appTabs->currentIndex()) return;
+		if (key != kBitchatTab && key != currentFolder) chooseFolder(key);
 	});
 	appTabs->setContextMenuPolicy(Qt::CustomContextMenu);
 	connect(appTabs, &QWidget::customContextMenuRequested, this, [this](QPoint pos) {
 		const auto index = appTabs->tabAt(pos);
 		if (index <= 0) return;
-		const auto app = linkedApp(appTabs->tabData(index).toString().mid(4));
+		const auto key = appTabs->tabData(index).toString();
+		if (!key.startsWith(u"app:")) return;
+		const auto app = linkedApp(key.mid(4));
 		if (app.isEmpty()) return;
 		const auto menu = new QMenu(appTabs);
 		menu->setObjectName(u"appMenu"_q);
@@ -383,7 +399,8 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	linkLine->hide();
 	left->addWidget(linkLine);
 	buildLink();
-	const auto folderRow = new QHBoxLayout();
+	chatActions = new QWidget();
+	const auto folderRow = new QHBoxLayout(chatActions);
 	folderRow->setContentsMargins(st::gap, st::gap, st::gap, st::gap);
 	folderRow->addWidget(control(u"contacts"_q, tr("Contacts"), [this] { contacts(); }));
 	folderButton = button(tr("Folders"), u"manageFolders"_q);
@@ -398,7 +415,7 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	folderRow->addWidget(assistantButton);
 	folderRow->addStretch();
 	folderRow->addWidget(feedbackButton());
-	left->addLayout(folderRow);
+	left->addWidget(chatActions);
 	list = scroll(u"list"_q, &rows);
 	left->addWidget(list, 1);
 	buildChosen(left);
@@ -701,6 +718,7 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 
 void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	const auto capabilities = welcome[u"capabilities"].toArray();
+	bitchatCapability = capabilities.contains(QString(ChatBitchat::kCapability));
 	supportsFocus = capabilities.contains(u"notifications"_q);
 	supportsMesh = capabilities.contains(u"mesh.relay"_q);
 	storage = capabilities.contains(u"storage.chats"_q);
@@ -756,9 +774,12 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	linking.token = host->subscribe(u"join"_q);
 	refreshList();
 	tellActive();
+	refreshBitchatContext();
 }
 
 void ChatWindow::State::onDisconnect(const QString &reason) {
+	bitchatCapability = false;
+	refreshBitchatContext();
 	// A service that keeps stopping right after it starts must not be restarted in a tight loop.
 	if (online && connectedFor.elapsed() >= 60000) retries = 0;
 	constexpr int waits[] = { 1, 2, 5, 15, 30 };
@@ -843,6 +864,7 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		plugin.more = flag(data, "more_linked");
 		const auto asked = inbox.value(u"needs_you"_q) != data.value(u"needs_you"_q);
 		inbox = data;
+		refreshBitchatContext();
 		shareMuted();
 		if (asked) refreshComposer();
 		// The person left the channel, here or on another device.

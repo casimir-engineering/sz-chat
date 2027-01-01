@@ -93,7 +93,8 @@ with `szfriends-helper` in stages, and since stage 1a that helper runs on macOS 
   (`iroh.key` in the state directory, never shown), ALPN `szf/3`, CUBIC on a near path (round trip under 10 ms) and
   BBR v3 on the others, chosen per path, one bidirectional stream per connection carrying the Noise session as TCP does. No n0 DNS or
   pkarr: addresses come only from DNS-SD (`q=<port>`), STATUS (endpoint id and addresses, bound per identity in
-  `iroh-peers`; a connection from another endpoint id is closed) and the host's signalling (the Iroh item). n0's public
+  `iroh-peers`; a connection from another endpoint id is closed
+  unless its device names it there within 10 s) and the host's signalling (the Iroh item). n0's public
   relays only in netsim test builds with `SZFRIENDS_TEST_N0_RELAYS=1`. iroh's tokio runs on one thread of its own inside
   the crate; the rest of the core sees blocking dials and each session's stream as two blocking halves
   (`LinkStream::Quic`). The helper's `quic` feature (on in the desktop helper and in the Tauri plugin's phone builds)

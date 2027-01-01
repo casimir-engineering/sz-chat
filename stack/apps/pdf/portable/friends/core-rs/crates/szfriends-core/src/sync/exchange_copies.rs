@@ -86,7 +86,11 @@ impl SyncExchange {
         let parts = u64::from(u16::from_be_bytes([message[offset + 8], message[offset + 9]])).min(COPY_AHEAD);
         let held = engine.held(store, &id);
         let size = held.as_ref().map(|(_, size, _)| *size);
-        let handle = held.and_then(|(path, ..)| std::fs::File::open(path).ok());
+        let handle = held.and_then(|(path, ..)| {
+            let mut handle = std::fs::File::open(path).ok()?;
+            handle.seek(SeekFrom::Start(start)).ok()?;
+            Some(handle)
+        });
         let (Some(mut handle), Some(size)) = (handle, size.filter(|s| start <= *s)) else {
             let mut none = vec![NONE];
             put_id(&mut none, &id);
@@ -99,13 +103,19 @@ impl SyncExchange {
             }
             return Ok(());
         };
-        let _ = handle.seek(SeekFrom::Start(start));
         let mut at = start;
         for _ in 0..parts {
             let length = (FILE_PART_MAX as u64).min(size - at) as usize;
             let mut bytes = vec![0u8; length];
-            let read = handle.read(&mut bytes).unwrap_or(0);
-            bytes.truncate(read);
+            if handle.read_exact(&mut bytes).is_err() {
+                let mut none = vec![NONE];
+                put_id(&mut none, &id);
+                self.outgoing.push(none);
+                if self.serving.as_ref().is_some_and(|(given, _)| given == &id) {
+                    self.serving = None;
+                }
+                return Ok(());
+            }
             let last = at + bytes.len() as u64 >= size;
             let mut part = vec![PART];
             put_id(&mut part, &id);
@@ -114,7 +124,7 @@ impl SyncExchange {
             part.extend_from_slice(&bytes);
             self.outgoing.push(part);
             at += bytes.len() as u64;
-            if last || bytes.is_empty() {
+            if last {
                 break;
             }
         }
@@ -140,6 +150,12 @@ impl SyncExchange {
             return Ok(());
         }
         let end = copy.received + bytes.len() as u64;
+        if !last && bytes.is_empty() && end < copy.file.size && copy.blocks.is_none() {
+            // An older sender can answer a failed read with an empty non-final PART.
+            self.abandon_copy(false);
+            self.start_next_copy(engine, store);
+            return Ok(());
+        }
         if end > copy.file.size || (last && end != copy.file.size) {
             self.abandon_copy(true);
             return Ok(());

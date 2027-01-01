@@ -57,6 +57,8 @@ const CALLER_WAIT: Duration = Duration::from_secs(30);
 const FROZEN: f64 = 8.0;
 /// What waits for somebody who can't be reached keeps the app running this long.
 const WAITS: f64 = 86_400.0;
+/// A linked app's capability greeting gets its normal delivery window before it can wait for the next route.
+const GREETING_GRACE: f64 = 300.0;
 /// An iPhone gives an app that was closed about half a minute.
 const MUTES_WAIT: Duration = Duration::from_secs(20);
 /// A device of the person's own that was just added gets the history from the others.
@@ -203,7 +205,16 @@ impl State {
         // The Android settlement loop only needs a decision. During an active task or
         // transfer it cannot rest anyway. Older clients still receive the waiting flag.
         let skip = frame["only_rest"] == true && (frame["rest"] != true || moving);
-        let waiting = !skip && self.rest_leaves_waiting();
+        let defer_greeting = cfg!(target_os = "android")
+            && frame["only_rest"] == true
+            && frame["rest"] == true
+            && frame["ask"] != true
+            && frame["ends"] != true
+            && !moving
+            && self.phone_in_background()
+            && self.wakes.refresh.is_none()
+            && !self.wakes.caller.is_some_and(|(_, since)| since.elapsed() < CALLER_WAIT);
+        let waiting = !skip && self.rest_leaves_waiting(defer_greeting);
         let mut asked = false;
         if frame["ask"] == true && self.mailbox.wake_own && !self.mobile_data_off() {
             if let (Some(generation), Some(online)) = (self.mailbox.generation, self.online.as_ref()) {
@@ -256,7 +267,7 @@ impl State {
             || self.pulls.current.is_some()
             || self.boost.active()
             || self.calls.using_media()
-            || self.mailbox.outgoing.is_some()
+            || self.mailbox.upload_keeps_awake()
             || self.mailbox.preparing.is_some()
             || self.mailbox.incoming.is_some()
             || self.mailbox.telling_mutes()
@@ -273,16 +284,21 @@ impl State {
     }
 
     /// Something of today is neither delivered nor with the host: only this app running can still bring it over.
-    fn rest_leaves_waiting(&self) -> bool {
+    fn rest_leaves_waiting(&self, defer_greeting: bool) -> bool {
         let now = unix_now();
-        // Avoid walking every contact when there is nothing recent to deliver. Until the
-        // deferred index is ready (or on any query failure), use the ordinary check below.
-        let sql = "SELECT EXISTS(SELECT 1 FROM outbox INDEXED BY outbox_waiting_since
-            WHERE state IN (0,1,2) AND created_at >= ?1)";
-        if matches!(self.store.connection().query_row(sql, [now - WAITS], |r| r.get::<_, bool>(0)), Ok(false)) {
-            return false;
-        }
-        self.store.people_by_latest_interaction().unwrap_or_default().iter().filter(|p| trusted(p)).any(|person| {
+        // Recent queued work is usually sparse. Reuse the waiting index so that
+        // only conversations with candidates need the delivery and trust checks.
+        const SPARSE_ROWS: usize = 16;
+        let recent = (|| -> rusqlite::Result<Vec<String>> {
+            let mut sql = self.store.connection().prepare_cached(
+                "SELECT conversation_id FROM outbox INDEXED BY outbox_waiting_since
+                 WHERE state IN (0,1,2) AND created_at >= ?1 LIMIT ?2"
+            )?;
+            let rows = sql.query_map(rusqlite::params![now - WAITS, (SPARSE_ROWS + 1) as i64], |row| row.get(0))?;
+            rows.collect()
+        })();
+        let mut unrouted = None;
+        let mut waits = |person: &Person| {
             let conversation = &person.conversation_id;
             let Ok(pending) = self.store.pending_outbox(conversation) else { return false };
             let mut pending = pending.iter().filter(|e| now - e.created_at < WAITS).peekable();
@@ -294,9 +310,98 @@ impl State {
                 OutboxKind::Answer => true,
                 // A change their apps don't take stays here, however long this one runs.
                 OutboxKind::Change if !person.identity_key.is_some_and(|root| super::send::change_goes(&self.store, e, &root)) => false,
-                _ => mail.contains(&e.entry_id) && !self.mailbox.rechecks.contains_key(&e.entry_id),
+                _ => mail.contains(&e.entry_id)
+                    && !self.mailbox.rechecks.contains_key(&e.entry_id)
+                    && !(defer_greeting
+                        && self.stale_linked_greeting(e, now)
+                        && *unrouted.get_or_insert_with(|| self.greeting_unrouted())),
             })
-        })
+        };
+        if let Ok(mut conversations) = recent {
+            if conversations.len() <= SPARSE_ROWS {
+                conversations.sort_unstable();
+                conversations.dedup();
+                let people: Option<Vec<_>> = conversations.iter()
+                    .map(|id| self.store.person_with_conversation(id).ok().flatten())
+                    .collect();
+                if let Some(people) = people {
+                    return people.iter().filter(|person| trusted(person)).any(waits);
+                }
+            }
+        }
+        // Large outboxes and stores still building the optional index use the regular scan.
+        self.store.people_by_latest_interaction().unwrap_or_default().iter().filter(|p| trusted(p)).any(waits)
+    }
+
+    fn greeting_unrouted(&self) -> bool {
+        self.mailbox.generation.is_none()
+            && self.online.as_ref().is_some_and(|online| !online.is_available())
+            && !self.routes.trying_online()
+            && self.sessions.map.values().all(|session| session.channel.is_closed())
+            && self.nearby.dials.is_empty()
+            && self.nearby.dialing.is_empty()
+            && self.nearby.staged.is_empty()
+            && !self.known_dial_running()
+    }
+
+    /// Background settlement may leave an old capability greeting in the outbox until a route is available.
+    fn stale_linked_greeting(&self, entry: &OutboxEntry, now: f64) -> bool {
+        if entry.kind != OutboxKind::Message
+            || !now.is_finite()
+            || !entry.created_at.is_finite()
+            || !entry.queued_at.is_finite()
+            || now - entry.created_at.max(entry.queued_at) < GREETING_GRACE
+        {
+            return false;
+        }
+        let Some(token) = entry.client_token.as_deref().and_then(|token| token.strip_prefix("szp2.hello.")) else {
+            return false;
+        };
+        let lower_hex = |key: &str, len: usize| {
+            key.len() == len && key.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        };
+        if !lower_hex(token, 32) {
+            return false;
+        }
+        let Some(item) = entry.item_id.as_deref() else { return false };
+        let conn = self.store.connection();
+        let body: rusqlite::Result<String> = conn.query_row(
+            "SELECT body FROM messages WHERE conversation_id=?1 AND item_id=?2 AND kind=0 AND direction=1 AND cancelled=0",
+            [entry.conversation_id.as_str(), item],
+            |row| row.get(0),
+        );
+        let Ok(body) = body else { return false };
+        let Some(carrier) = body.strip_prefix("Hello\nSZP2 ") else { return false };
+        let Ok(Value::Object(meta)) = serde_json::from_str(carrier) else { return false };
+        let Some(source) = meta.get("source").and_then(Value::as_str).filter(|source| !source.is_empty()) else {
+            return false;
+        };
+        if !meta.get("kind").is_some_and(|kind| kind == "hello")
+            || !meta.get("can").and_then(Value::as_array).is_some_and(|can| {
+                can.is_empty() || matches!(can.as_slice(), [expires, read] if expires == "expires" && read == "read")
+            })
+            || !meta.get("devices").and_then(Value::as_object).is_some_and(|devices| {
+                devices.iter().all(|(key, can)| lower_hex(key, 64) && can.as_array().is_some_and(|can| {
+                    matches!(can.as_slice(), [first] if first == "expires" || first == "ai")
+                        || matches!(can.as_slice(), [expires, ai] if expires == "expires" && ai == "ai")
+                }))
+            })
+            || !matches!(meta.get("level").and_then(Value::as_i64), Some(2 | 3))
+            || !meta.get("timestamp_ms").and_then(Value::as_u64).is_some_and(|at| at > 0)
+            || !meta.get("waits_for").is_none_or(|names| names.as_array().is_some_and(|names| {
+                !names.is_empty() && names.iter().all(Value::is_string)
+            }))
+            || !meta.get("ai").is_none_or(|ai| ai == &Value::Bool(false))
+            || !meta.keys().all(|key| matches!(key.as_str(),
+                "kind" | "source" | "can" | "devices" | "level" | "timestamp_ms" | "waits_for" | "ai"))
+        {
+            return false;
+        }
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM szp_apps WHERE peer=?1 AND source=?2 AND linked=1)",
+            [entry.conversation_id.as_str(), source],
+            |row| row.get::<_, bool>(0),
+        ).unwrap_or(false)
     }
 
     pub(in crate::service) fn expects_caller(&self, person: &Person) -> bool {

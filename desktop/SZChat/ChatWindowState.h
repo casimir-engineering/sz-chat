@@ -10,6 +10,7 @@
 #include "ChatPictures.h"
 #include "ChatPreview.h"
 #include "ChatSettingsSearch.h"
+#include "ChatBitchat.h"
 #include "ChatMesh.h"
 #include "FriendsClient.h"
 #include "TelegramUi.h"
@@ -34,6 +35,7 @@ class ChatCallPanel;
 class QCheckBox;
 class QHBoxLayout;
 class QMenu;
+class QPlainTextEdit;
 
 class ChatWindow::State final : public QObject {
 public:
@@ -230,6 +232,28 @@ private:
 	} adding;
 	void renderChats();
 	void setupPlugins();
+	void buildBitchat();
+	bool bitchatForeground() const;
+	void refreshBitchatContext();
+	void renderBitchat();
+	void openMarketplace(QWidget *parent);
+	void setBitchatInstalled(bool installed);
+	static constexpr auto kBitchatTab = QLatin1StringView("plugin:bitchat");
+	QWidget *bitchatPage = nullptr;
+	QWidget *chatTools = nullptr;
+	QWidget *chatActions = nullptr;
+	bool bitchatInstalled = false;
+	bool bitchatWasInstalled = false;
+	bool bitchatCapability = false;
+	QLineEdit *bitchatNickname = nullptr;
+	QPlainTextEdit *bitchatDraft = nullptr;
+	QListWidget *bitchatHistory = nullptr;
+	QLabel *bitchatStatus = nullptr;
+	QPushButton *bitchatJoin = nullptr;
+	QPushButton *bitchatLeave = nullptr;
+	QPushButton *bitchatSend = nullptr;
+	QString lastBitchatLine;
+	std::unique_ptr<ChatBitchat> bitchat;
 	void refreshApps();
 	void linkApp(QJsonObject app);
 	[[nodiscard]] QString parentOf(const QString &folder) const;
@@ -243,7 +267,7 @@ private:
 	[[nodiscard]] QString outOf(const QString &folder) const;
 	[[nodiscard]] QString folderPath(const QString &folder) const;
 	void moveFolder(const QString &key);
-	void chooseFolder(const QString &folder = {}); // A folder’s id, app:<id> or nothing for the main list.
+	void chooseFolder(const QString &folder = {}); // A folder’s id, a tab key or nothing for the main list.
 	void updateTabs();
 	void renderFolders(const QString &query, const std::function<void(QWidget*, qint64, int, bool)> &place);
 	QJsonObject folder(const QString &id) const;
@@ -939,7 +963,6 @@ private:
 	ChatUi::Elided *selfName = nullptr;
 	ChatUi::Elided *selfId = nullptr;
 	QWidget *mainMenu = nullptr;
-	QAbstractButton *menuSettings = nullptr;
 	QAbstractButton *menuApps = nullptr;
 	QAbstractButton *nightLine = nullptr;
 	std::function<void()> openMenu, closeMenu;

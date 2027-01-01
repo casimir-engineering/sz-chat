@@ -54,6 +54,8 @@ impl Offered {
 pub(in crate::service) struct Receipt {
     sent: Instant,
     deadline: Instant,
+    /// After the regular attempts, one more try if this head confirms other work.
+    progress_after: Option<Instant>,
     paths: Vec<u64>,
     /// The lines were asked because of it ([`State::unanswered_messages`]).
     asked: bool,
@@ -64,7 +66,8 @@ pub(in crate::service) struct Receipt {
 
 impl Receipt {
     pub(super) fn new(path: u64) -> Self {
-        Self { sent: Instant::now(), deadline: Instant::now() + CONFIRMED, paths: vec![path], asked: false,
+        Self { sent: Instant::now(), deadline: Instant::now() + CONFIRMED,
+            progress_after: None, paths: vec![path], asked: false,
             #[cfg(feature = "online")]
             late: false }
     }
@@ -500,6 +503,17 @@ impl State {
                         .is_some_and(|id| !receipt.paths.contains(&id));
                     if fresh {
                         receipt.paths.clear();
+                        receipt.progress_after = None;
+                    } else if entry.kind == OutboxKind::Message && entry.attempts > 3 {
+                        // A later peer ACK proves progress even when the carrier never
+                        // changes. Spend this chance once, keeping the original wire ID.
+                        let confirmed = self.sessions.map.get(&head).and_then(|s| s.meta.confirmed_at);
+                        if receipt.progress_after.zip(confirmed).is_some_and(|(after, ack)| ack > after) {
+                            receipt.progress_after = None;
+                            if let Some(path) = self.retry_message(head, &entry, &wire, &receipt.paths) {
+                                receipt.paths.push(path);
+                            }
+                        }
                     }
                     receipt.deadline = now + Duration::from_secs(if fresh { 1 } else { 20 });
                 }
@@ -510,6 +524,9 @@ impl State {
                     let over = last.unwrap_or(head);
                     crate::service::path_log::unanswered(over, route(over), route(path), receipt.sent.elapsed());
                     receipt.paths.push(path);
+                    if receipt.paths.len() == 3 && entry.kind == OutboxKind::Message {
+                        receipt.progress_after = Some(Instant::now());
+                    }
                     self.last_known_soon();
                     let device = self.sessions.map.get(&head).and_then(|s| s.channel.remote_identity().copied());
                     if let Some(device) = device.filter(|_| !answers) {

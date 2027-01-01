@@ -52,6 +52,7 @@ void ChatWindow::State::installAlerts() {
 void ChatWindow::State::focusAlerts() {
 	watchSeen();
 	tellActive();
+	refreshBitchatContext();
 	const auto focused = online && w->isActiveWindow() && w->isVisible() && !w->isMinimized()
 		&& qApp->applicationState() == Qt::ApplicationActive && !ChatScreen::away()
 		&& !flag(conversation, "has_later") && thread->isVisible() && !id.isEmpty() && !QApplication::activeModalWidget();

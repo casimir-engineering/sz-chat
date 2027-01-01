@@ -37,7 +37,7 @@ QJsonObject ChatWindow::State::linkedApp(const QString &app) const {
 	return {};
 }
 
-// Chats and one tab for each linked app. Without a linked app there is nothing to choose from.
+// Chats, linked apps and enabled local plugins.
 void ChatWindow::State::updateTabs() {
 	struct Entry { QString key, text, source, name, link; Unread unread; };
 	auto entries=QList<Entry>{{{},tr("Chats"),{},{},{}}};
@@ -67,7 +67,9 @@ void ChatWindow::State::updateTabs() {
 		entries.append({u"app:"_q+key,QString(name).replace(u'&',u"&&"_q),
 			str(app,"source"),name,str(linkOf(key),"state"),unread});
 	}
-	const auto open=tabApp().isEmpty() ? QString() : u"app:"_q+tabApp();
+	if (bitchatInstalled) entries.append({ QString(kBitchatTab), tr("bitchat"), {}, tr("bitchat"), {} });
+	const auto open = pages->currentWidget() == bitchatPage ? QString(kBitchatTab)
+		: tabApp().isEmpty() ? QString() : u"app:"_q + tabApp();
 	const QSignalBlocker block(appTabs);
 	while (appTabs->count()>entries.size()) appTabs->removeTab(appTabs->count()-1);
 	auto current=0;
@@ -336,6 +338,15 @@ void ChatWindow::State::linkApp(QJsonObject app) {
 }
 
 void ChatWindow::State::chooseFolder(const QString &folder) {
+	if (folder == kBitchatTab) {
+		if (!bitchatInstalled || pages->currentWidget() == bitchatPage) return;
+		currentFolder.clear();
+		chosen.refs.clear();
+		closeConversation();
+		pages->setCurrentWidget(bitchatPage);
+		return;
+	}
+	if (pages->currentWidget() == bitchatPage) pages->setCurrentWidget(welcomePage);
 	if (folder==currentFolder) return refreshList();
 	currentFolder=folder;
 	chosen.refs.clear();

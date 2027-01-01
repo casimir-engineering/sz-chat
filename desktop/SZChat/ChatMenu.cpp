@@ -213,7 +213,7 @@ void ChatWindow::State::buildMenu(QWidget *over) {
 	line(u"menuContacts"_q, tr("Contacts"), u"user"_q, [this] { contacts(); });
 	line(u"menuDevices"_q, tr("Devices"), u"devices"_q, [this] { devicesPage(); });
 	menuApps = line(u"menuApps"_q, tr("Linked apps"), u"scan"_q, [this] { linkedApps(); });
-	menuSettings = line(u"menuSettings"_q, tr("Settings"), u"settings"_q, [this] { meshSettings(); });
+	line(u"menuSettings"_q, tr("Settings"), u"settings"_q, [this] { meshSettings(); });
 	nightLine = new MenuLine(u"night"_q, tr("Night mode"), u"night"_q, &palette);
 	nightLine->setCheckable(true);
 	// Back to what the computer uses, where that is the same.

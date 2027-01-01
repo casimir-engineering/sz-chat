@@ -149,7 +149,10 @@ fn waited(conn: &rusqlite::Connection, conversation: &str, now: f64) -> rusqlite
         let offer = "SELECT EXISTS(SELECT 1 FROM outbox WHERE entry_id=?1 AND kind=2)";
         let mut offer = conn.prepare(offer)?;
         let mut young = HashSet::new();
-        for id in all.iter().filter(|id| !files.contains(id)) {
+        let older_ids = (files.len() >= 512).then(|| files.iter().collect::<HashSet<&String>>());
+        for id in all.iter().filter(|id| {
+            older_ids.as_ref().map_or_else(|| !files.contains(id), |older| !older.contains(id))
+        }) {
             if offer.query_row([id], |r| r.get(0))? {
                 young.insert(id.clone());
             }
@@ -465,6 +468,12 @@ impl Mailbox {
         self.outgoing.as_ref().is_some_and(|up| up.entry.entry_id == id)
             && (self.preparing.is_some() || self.window.pending.iter().chain(self.requests()).any(is_upload))
     }
+    /// What still needs the app awake on the upload side. An idle upload record keeps its receipt or retry, not a wake.
+    fn upload_keeps_awake(&self) -> bool {
+        self.outgoing.as_ref().is_some_and(|upload| self.uploading(&upload.entry.entry_id))
+            || self.window.pending.iter().chain(self.requests()).any(|request| request["type"] == "mailbox_cancel")
+    }
+
     /// A message waits for the host while a file goes up: it goes first. The file goes on where it was.
     fn message_waits(&self) -> bool {
         self.outgoing.as_ref().is_some_and(|up| up.entry.kind == OutboxKind::Offer)
@@ -563,6 +572,9 @@ impl Mailbox {
                 let error: String = r["error"].as_str().unwrap_or("no reason").chars().take(40).collect();
                 crate::log!("mailbox: the host refused {op}: {error:?}");
                 self.failed_upload(state, r["error"].as_str().unwrap_or_default());
+            } else if op == "mailbox_get" {
+                // A fresh list can retry the download from the chunks already on disk.
+                self.incoming = None;
             } else if op == "mailbox_wake_quiet" {
                 self.quiet_failed();
             }

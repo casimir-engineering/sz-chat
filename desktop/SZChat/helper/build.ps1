@@ -1,5 +1,5 @@
 # Builds the helper for Windows: build.ps1 <output folder> <local only: ON or OFF> <build> <version>
-param([string]$Output, [string]$LocalOnly, [string]$Build, [string]$Version)
+param([string]$Output, [string]$LocalOnly, [string]$Build, [string]$Version, [string]$Bitchat = "OFF")
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..\..')
 # Git for Windows may have changed the line ends. The helper then starts, but has no Friends ID to give.
@@ -8,6 +8,7 @@ if ($words -contains 13) { Write-Error 'Check out the sources with "git config c
 $mode = 'online'
 $features = @()
 if ($LocalOnly -in 'ON', '1', 'TRUE') { $mode = 'local-only'; $features = @('--no-default-features') }
+if ($Bitchat -in 'ON', '1', 'TRUE') { $features += @('--features', 'bitchat-windows-host') }
 $env:CARGO_TARGET_DIR = "$Output-helper"
 $env:SZFRIENDS_HELPER_BUILD = $Build
 $env:SZFRIENDS_HELPER_VERSION = $Version

@@ -180,6 +180,7 @@ struct Row {
     twin: String,
     extra: Value,
     result: String,
+    withdrawal: Option<String>,
     /// The app said so after it had counted as sent: that stands above the message being there.
     failed_after: bool,
     /// Why, in the app's words.
@@ -190,7 +191,9 @@ struct Row {
 const ROW: &str = "SELECT i.seq,i.event,i.kind,i.outgoing,i.mine,i.sender,i.body,i.ts,i.twin,i.extra,
  COALESCE((SELECT status FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event AND r.kind=2
  AND r.outgoing=0),''),i.rev,(SELECT extra FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event
- AND r.kind=2 AND r.outgoing=0 AND r.status='failed') FROM szp_items i";
+ AND r.kind=2 AND r.outgoing=0 AND r.status='failed'),
+ (SELECT a.result FROM szp_actions a WHERE i.kind=1 AND i.outgoing=1 AND a.app=i.app AND a.thread=i.thread
+ AND a.event=i.event AND a.action='unsend' AND a.outgoing=1 ORDER BY a.seq DESC LIMIT 1) FROM szp_items i";
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     let extra: Value = serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or_default();
     let said = r.get::<_, Option<String>>(12)?.and_then(|said| serde_json::from_str::<Value>(&said).ok()).unwrap_or_default();
@@ -207,6 +210,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         ts: r.get(7)?,
         twin: r.get(8)?,
         result: r.get(10)?,
+        withdrawal: r.get(13)?,
         edited: extra["edited"] == true && r.get::<_, i64>(11)? > 0,
         rev: r.get(11)?,
         extra,
@@ -251,6 +255,8 @@ fn undecided(c: &Connection, app: &str, peer: &str, thread: &str, item: &str, re
     let open = "SELECT 1 FROM szp_items i WHERE i.app=?1 AND i.thread=?2 AND i.event=?3 AND i.kind=1 AND i.outgoing=1 AND i.twin=''
         AND NOT EXISTS(SELECT 1 FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event AND r.kind=2 AND r.outgoing=0)
         AND NOT EXISTS(SELECT 1 FROM outbox o WHERE o.conversation_id=?4 AND o.item_id=?5 AND o.state IN(0,1) AND o.attempts=0)
+        AND NOT EXISTS(SELECT 1 FROM szp_actions a WHERE a.app=i.app AND a.thread=i.thread AND a.event=i.event
+        AND a.action='unsend' AND a.outgoing=1)
         AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.conversation_id=?4 AND m.item_id=?5 AND (m.cancelled=1 OR m.sent_at*1000<?6))";
     exists(c, open, params![app, thread, reply, peer, item, now() - PATIENCE])
 }
@@ -260,7 +266,9 @@ pub(super) fn went() -> String {
     format!(
         "(i.twin<>'' AND NOT EXISTS(SELECT 1 FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event AND r.kind=2
         AND r.outgoing=0 AND r.status='failed' AND instr(r.extra,'\"turn\":')>0) OR EXISTS(SELECT 1 FROM szp_items r WHERE r.app=i.app AND r.thread=i.thread AND r.event=i.event AND r.kind=2
-        AND r.outgoing=0 AND (r.status='sent' OR (r.status='submitted' AND (NOT {}
+        AND r.outgoing=0 AND (r.status='sent' OR (r.status='submitted'
+        AND NOT EXISTS(SELECT 1 FROM szp_actions a WHERE a.app=i.app AND a.thread=i.thread AND a.event=i.event
+        AND a.action='unsend' AND a.outgoing=1) AND (NOT {}
         OR EXISTS(SELECT 1 FROM messages m WHERE m.seq=i.seq AND ?1-CAST(m.sent_at*1000 AS INTEGER)>{PATIENCE}))))))",
         says_own("i.app")
     )
@@ -308,6 +316,7 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
     let mut more = serde_json::Map::new();
     let mut actions = vec![];
     let mut transfer_cancel_unavailable = false;
+    let mut withdrawal_label = None;
     let title = &chat.title;
     let recalled = extra["recalled"] == true;
     if recalled || extra["notice"] == true {
@@ -329,7 +338,8 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
         let unsure = row.result == "submitted"
             && !late
             && exists(state.store.connection(), &format!("SELECT 1 WHERE {}", says_own("?1")), [&app.facts.id]).unwrap_or(false);
-        let sent = !row.twin.is_empty() && !row.failed_after || matches!(row.result.as_str(), "sent" | "submitted") && !unsure;
+        let sent = !row.twin.is_empty() && !row.failed_after || row.result == "sent"
+            || row.withdrawal.is_none() && row.result == "submitted" && !unsure;
         let failed = matches!(row.result.as_str(), "failed" | "expired" | "gone")
             || facts.outbox_state == Some(OutboxState::Failed)
             || late;
@@ -340,6 +350,15 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
             _ => OutboxState::Sending,
         });
         facts.failure_reason = row.why.as_ref().filter(|_| !sent && failed).map(|why| format!("{}{why}", szfriends_core::presentation::failure::SAID));
+        if let Some(request) = row.withdrawal.as_deref().filter(|_| !sent) {
+            facts.cancelled = row.result == "gone";
+            if !facts.cancelled && row.result != "failed" {
+                // An accepted withdrawal request may still race with a send already in progress.
+                let unsure = late || !matches!(request, "" | "sent") || row.result == "submitted";
+                withdrawal_label = Some(if unsure { "linked.withdrawal.unconfirmed" } else { "linked.withdrawal.requested" });
+                facts.outbox_state = Some(if unsure { OutboxState::Failed } else { OutboxState::Sending });
+            }
+        }
     }
     let (file, sent_here) = media::way(state, row.reply, &row.twin, row.rev, extra);
     if file.is_object() {
@@ -349,6 +368,7 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
         if sent_here {
             use szfriends_core::presentation::TransferState as Shown;
             facts.transfer_state = Some(match facts.outbox_state {
+                _ if facts.cancelled => Shown::Cancelled,
                 Some(OutboxState::Delivered) => Shown::Delivered,
                 Some(OutboxState::Failed) => Shown::Failed,
                 _ => {
@@ -359,7 +379,7 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
                             TransferEvent::Cancelled.next_state(transfer.outgoing, transfer.state) != transfer.state
                         }) && state.store.mailbox_may_hold_file(id).is_ok_and(|committed| !committed)
                     });
-                    transfer_cancel_unavailable = !can_cancel_bytes
+                    transfer_cancel_unavailable = !row.result.is_empty() || !row.twin.is_empty() || !can_cancel_bytes
                         && !undecided(state.store.connection(), &app.facts.id, &app.peer, thread, &facts.item_id, &row.event)
                             .unwrap_or(false);
                     facts.transfer_state.filter(|s| *s == Shown::Sending).unwrap_or(Shown::Queued)
@@ -480,7 +500,11 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
     } else {
         None
     };
-    Some(LinkedItem { facts, sender: row.sender, sender_id, sender_picture, more, actions, transfer_cancel_unavailable })
+    Some(LinkedItem {
+        facts, sender: row.sender, sender_id, sender_picture, more, actions, transfer_cancel_unavailable,
+        withdrawal_requested: row.withdrawal.is_some(),
+        withdrawal_label,
+    })
 }
 
 /// An app that asks what the action `edit_message` has as its `confirm`.
@@ -875,6 +899,24 @@ pub(super) fn act(state: &mut State, app: &str, thread: &str, event: &str, actio
         meta[key] = value.clone();
     }
     state.send_text(&peer, format!("Action{MARK}{meta}"), format!("szp2.{reply}"))?;
+    sync(state.store.connection())
+}
+
+/// Commit the withdrawal and disable the original message's transport retries together.
+fn withdraw_reply(state: &mut State, app: &App, thread: &str, item: &str, target: &str) -> Result<()> {
+    // The connector only accepts a withdrawal from the sending device.
+    let device = hex(&state.devices.engine.device_key());
+    let scope = format!("unsend\0{device}\0{}\0{thread}\0{target}", app.facts.id);
+    let reply = hex(&Sha256::digest(scope.as_bytes()))[..32].to_owned();
+    let token = format!("szp2.{reply}");
+    let entries = state.store.outbox_entries_with_client_token(&token).map_err(internal)?;
+    if entries.iter().any(|entry| entry.conversation_id == app.peer) {
+        return sync(state.store.connection());
+    }
+    let meta = json!({"kind":"action","action":"unsend","source":app.facts.source,"thread_id":thread,
+        "event_id":target,"target_reply_id":target,"reply_id":reply,"timestamp_ms":now()});
+    state.queue_linked_withdrawal(&app.peer, format!("Action{MARK}{meta}"), token, item)?;
+    state.after_send(&app.peer);
     sync(state.store.connection())
 }
 
@@ -1532,24 +1574,28 @@ fn on_item(state: &mut State, kind: &str, app: &App, thread: &str, row: &Row, it
             media::stop(state, &app.facts.id, &media)?;
         }
         "cancel_transfer" | "cancel_message" => {
+            if row.reply && row.outgoing && (!row.twin.is_empty() || !row.result.is_empty()) {
+                return Err(IntentError::new("stale"));
+            }
+            if row.withdrawal.is_some() {
+                return Ok(json!({"withdrawal_requested":true}));
+            }
             if undecided(state.store.connection(), &app.facts.id, &app.peer, thread, item, &row.event)? {
-                // It left this device and still waits over there.
-                return delete(state, app, thread, Some(names(row)), None, false);
+                withdraw_reply(state, app, thread, item, &row.event)?;
+                if let Some(file) = media["id"].as_str() {
+                    // If the local byte transfer is still cancellable, stop it as well.
+                    let _ = state.act(0, Intent::CancelTransfer { transfer_id: file.to_owned() });
+                }
+                return Ok(json!({"withdrawal_requested":true}));
             }
             if let Some(file) = media["id"].as_str() {
                 state.act(0, Intent::CancelTransfer { transfer_id: file.to_owned() })?;
             }
             let withdrawn = state.store.cancel_message(item, &app.peer);
-            if withdrawn.is_err() && !media.is_object() {
-                return Err(IntentError::new("stale"));
-            }
-            if withdrawn.is_err() {
-                // The words left already, the file did not: the app is told to forget it by the missing file.
-                forget_items(state, &app.peer, vec![item.to_owned()])?;
-            }
+            withdrawn.map_err(|_| IntentError::new("stale"))?;
         }
         _ => {
-            if !row.reply {
+            if !row.reply || row.withdrawal.is_some() {
                 return Err(IntentError::new("stale"));
             }
             let (chat, head) =
@@ -1888,6 +1934,10 @@ pub(super) fn delete(
             let kept = ["thread", "members", "app", "hello"].iter().any(|k| data["kind"] == *k);
             let later = through.is_some_and(|at| data["timestamp_ms"].as_i64().unwrap_or(0) > at);
             if data["thread_id"] != thread || data["source"] != app.facts.source.as_str() || kept || later {
+                continue;
+            }
+            // Keep an already queued withdrawal across a subsequent local deletion.
+            if data["kind"] == "action" && data["action"] == "unsend" {
                 continue;
             }
             let about = |key: &str| data[key].as_str().is_some_and(|n| names.as_ref().is_none_or(|all| all.contains(n)));
