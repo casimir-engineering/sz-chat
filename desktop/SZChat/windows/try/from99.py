@@ -52,7 +52,6 @@ subprocess.run([str(old), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], che
 launch()
 screen.click("addFriends", seconds=60)
 original = until(identify, 90)
-screen.click("closeAdd")
 setup = subprocess.Popen([str(new), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"])
 subprocess.run([str(exe), "--quit"], timeout=60)
 assert setup.wait(timeout=300) == 0
