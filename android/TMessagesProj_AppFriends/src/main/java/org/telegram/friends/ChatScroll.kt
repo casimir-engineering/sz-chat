@@ -239,9 +239,10 @@ internal class ChatDepth(private val pages: MutableIntState) {
 
     /** Whether to show this frame. */
     fun accept(rows: org.json.JSONArray?, more: Boolean): Boolean {
+        if (!waiting) return true
         val count = (0 until (rows?.length() ?: 0)).count { rows?.optJSONObject(it)?.string("kind") != "day" }
         val enough = pages.intValue * PAGE + 1
-        if (waiting && more && count < if (later) minOf(enough, 290) else enough) return false
+        if (more && count < if (later) minOf(enough, 290) else enough) return false
         waiting = false
         return true
     }

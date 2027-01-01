@@ -126,6 +126,8 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     }
     val data = snapshot.takeIf { ready }
     val display = data ?: cached
+    // Share one authoritative page per snapshot. Preview rows are for display only.
+    val liveRows = remember(data) { data?.entries("items") }
     val header = data?.optJSONObject("header") ?: firstRow.takeIf { ready }
     val translate = remember(data) { chatTranslate(data) }
     // The row of the list is there at once, and has the same picture. A chat that isn't in the list brings its own.
@@ -140,6 +142,13 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     // The copy goes as soon as the chat's row changes, but somebody may be writing by then. So the field stays until the chat is here.
     val kept = remember(id, ownerId, ready) { arrayOfNulls<JSONObject>(1) }
     if (cached != null) kept[0] = cached
+    // A late tail may supply the field without deciding which unread row to show.
+    if (!readAtEntry && ready && isLinkedRef(id) && !depth.waiting &&
+        data == null && anchor == null && kept[0] == null
+    ) {
+        val revision by recentChats.revisions.collectAsState()
+        kept[0] = remember(id, ownerId, inbox, revision) { recentChats.get(id, ready, inbox) }
+    }
     val writing = data ?: kept[0]
     val composer = remember(writing) {
         writing?.optJSONObject("composer")?.let { if (channel == null) it else JSONObject(it.toString()).put("max_characters", CHANNEL_CHARACTERS) }
@@ -156,7 +165,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     files.sticker = { stickers.making(it, context) }
     VoiceStops(id) { data?.entries("items").orEmpty() }
     fun can(feature: String) = feature in features || !linked && feature == "quote"
-    val chosen = remember(picked, data) { data?.entries("items").orEmpty().filter { it.string("item_id") in picked } }
+    val chosen = remember(picked, data) { liveRows.orEmpty().filter { it.string("item_id") in picked } }
     BackHandler(picked.isNotEmpty()) { picked = emptySet() }
     fun run(kind: String, fields: JSONObject, failure: String) {
         scope.launch {
@@ -250,16 +259,23 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     if (ready) directCall(firstRow) else null) { search.edit("") }
             }
         }
-        PinnedLine(pins, remember(data) { data?.entries("items") }, jump)
+        PinnedLine(pins, liveRows, jump)
         TranslateBar(id, translate)
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
+            if (linked && ready && request == null && error == null && !search.visible &&
+                (display == null || !place.ready)
+            ) {
+                Text("Loading messages…", Modifier.align(Alignment.Center).background(
+                    MaterialTheme.colorScheme.surface, MaterialTheme.shapes.medium
+                ).padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.bodyMedium)
+            }
             when {
                 request != null -> Button(onClick = { more(request) }, modifier = Modifier.align(Alignment.Center)) {
                     Text(request.string("title").ifBlank { "Review friend request" })
                 }
                 display != null -> {
-                    val items = remember(display, quiet, mark.over) { withAlbums(unmarked(unmarked(display.entries("items").asReversed(), quiet), mark.over)) }
+                    val items = remember(display, quiet, mark.over) { withAlbums(unmarked(unmarked((liveRows ?: display.entries("items")).asReversed(), quiet), mark.over)) }
                     val more = data?.optBoolean("has_earlier") == true
                     val later = display.optBoolean("has_later")
                     val history = remember(items, place, place.ready, sent > 0) { place.rows(items, more || data == null, sent == 0) }
@@ -268,7 +284,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     val places = remember(history) { placesOf(history) }
                     val unsent = remember(history) { notSentRuns(history) }
                     val quotes = remember(data) { data?.let {
-                        QuotedMessages(HistoryScope(direct = id), it.entries("items").asReversed(), more, if (it.optBoolean("group")) "" else header?.string("title").orEmpty(),
+                        QuotedMessages(HistoryScope(direct = id), liveRows.orEmpty().asReversed(), more, if (it.optBoolean("group")) "" else header?.string("title").orEmpty(),
                             "groups.search" in FriendsHost.helperCapabilities()) { query -> FriendsHost.call("search_messages", query) }
                     } }
                     val earlier = rememberEarlier(list, history, more, if (later || place.ready) 0 else place.missing(items)) {
@@ -392,7 +408,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                 // This send returns to the tail, so it no longer needs the first unread position.
                 if (linked) place.show()
                 sent++
-            }, features = features.takeIf { linked }, page = data?.entries("items").orEmpty(),
+            }, features = features.takeIf { linked }, page = liveRows.orEmpty(),
                 translate = translate, change = change, show = jump) { error = it }
             if (search.visible) SearchControls(search)
         }

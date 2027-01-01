@@ -21,7 +21,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.time.Instant
 import java.util.UUID
@@ -128,6 +131,7 @@ internal object Quiet {
     fun told(context: Context) = prefs(context).edit { putBoolean("told", true) }
 
     private var testing = false
+    private val arrivals = MutableStateFlow(0L)
     private fun doubts(context: Context) = prefs(context).contains("doubt")
 
     /**
@@ -145,14 +149,11 @@ internal object Quiet {
                 return requested(context)
             }
             repeat(2) {
-                val from = now()
+                val before = arrivals.value
                 if (!requested(context)) return false
-                var waited = 0L
-                while (waited < ARRIVES) {
-                    delay(500)
-                    waited += 500
-                    if (prefs(context).getLong("came", 0) >= from) return true
-                }
+                // Capture before asking: a push may arrive before the helper's reply.
+                if (withTimeoutOrNull(ARRIVES) { arrivals.first { it != before } } != null ||
+                    arrivals.value != before) return true
             }
             // One check alone may have hit a bad moment.
             if (!doubts(context)) {
@@ -222,6 +223,7 @@ internal object Quiet {
             // It started the app by itself.
             if (!BackgroundCalls.visible) remove("held")
         }
+        arrivals.value++
         log("push came")
     }
 

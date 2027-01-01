@@ -140,12 +140,12 @@ private suspend fun readPicture(key: PictureKey): ImageBitmap? {
 
 /** Hold the thumbnail independently while the original is loading or could not be decoded. */
 @Composable
-internal fun rememberMessageImage(item: JSONObject, shown: MessagePicture): ImageBitmap? = key(item.string("item_id")) {
+internal fun rememberMessageImage(item: JSONObject, shown: MessagePicture, most: Int = LONGEST): ImageBitmap? = key(item.string("item_id")) {
     val thumbnail = item.optJSONObject("thumbnail")?.string("path").orEmpty()
     val file = item.optJSONObject("file")?.string("path").orEmpty()
     val original = file.takeIf { formOf(it) in pictureForms || formOf(it) in videoForms } ?: shown.path
-    val full = rememberPicture(original.takeUnless { it == thumbnail }.orEmpty())
-    val small = rememberPicture(if (full == null) thumbnail else "")
+    val full = rememberPicture(original.takeUnless { it == thumbnail }.orEmpty(), most)
+    val small = rememberPicture(if (full == null) thumbnail else "", most)
     full ?: small
 }
 

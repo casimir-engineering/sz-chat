@@ -308,8 +308,8 @@ private fun SharedMenu(shown: Boolean, close: () -> Unit, choices: () -> List<Me
 @Composable
 private fun SharedPicture(item: JSONObject, choices: () -> List<MenuChoice>, open: () -> Unit, inChat: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
-    val picture = remember(item) { messagePicture(item) }
-    val image = rememberPicture(picture?.path.orEmpty(), 400)
+    val picture = remember(item) { messagePicture(item, thumbnailSizeFirst = true) }
+    val image = if (picture == null) null else rememberMessageImage(item, picture, most = 400)
     val video = item.string("media") == "video"
     val progress = item.optJSONObject("progress")
     val waits = progress == null && item.entries("actions").any { it.string("action") in downloads }
