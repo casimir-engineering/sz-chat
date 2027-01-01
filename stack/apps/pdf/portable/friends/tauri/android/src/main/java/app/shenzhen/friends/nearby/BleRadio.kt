@@ -207,7 +207,16 @@ class BleRadio(private val context: Context) {
     fun startScanning() {
         val scanner = adapter?.bluetoothLeScanner ?: return
         // A search that begins. One that runs is started afresh every 30 s by the core, and then only goes on.
-        if (scanning == null && SystemClock.elapsedRealtime() - scanStoppedAt >= 1_000) BleEffort.begin()
+        if (scanning == null && SystemClock.elapsedRealtime() - scanStoppedAt >= 1_000) {
+            // A cached phone can keep scanning slowly across periodic restarts.
+            // Keep first discovery, foreground work and explicit holds at their usual effort.
+            val cachedRestart = scanStoppedAt >= 0 && !BleEffort.full && runCatching {
+                val state = android.app.ActivityManager.RunningAppProcessInfo()
+                android.app.ActivityManager.getMyMemoryState(state)
+                state.importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
+            }.getOrDefault(false)
+            if (!cachedRestart) BleEffort.begin()
+        }
         stopScanning()
         reported.clear()
         val callback = object : ScanCallback() {
