@@ -1,4 +1,4 @@
-name: Windows, upgrade and reaction picker
+name: Windows, upgrade and linked reaction menus
 on:
   push:
     branches: [windows-port]
@@ -7,7 +7,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  upgrade_and_settled_picker101:
+  upgrade102_linked_reactions:
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
@@ -16,11 +16,11 @@ jobs:
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 53116420237 -n installer -D out/old
-          gh run download 53117887232 -n installer -D out/release
-          gh run download 53117887232 -n helper -D out/helper
+          gh run download 53117887232 -n installer -D out/old
+          gh run download 53141693530 -n installer -D out/release
+          gh run download 53141693530 -n helper -D out/helper
           python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/from101.py out/old/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
+          python desktop/SZChat/windows/try/from102.py out/old/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
