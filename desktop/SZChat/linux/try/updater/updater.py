@@ -101,15 +101,19 @@ def run(mode, start_hash, offered_hash):
                     return False
 
             wait_for(listening, 5, "Loopback feed did not start.")
+            print("Linux updater runtime: loopback feed ready.", flush=True)
             initial = subprocess.Popen([APP], stdin=subprocess.DEVNULL,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             original, old_dir, _ = wait_for(app_window, 35, "Starter window and helper did not become ready.")
+            print("Linux updater runtime: starter ready.", flush=True)
             approve()
+            print("Linux updater runtime: restart clicked.", flush=True)
             candidate, new_dir, helper = wait_for(lambda: app_window(excluded_pids=(original,)), 60,
                                                   "Replacement window and helper did not become ready.")
             candidate_inode = APP.stat().st_ino
             smoke.require(new_dir != old_dir and candidate_inode != initial_inode and digest(APP) == offered_hash,
                           "Candidate did not run at the installed AppImage path.")
+            print("Linux updater runtime: candidate ready.", flush=True)
             smoke.require(initial.wait(timeout=12) == 0, "The original AppImage did not close cleanly.")
             expected = (candidate, new_dir, helper)
             expected_inode, expected_hash = candidate_inode, offered_hash
@@ -138,8 +142,10 @@ def main():
                   and HOME.stat().st_uid == os.geteuid() and (HOME.stat().st_mode & 0o777) == 0o700
                   and os.statvfs(FEED).f_flag & os.ST_RDONLY, "Disposable home or feed mount is invalid.")
     if sys.argv[4:] == ["--session"]:
+        print("Linux updater runtime: desktop session entered.", flush=True)
         return run(mode, start_hash, offered_hash)
     smoke.require(len(sys.argv) == 4 and not any(HOME.iterdir()), "Disposable updater home is not empty.")
+    print("Linux updater runtime: container admitted.", flush=True)
     os.umask(0o077)
     for directory in ("config", "cache", "data", "state", "run", "tmp"):
         (HOME / directory).mkdir(mode=0o700)

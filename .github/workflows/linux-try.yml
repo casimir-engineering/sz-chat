@@ -18,7 +18,7 @@ jobs:
       INPUTS: desktop/SZChat/linux/try/updater
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { persist-credentials: false, fetch-depth: 3 }
+        with: { persist-credentials: false, fetch-depth: 4 }
       - name: Stage the pinned source and rollback AppImage
         id: inputs
         env:
@@ -151,17 +151,31 @@ jobs:
             chmod 0555 "$feed" "$feed/appimage-trial"
             chmod 0444 "$artifact" "$feed/appimage-trial/SZChat-linux-x64.json"
             offered=$(sha256sum "$artifact" | cut -d ' ' -f 1)
-            if ! result=$("${docker[@]}" run --rm --init --pull=never --platform=linux/amd64 --no-healthcheck \
+            status=0
+            result=$("${docker[@]}" run --rm --init --pull=never --platform=linux/amd64 --no-healthcheck \
                 --network=none --ipc=private --read-only --cap-drop=ALL --security-opt=no-new-privileges \
                 --user=1000:1000 --hostname=sz-linux-updater --pids-limit=128 \
                 --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=1g \
                 --tmpfs /home/sz-updater:rw,exec,nosuid,nodev,uid=1000,gid=1000,mode=0700,size=2g \
                 "${mounts[@]}" --mount "type=bind,source=$feed,target=/feed,readonly" \
                 --entrypoint /usr/bin/env "$image" -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 \
-                /usr/bin/timeout --kill-after=10s 230s /usr/bin/python3 -EsB /updater.py "$mode" "$starter" "$offered" 2>/dev/null) ||
-                [[ "$result" != "Linux offline AppImage $mode passed." ]]; then
+                /usr/bin/timeout --kill-after=10s 230s /usr/bin/python3 -EsB /updater.py "$mode" "$starter" "$offered" 2>/dev/null) || status=$?
+            # D-Bus-activated services share stdout. Emit only exact trial milestones.
+            passed=0
+            while IFS= read -r line; do
+              case "$line" in
+                'Linux updater runtime: container admitted.'|\
+                'Linux updater runtime: desktop session entered.'|\
+                'Linux updater runtime: loopback feed ready.'|\
+                'Linux updater runtime: starter ready.'|\
+                'Linux updater runtime: restart clicked.'|\
+                'Linux updater runtime: candidate ready.') printf '%s\n' "$line" ;;
+                "Linux offline AppImage $mode passed.") passed=$((passed + 1)) ;;
+              esac
+            done <<< "$result"
+            if (( status != 0 || passed != 1 )); then
               printf '%s\n' "Linux offline AppImage $mode failed."
               exit 1
             fi
-            printf '%s\n' "$result"
+            printf '%s\n' "Linux offline AppImage $mode passed."
           done
