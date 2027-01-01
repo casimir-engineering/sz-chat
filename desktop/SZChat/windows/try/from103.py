@@ -89,6 +89,7 @@ def installed_build(exe):
 
 
 PAINT = (210, 61, 169)
+UI_FLAGS = ("chats", "connector", "search", "filtered", "row", "heading", "other_window", "startup")
 
 
 @dataclass(frozen=True)
@@ -138,6 +139,66 @@ def select_chat(screen, title):
     row, selected = until(target, "Synthetic chat row or selected heading", 30)
     if not selected:
         mouse.click(coords=(row.left + 70, (row.top + row.bottom) // 2))
+
+
+def find_retained_chat(screen, title, stages, flags):
+    from pywinauto import Desktop, keyboard, mouse
+
+    def surface():
+        controls = {}
+        for widget in screen.parts():
+            info = widget.element_info
+            try:
+                if not widget.is_visible() or info.rectangle.width() <= 0:
+                    continue
+                identifier = (info.automation_id or "").split(".")[-1]
+                name = info.name or ""
+                kind = info.control_type
+                if kind == "TabItem" and name == "Chats":
+                    controls["chats"] = widget
+                if kind == "TabItem" and (name == "Example Chat" or name.startswith("Example Chat,")):
+                    controls["connector"] = widget
+                if identifier == "search" and kind == "Edit":
+                    controls["search"] = widget
+                if identifier == "allMessages":
+                    controls["filtered"] = widget
+                if kind == "Button" and name.startswith(title + ",") and info.rectangle.width() >= 100:
+                    controls["row"] = widget
+                if identifier == "title" and name == title:
+                    controls["heading"] = widget
+                if name in ("Starting…", "Reconnecting…"):
+                    controls["startup"] = widget
+            except (COMError, KeyError):
+                continue
+        flags.update(controls.keys())
+        return controls
+
+    window = screen.window()
+    try:
+        windows = Desktop(backend="uia").windows(process=window.element_info.process_id)
+        if any(item.handle != window.handle and item.is_visible() for item in windows):
+            flags.add("other_window")
+    except (COMError, KeyError):
+        pass
+    controls = surface()
+    if "heading" in controls:
+        return
+
+    # An ordinary linked chat is hidden in the unfiltered Chats view. Global
+    # chat search includes it, so there is no need to pair the connector again.
+    stages[0] = "C13"
+    if "chats" in controls:
+        controls["chats"].click_input()
+    stages[0] = "C14"
+    ui(screen.press, "search", kind="Edit", seconds=20)
+    flags.add("search")
+    keyboard.send_keys("^a")
+    screen.typed(title)
+
+    stages[0] = "C09"
+    row = until(lambda: surface().get("row"), "Retained chat matching the search", 30)
+    bounds = row.element_info.rectangle
+    mouse.click(coords=(bounds.left + 70, (bounds.top + bounds.bottom) // 2))
 
 
 def prepare(scope, screen, profile, work, build, stages):
@@ -263,7 +324,7 @@ def exercise(case, screen, profile, work, build, stages, *, prepare_only=False):
     print(f"{build}: inline preview visible, Cancel confirmed at {'center' if build == 103 else 'corner'}", flush=True)
 
 
-def trial(args, stages):
+def trial(args, stages, ui_flags):
     state_dir = pathlib.Path(os.environ["LOCALAPPDATA"]) / "SZChat"
     profile = state_dir / "Friends" / "friends.sqlite"
     exe = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Programs" / "SZ Chat" / "SZ Chat.exe"
@@ -321,10 +382,10 @@ def trial(args, stages):
         assert candidate.state(profile) == ("",)
         stages[0] = "C02"
         ui(screen.window).set_focus()
-        stages[0] = "C09"
-        select_chat(screen, candidate.title)
+        find_retained_chat(screen, candidate.title, stages, ui_flags)
         stages[0] = "C10"
         ui(screen.find, "title", text=candidate.title, seconds=20)
+        ui_flags.add("heading")
         stages[0] = "C11"
         ui(screen.find, text=candidate.seed, seconds=30)
         stages[0] = "C12"
@@ -348,10 +409,12 @@ def main():
     parser.add_argument("--failure-code", required=True, type=pathlib.Path)
     args = parser.parse_args()
     stages = ["P01"]
+    ui_flags = set()
     try:
-        trial(args, stages)
+        trial(args, stages, ui_flags)
     except Exception:
-        args.failure_code.write_text(stages[0], encoding="ascii")
+        seen = "".join("1" if flag in ui_flags else "0" for flag in UI_FLAGS)
+        args.failure_code.write_text(stages[0] + ":" + seen, encoding="ascii")
         raise
 
 

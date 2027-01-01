@@ -50,9 +50,9 @@ jobs:
             $trialDir = Join-Path $PWD 'desktop/SZChat/windows/try'
             python -E -B -X utf8 (Join-Path $trialDir 'from103.py') (Join-Path $staging 'old/SZChat-windows-x64.exe') (Join-Path $staging 'candidate/SZChat-windows-x64.exe') (Join-Path $staging 'helper/szchat-helper.exe') (Join-Path $staging 'work') $trialDir --candidate-sha256 f985b9c955bd166bf57fb731e05a4af6c9abb556f00aa57b87be7934113c4bbf --failure-code $marker *>> $log
             if ($LASTEXITCODE -ne 0) {
-              if ((Test-Path -LiteralPath $marker -PathType Leaf) -and (Get-Item -LiteralPath $marker).Length -eq 3) {
+              if ((Test-Path -LiteralPath $marker -PathType Leaf) -and (Get-Item -LiteralPath $marker).Length -eq 12) {
                 $code = Get-Content -LiteralPath $marker -Raw
-                if ($code -cmatch '\A(?:P0[1-8]|A0[1-5]|B0[1-7]|C0[124-9]|C1[0-2])\z') { $failure = $code }
+                if ($code -cmatch '\A(?:P0[1-8]|A0[1-5]|B0[1-7]|C0[124-9]|C1[0-4]):[01]{8}\z') { $failure = $code }
               }
               throw 'Trial failed'
             }
