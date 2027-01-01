@@ -8,6 +8,7 @@ permissions:
   actions: read
 jobs:
   upgrade103:
+    if: github.event.head_commit.message != 'Compile Windows nearby radio fixture'
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
@@ -59,5 +60,43 @@ jobs:
             Write-Host 'Installer trial passed.'
           } catch {
             Write-Host "Installer trial failed ($failure)."
+            exit 1
+          }
+  radio_compile:
+    if: github.event.head_commit.message == 'Compile Windows nearby radio fixture'
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
+        with: { version: "6.8.3", arch: win64_msvc2022_64 }
+      - name: Compile and test the transport fixture
+        shell: pwsh
+        run: |
+          $stage = 'C01'
+          try {
+            $scratch = Join-Path $env:RUNNER_TEMP 'szchat-radio-compile'
+            if (Test-Path -LiteralPath $scratch) { throw 'Scratch exists' }
+            New-Item -ItemType Directory -Path $scratch | Out-Null
+            $qtBin = Split-Path -Parent (Get-Command qmake.exe -ErrorAction Stop).Source
+            $qtRoot = Split-Path -Parent $qtBin
+            $log = Join-Path $scratch 'fixture.log'
+            $out = Join-Path $scratch 'build'
+            $stage = 'C02'
+            cmake -S desktop/SZChat/windows/try/radio-compile -B $out -G Ninja -DCMAKE_BUILD_TYPE=Release "-DQT_FIXTURE_ROOT=$qtRoot" *> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
+            $stage = 'C03'
+            cmake --build $out --target radio-verification *>> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Compile or link failed' }
+            $stage = 'C04'
+            ctest --test-dir $out --output-on-failure --no-tests=error *>> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Fake transport checks failed' }
+            Write-Host 'Native compile and fake transport checks passed.'
+          } catch {
+            Write-Host "Transport fixture failed ($stage)."
             exit 1
           }
