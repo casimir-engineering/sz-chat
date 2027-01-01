@@ -105,7 +105,6 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     val index = library.state
     BackHandler(active && archive && search == null) { store.archive = false }
     BackHandler(active && folder != null && search == null) { store.leave(folder) }
-    var selected by remember { mutableStateOf<String?>(null) }
     var newChat by remember { mutableStateOf(false) }
     val combined = remember(data, groups?.data) { inboxWithGroups(data, groups?.data) }
     // What is unread in each app's tab: in chats that notify, and in muted ones. Both from the list, so that they change together.
@@ -214,7 +213,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     }
     // The chats that are being put into folders, and their name or number. They stay the same while the list behind changes.
     var filing by remember { mutableStateOf<Pair<Set<String>, String>?>(null) }
-    var more by remember { mutableStateOf(false) }
+    var more by remember(localIds) { mutableStateOf(false) }
     BackHandler(localIds.isNotEmpty()) { picked = emptySet() }
     // The chat that a swipe just put into the archive, or took out of it.
     var swiped by remember { mutableStateOf<String?>(null) }
@@ -248,76 +247,6 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
         }
     }
     val hidden = remember(combined, index) { index.rows(combined, null, true) }
-    val selectedRow = rows.firstOrNull { it.string("conversation_id") == selected }
-    if (selectedRow != null) {
-        val id = selectedRow.string("conversation_id")
-        val pinned = id in index.pins
-        val archived = id in index.archived
-        val marked = id in index.reminders
-        fun apply(next: ChatIndex) { library.update(next); selected = null; picked = emptySet() }
-        AlertDialog(onDismissRequest = { selected = null },
-            title = { Text(selectedRow.string("title"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column {
-                    ChatOption(if (pinned) R.drawable.msg_unpin else R.drawable.msg_pin,
-                        if (pinned) "Unpin" else "Pin to top") { apply(index.pin(id)) }
-                    ChatOption(if (archived) R.drawable.msg_unarchive else R.drawable.msg_archive,
-                        if (archived) "Unarchive" else "Archive") { apply(index.archive(id)) }
-                    if (!selectedRow.optBoolean("unread")) ChatOption(
-                        if (marked) R.drawable.msg_markread else R.drawable.msg_markunread,
-                        if (marked) "Mark as read" else "Mark as unread") { apply(index.remind(id)) }
-                    if (selectedRow.has("muted") && !incomingRequest(selectedRow)) {
-                        fun change(kind: String, fields: JSONObject, failure: String) {
-                            selected = null
-                            picked = emptySet()
-                            scope.launch {
-                                try { FriendsHost.call(kind, fields.put("conversation_id", id)) }
-                                catch (cancel: CancellationException) { throw cancel }
-                                catch (_: Exception) { Toast.makeText(context, failure, Toast.LENGTH_SHORT).show() }
-                            }
-                        }
-                        if (selectedRow.optBoolean("muted")) ChatOption(R.drawable.msg_notifications, "Unmute") {
-                            selected = null
-                            picked = emptySet()
-                            val around = base?.named(Hush(selectedRow).folder)?.name
-                            mute {
-                                MuteTimes.unmute(id)
-                                unmutedNotice(context, around)
-                            }
-                        } else ChatOption(R.drawable.msg_mute, "Mute") {
-                            selected = null
-                            muting = id
-                        }
-                        AlwaysOption(id, remember(selectedRow) { Hush(selectedRow) })
-                        if (selectedRow.optInt("unread_count") > 0 && selectedRow.string("kind") != "group") ChatOption(R.drawable.msg_markread, "Mark as read") {
-                            change("mark_read", JSONObject(), "Couldn’t mark as read")
-                            MessageNotifications.withdraw(context, id)
-                        }
-                    }
-                    if (groups != null && selectedRow.string("kind") == "group" &&
-                        selectedRow.optInt("unread_count") > 0 && "mesh.relay" in FriendsHost.helperCapabilities()) {
-                        ChatOption(R.drawable.msg_markread, "Mark as read") {
-                            val group = selectedRow.string("group_id")
-                            selected = null
-                            picked = emptySet()
-                            scope.launch {
-                                try {
-                                    if (!groups.markFromInbox(group, selectedRow.string("latest_history_id"))) return@launch
-                                    if (id in library.state.reminders) library.update(library.state.remind(id))
-                                    MessageNotifications.withdraw(context, "group:$group")
-                                } catch (cancel: CancellationException) { throw cancel }
-                                catch (_: Exception) {
-                                    Toast.makeText(context, "Couldn’t mark as read", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        }
-                    }
-                    if (id in index.drafts) ChatOption(R.drawable.msg_delete, "Discard draft") {
-                        apply(index.edit(id, Draft()))
-                    }
-                }
-            }, confirmButton = { TextButton(onClick = { selected = null }) { Text("Close") } })
-    }
     val matches = history.hits
     val tabs = if (over == null) listOf(null) + linkedApps else listOf(null)
     val tab = tabs.indexOfFirst { it?.id == app?.id }
@@ -358,7 +287,67 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                             }
                             // Feedback channels never go to Assistant.
                             if (base != null && refs.none { isChannelRef(it) || shut(it) }) MenuAction(R.drawable.msg_bot, "Ask Assistant") { more = false; assistant(refs) }
-                            if (localIds.size == 1) MenuAction(R.drawable.msg_settings, "Chat options") { more = false; selected = localIds.first() }
+                            selectedRows.singleOrNull()?.let { row ->
+                                val id = row.string("conversation_id")
+                                val canMute = row.has("muted") && !incomingRequest(row)
+                                val isGroup = row.string("kind") == "group"
+                                val groupFeed = groups?.takeIf { isGroup && "mesh.relay" in FriendsHost.helperCapabilities() }
+                                val canMarkRead = row.optInt("unread_count") > 0 && (if (isGroup) groupFeed != null else canMute)
+                                fun finish() { more = false; picked = emptySet() }
+                                if (library.loaded) MenuAction(
+                                    if (allArchived) R.drawable.msg_unarchive else R.drawable.msg_archive,
+                                    if (allArchived) "Unarchive" else "Archive") {
+                                    more = false
+                                    batch(index.batch(localIds, archive = !allArchived))
+                                }
+                                if (canMarkRead) {
+                                    MenuAction(R.drawable.msg_markread, "Mark as read") {
+                                        finish()
+                                        scope.launch {
+                                            try {
+                                                if (groupFeed != null) {
+                                                    val group = row.string("group_id")
+                                                    if (!groupFeed.markFromInbox(group, row.string("latest_history_id"))) return@launch
+                                                    if (id in library.state.reminders) library.update(library.state.remind(id))
+                                                    MessageNotifications.withdraw(context, "group:$group")
+                                                } else {
+                                                    FriendsHost.call("mark_read", JSONObject().put("conversation_id", id))
+                                                }
+                                            } catch (cancel: CancellationException) { throw cancel }
+                                            catch (_: Exception) {
+                                                Toast.makeText(context, "Couldn’t mark as read", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        if (groupFeed == null) MessageNotifications.withdraw(context, id)
+                                    }
+                                } else if (library.loaded && !row.optBoolean("unread")) {
+                                    val marked = id in index.reminders
+                                    MenuAction(if (marked) R.drawable.msg_markread else R.drawable.msg_markunread,
+                                        if (marked) "Mark as read" else "Mark as unread") {
+                                        more = false
+                                        batch(index.remind(id))
+                                    }
+                                }
+                                if (canMute) {
+                                    val hush = remember(row) { Hush(row) }
+                                    if (row.optBoolean("muted")) MenuAction(R.drawable.msg_notifications, "Unmute") {
+                                        finish()
+                                        val around = base?.named(hush.folder)?.name
+                                        mute {
+                                            MuteTimes.unmute(id)
+                                            unmutedNotice(context, around)
+                                        }
+                                    } else MenuAction(R.drawable.msg_mute, "Mute") {
+                                        more = false
+                                        muting = id
+                                    }
+                                    Box(Modifier.padding(horizontal = 12.dp)) { AlwaysOption(id, hush) }
+                                }
+                                if (library.loaded && id in index.drafts) MenuAction(R.drawable.msg_delete, "Discard draft") {
+                                    more = false
+                                    batch(index.edit(id, Draft()))
+                                }
+                            }
                         }
                     }
                 }
