@@ -12,6 +12,7 @@ concurrency:
 # Full round 87, library 92, second build
 jobs:
   try:
+    if: github.event.head_commit.message != 'Try the Windows marketplace tab offline'
     runs-on: windows-2022
     timeout-minutes: 40
     steps:
@@ -53,3 +54,65 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with: { name: shots, path: shots, retention-days: 3 }
+  marketplace_tab:
+    if: github.event.head_commit.message == 'Try the Windows marketplace tab offline'
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    timeout-minutes: 35
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false, fetch-depth: 8 }
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
+        with: { version: "6.8.3", arch: win64_msvc2022_64, modules: qtimageformats }
+      - name: Offline marketplace tab
+        shell: pwsh
+        run: |
+          $stage = 'U01'
+          try {
+            $scratch = Join-Path $env:RUNNER_TEMP 'szchat-marketplace-tab'
+            if (Test-Path -LiteralPath $scratch) { throw 'Scratch exists' }
+            $source = Join-Path $scratch 'source'
+            $out = Join-Path $scratch 'build'
+            $profile = Join-Path $scratch 'profile'
+            $temp = Join-Path $profile 'tmp'
+            $archive = Join-Path $scratch 'windows-104.tar'
+            New-Item -ItemType Directory -Path $scratch,$source,$profile,$temp | Out-Null
+            $log = Join-Path $scratch 'marketplace.log'
+            $base = '9064b8190a7b55e51b754b9b9dc3b35e0d836a2e'
+            git merge-base --is-ancestor $base HEAD *> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Missing baseline' }
+            git archive --format=tar "--output=$archive" $base desktop/CMakeLists.txt desktop/SZChat desktop/Telegram *>> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Source archive failed' }
+            tar -xf $archive -C $source *>> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Source extraction failed' }
+            $stage = 'U02'
+            python -E -B -X utf8 desktop/SZChat/windows/try/marketplace-tab/prepare.py $source *>> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Fixture preparation failed' }
+            $stage = 'U03'
+            $qtBin = Split-Path -Parent (Get-Command qmake.exe -ErrorAction Stop).Source
+            $qtRoot = Split-Path -Parent $qtBin
+            cmake -S (Join-Path $source 'desktop') -B $out -G Ninja -DSZCHAT_DESKTOP=ON -DSZCHAT_LOCAL_ONLY=ON -DSZCHAT_HELPER_READY=ON -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qtRoot" -DFETCHCONTENT_UPDATES_DISCONNECTED=ON *>> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
+            $stage = 'U04'
+            cmake --build $out --target QtDeviceChats --parallel 4 *>> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Compile failed' }
+            $stage = 'U05'
+            $fixture = Join-Path $out 'QtDeviceChats.exe'
+            $offscreen = Join-Path $qtRoot 'plugins/platforms'
+            if (!(Test-Path -LiteralPath (Join-Path $offscreen 'qoffscreen.dll') -PathType Leaf)) { throw 'Offscreen platform is missing' }
+            if (Test-Path -LiteralPath (Join-Path $out 'szchat-helper.exe')) { throw 'Unexpected helper' }
+            $env:SZCHAT_MARKETPLACE_PROFILE = $profile
+            $env:QT_QPA_PLATFORM = 'offscreen'
+            $env:QT_QPA_PLATFORM_PLUGIN_PATH = $offscreen
+            $env:TEMP = $temp
+            $env:TMP = $temp
+            & $fixture --marketplace *>> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Marketplace tab failed' }
+            Write-Host 'Offline marketplace tab passed.'
+          } catch {
+            Write-Host "Marketplace tab failed ($stage)."
+            exit 1
+          }
