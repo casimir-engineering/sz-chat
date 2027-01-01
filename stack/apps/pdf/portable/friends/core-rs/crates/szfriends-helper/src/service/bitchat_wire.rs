@@ -1,6 +1,10 @@
 //! Foreground public chat only. Interoperates with BitFoundation BinaryProtocol
 //! (Unlicense) and bitchat-android BinaryProtocol (MIT). No SZ identity or routing.
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use miniz_oxide::inflate::{
+    core::{decompress, inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF, DecompressorOxide},
+    TINFLStatus,
+};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -12,6 +16,7 @@ const BAD: &str = "invalid_packet";
 const UNAVAILABLE: &str = "unavailable";
 const ANNOUNCE: u8 = 1;
 const MESSAGE: u8 = 2;
+const MAX_ANNOUNCE_BODY: usize = 4 * 1024;
 const BROADCAST: Id = [255; 8];
 const MINUTE: u64 = 60_000;
 
@@ -75,6 +80,27 @@ fn preimage(frame: &[u8]) -> Vec<u8> {
         }
     }
     bytes
+}
+
+fn inflate_announcement(wire: &[u8]) -> Answer<Vec<u8>> {
+    let [high, low, stream @ ..] = wire else { return Err(BAD) };
+    let size = usize::from(u16::from_be_bytes([*high, *low]));
+    if stream.is_empty() || !(1..=MAX_ANNOUNCE_BODY).contains(&size) {
+        return Err(BAD);
+    }
+    let mut body = vec![0; size];
+    // Upstream v1 senders use raw DEFLATE. Require one complete stream at its declared size.
+    let decoded = decompress(
+        &mut DecompressorOxide::new(),
+        stream,
+        &mut body,
+        0,
+        TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
+    );
+    if decoded != (TINFLStatus::Done, stream.len(), size) {
+        return Err(BAD);
+    }
+    Ok(body)
 }
 
 fn announcement(mut data: &[u8], sender: Id, announced: u64) -> Answer<Peer> {
@@ -182,10 +208,16 @@ impl Wire {
             return Err(BAD);
         }
         let kind = packet[1];
-        if packet[0] != 1 || !matches!(kind, ANNOUNCE | MESSAGE) || !matches!(packet[11], 2 | 3) {
+        if packet[0] != 1 || !matches!(kind, ANNOUNCE | MESSAGE) {
             return Ok(None);
         }
-        let start = if packet[11] == 3 {
+        let flags = packet[11];
+        let compressed = match flags {
+            2 | 3 => false,
+            6 | 7 if kind == ANNOUNCE => true,
+            _ => return Ok(None),
+        };
+        let start = if flags & 1 != 0 {
             if packet.get(22..30).ok_or(BAD)? != BROADCAST.as_slice() {
                 return Ok(None);
             }
@@ -214,7 +246,11 @@ impl Wire {
         }
         let body = &packet[start..end];
         if kind == ANNOUNCE {
-            let peer = announcement(body, sender, stamp)?;
+            let peer = if compressed {
+                announcement(&inflate_announcement(body)?, sender, stamp)
+            } else {
+                announcement(body, sender, stamp)
+            }?;
             if let Some(old) = self.peers.get(&sender) {
                 if peer.key != old.key || stamp <= old.announced {
                     return Ok(None);

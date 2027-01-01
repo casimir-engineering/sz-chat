@@ -32,6 +32,8 @@ internal class BitChatRadio(private val app: Application, private val manager: B
                             private val adapter: BluetoothAdapter, private val scans: MeshScanBudget,
                             private val transit: StateFlow<BitchatTransit?>, private val publicDemand: StateFlow<BitchatTraffic?>,
                             private val generation: Long) {
+    // Stock peers can send one whole packet up to the GATT characteristic limit.
+    private val fullPacketCapacity = 512
     private val serviceId = UUID.fromString("F47B5E2D-4A9E-4C5A-9B3F-8E1D2C3A4B5C")
     private val dataId = UUID.fromString("A1B2C3D4-E5F6-4A5B-8C9D-0E1F2A3B4C5D")
     private val cccd = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
@@ -116,6 +118,7 @@ internal class BitChatRadio(private val app: Application, private val manager: B
                     (clients.values + subscribers.values).forEach { it.purgeStale() }
                     if (announcedTo !== selected) {
                         announcedTo = selected
+                        subscribers.values.forEach { it.publicUpgradeTried = false }
                         publishLinks()
                     }
                 }
@@ -159,6 +162,7 @@ internal class BitChatRadio(private val app: Application, private val manager: B
         var mtu = 23
         var ready = false
         var discovering = false
+        var publicUpgradeTried = false
         var gatt: BluetoothGatt? = null
         var characteristic: BluetoothGattCharacteristic? = null
         private val owners get() = if (central) clients else subscribers
@@ -290,8 +294,17 @@ internal class BitChatRadio(private val app: Application, private val manager: B
                         if (!result.isConnectable || result.scanRecord?.serviceUuids?.contains(serviceUuid) != true) return
                         scope.launch {
                             val device = result.device
-                            if (!scanning || !allowsRadioWork() || clients.size >= 4 || device in clients || device in subscribers ||
-                                attempted.size >= 6 || !attempted.add(device)) return@launch
+                            if (!scanning || !allowsRadioWork() || clients.size >= 4 || device in clients ||
+                                attempted.size >= 6 || device in attempted) return@launch
+                            val subscriber = subscribers[device]
+                            if (subscriber != null) {
+                                // An incoming link can be unsubscribed or stuck at a small MTU. Try the
+                                // central MTU request once while the public session is open.
+                                if (publicDemand.value?.canUseRadio() != true || subscriber.publicUpgradeTried ||
+                                    (subscriber.readyForPublic && subscriber.capacity >= fullPacketCapacity)) return@launch
+                                subscriber.publicUpgradeTried = true
+                            }
+                            attempted.add(device)
                             val peer = Peer(device, true)
                             clients[device] = peer
                             peer.gatt = runCatching {

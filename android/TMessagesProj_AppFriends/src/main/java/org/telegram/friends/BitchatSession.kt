@@ -29,6 +29,7 @@ internal data class BitchatLine(val id: String, val nickname: String, val text: 
 internal data class BitchatState(
     val joined: Boolean = false,
     val peers: Int = 0,
+    val linkTooSmall: Boolean = false,
     val error: String? = null,
     val messages: List<BitchatLine> = emptyList(),
     val sendRevision: Long = 0,
@@ -133,7 +134,7 @@ internal object BitchatSession {
             active = null
             MeshRelay.clearPublic(session)
             val current = mutableState.value
-            mutableState.value = current.copy(joined = false, peers = 0, error = error,
+            mutableState.value = current.copy(joined = false, peers = 0, linkTooSmall = false, error = error,
                 joinRevision = current.joinRevision + if (current.joined) 0 else 1)
             session.sendJob?.cancel()
             session.job.cancel()
@@ -171,7 +172,7 @@ internal object BitchatSession {
 
         private var announcement: Announcement? = null
         private var announceJob: Job? = null
-        private var nearby = emptyList<BitChatPublicLink>()
+        private var nearby = emptyMap<String, List<BitChatPublicLink>>()
         private val sendPermit = object : BitChatSendPermit {
             override fun allowed() = canUseRadio()
             override fun submit(action: () -> Boolean?): Boolean? = synchronized(gate) {
@@ -225,7 +226,7 @@ internal object BitchatSession {
                 MeshRelay.clearPublic(this)
                 cancelAnnounce()
                 announcement = null
-                nearby = emptyList()
+                nearby = emptyMap()
                 announced.clear()
                 if (requested) withContext(NonCancellable) {
                     helperLock.withLock {
@@ -261,25 +262,27 @@ internal object BitchatSession {
             return fetchAnnouncement()?.also { if (canUseRadio()) announcement = it }
         }
 
-        private fun announce(link: BitChatPublicLink, hello: Announcement): Boolean {
-            if (!link.offerPublic(listOf(hello.bytes), sendPermit)) return false
-            announced[link.address] = link
+        private fun offer(links: List<BitChatPublicLink>, frames: List<ByteArray>, required: Int): Boolean {
+            val chosen = links.firstOrNull { it.capacity >= required && it.offerPublic(frames, sendPermit) } ?: return false
+            announced[chosen.address] = chosen
             return true
         }
 
         override fun linksChanged(links: List<BitChatPublicLink>) {
             val hello = announcement?.takeIf { canUseRadio() } ?: return
-            nearby = links.filter { it.capacity >= hello.bytes.size }.distinctBy { it.address }
-            val current = nearby.associateBy { it.address }
-            announced.entries.removeAll { (address, link) -> current[address] !== link }
-            update(this) { copy(peers = nearby.size) }
-            if (nearby.none { it.address !in announced } || announceJob?.isActive == true) return
+            nearby = links.groupBy { it.address }.mapValues { (_, paths) -> paths.sortedByDescending { it.capacity } }
+            val eligible = nearby.filterValues { it.first().capacity >= hello.bytes.size }
+            announced.entries.removeAll { (address, link) -> eligible[address]?.firstOrNull() !== link }
+            update(this) { copy(peers = eligible.size, linkTooSmall = links.isNotEmpty() && eligible.isEmpty()) }
+            if (eligible.keys.all { it in announced } || announceJob?.isActive == true) return
             announceJob = scope.launch {
                 helperLock.withLock {
                     if (!canUseRadio()) return@withLock
                     try {
                         val fresh = freshAnnouncement() ?: return@withLock
-                        if (canUseRadio()) nearby.filter { it.address !in announced }.forEach { announce(it, fresh) }
+                        if (canUseRadio()) nearby.forEach { (address, paths) ->
+                            if (address !in announced) offer(paths, listOf(fresh.bytes), fresh.bytes.size)
+                        }
                     } catch (_: TimeoutCancellationException) {
                         // A subsequent link change or explicit send can retry the local helper.
                     } catch (cancel: CancellationException) {
@@ -335,11 +338,15 @@ internal object BitchatSession {
                     // A peer can join public atop a transit connection after we first announced.
                     // Queue the announcement before every explicit message as one bounded batch.
                     val frames = listOf(hello.bytes, packet)
-                    val accepted = nearby.count { link ->
-                        link.offerPublic(frames, sendPermit).also { if (it) announced[link.address] = link }
-                    }
+                    val required = maxOf(hello.bytes.size, packet.size)
+                    val eligible = nearby.values.filter { it.first().capacity >= required }
+                    val accepted = eligible.count { offer(it, frames, required) }
                     if (accepted > 0) append(line)
-                    else update(this) { copy(error = "No nearby peer could take the message.") }
+                    else update(this) {
+                        copy(error = if (nearby.isNotEmpty() && eligible.isEmpty())
+                            "Nearby Bluetooth links are too small for this message."
+                        else "No nearby peer could take the message.")
+                    }
                 } catch (error: TimeoutCancellationException) {
                     update(this) { copy(error = message(error)) }
                 } catch (cancel: CancellationException) {

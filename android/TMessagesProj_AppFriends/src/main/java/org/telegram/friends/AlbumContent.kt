@@ -185,7 +185,7 @@ internal fun PlaceToGet(item: JSONObject, doubleTap: (() -> Unit)?, menu: () -> 
 /** One picture of an album, with what can be done with it. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Unit)?, open: (() -> Unit)?,
+internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Unit)?, open: (() -> Unit)?, retryLabel: String?,
     doubleTap: (() -> Unit)?, choices: ReactionChoices, react: ReactTo?, menu: () -> Unit) {
     val shown = remember(item) { messagePicture(item, thumbnailSizeFirst = true) }
     val state = item.string("state")
@@ -193,12 +193,18 @@ internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Uni
     val waiting = item.optJSONObject("get") != null || item.entries("actions").any { it.string("action") in downloads }
     val size = if (waiting) item.optJSONObject("file")?.string("size_label").orEmpty() else ""
     Box(Modifier.fillMaxSize().background(LocalContentColor.current.copy(alpha = .08f)).combinedClickable(
-        onClickLabel = if (open == null) null else if (waiting) (if (video) "Get this video" else "Get this photo") else "Open",
+        onClickLabel = when {
+            open == null -> null
+            retryLabel != null -> retryLabel
+            waiting -> if (video) "Get this video" else "Get this photo"
+            else -> "Open"
+        },
         onLongClickLabel = "Message options", onLongClick = menu, onDoubleClick = doubleTap, onClick = open ?: {}), Alignment.Center) {
         val picture = if (shown == null) null else rememberMessageImage(item, shown)
         if (picture != null) Image(picture, mediaName(item).ifBlank { if (video) "Video" else "Photo" }, Modifier.fillMaxSize(), ContentScale.Crop)
         val progress = item.optJSONObject("progress")
         val sign = when {
+            retryLabel != null -> R.drawable.msg_retry
             waiting -> R.drawable.msg_download
             // Those have a mark of their own.
             notSent(item) -> if (video) R.drawable.ic_play else null
@@ -209,7 +215,12 @@ internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Uni
         if (progress != null || sign != null) Surface(shape = RoundedCornerShape(20.dp), color = Color.Black.copy(alpha = .5f), contentColor = Color.White) {
             if (progress != null) CircularProgressIndicator(Modifier.padding(8.dp).size(24.dp), color = Color.White, strokeWidth = 2.dp)
             else Row(Modifier.padding(8.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
-                Icon(painterResource(sign!!), when { waiting -> "Not here yet"; state == "failed" && !notSent(item) -> "Didn’t arrive"; else -> null }, Modifier.size(24.dp))
+                Icon(painterResource(sign!!), when {
+                    retryLabel != null -> item.string("status_label").ifBlank { "Didn’t arrive" }
+                    waiting -> "Not here yet"
+                    state == "failed" && !notSent(item) -> "Didn’t arrive"
+                    else -> null
+                }, Modifier.size(24.dp))
                 if (size.isNotEmpty()) Text(size, Modifier.padding(end = 3.dp), fontSize = 13.sp)
             }
         }

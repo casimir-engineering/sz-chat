@@ -209,6 +209,9 @@ internal fun BitchatScreen(marketplace: PluginMarketplace, access: BitchatAccess
                     Text("Public Bluetooth chat", style = Texts.note, color = Tones.textGray.now)
                     TextButton(onClick = access::leave, enabled = active) { Text("Leave") }
                 }
+                if (snapshot.linkTooSmall && problem == null) {
+                    Text("A nearby Bluetooth link is too small to start a chat.", color = Tones.textGray.now, style = Texts.note)
+                }
                 OutlinedTextField(message, { message = it }, Modifier.fillMaxWidth(),
                     label = { Text("Message") }, maxLines = 3, enabled = active,
                     supportingText = if (message.toByteArray().size > MESSAGE_BYTES) ({ Text("Shorten your message to 96 bytes.") }) else null)
