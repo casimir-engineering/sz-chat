@@ -5,8 +5,9 @@ import binascii
 import json
 import re
 
-EXTENSIONS = {"android-arm64": "apk", "macos-arm64": "zip", "windows-x64": "exe"}
-OPTIONAL = {"windows-x64"}  # a release may come without it
+EXTENSIONS = {"android-arm64": "apk", "macos-arm64": "zip", "windows-x64": "exe", "linux-x64": "AppImage"}
+OPTIONAL = {"windows-x64", "linux-x64"}
+FULL_PACKAGE_ONLY = {"linux-x64"}
 ASSETS = {
     f"SZChat-{platform}.{suffix}": platform
     for platform, extension in EXTENSIONS.items()
@@ -40,6 +41,8 @@ def sized(value):
 
 def validate_deltas(release):
     """The two optional fields: "deltas", and "target" when they lead to something else than the package itself."""
+    if release["platform"] in FULL_PACKAGE_ONLY and ("deltas" in release or "target" in release):
+        raise ValueError("platform supports only full packages")
     deltas = release.get("deltas", [])
     if not isinstance(deltas, list) or len(deltas) > MAX_DELTAS:
         raise ValueError("invalid list of differences")

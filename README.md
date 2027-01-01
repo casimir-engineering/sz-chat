@@ -32,9 +32,10 @@ Chats, groups, files, voice and video calls on Android, iPhone, Mac and Windows.
 | **Android** | Android 10 or newer, ARM64 | [`SZChat-android-arm64.apk`](https://github.com/casimir-engineering/sz-chat/releases/latest) |
 | **Mac** | macOS 26 or newer, Apple silicon | [`SZChat-macos-arm64.zip`](https://github.com/casimir-engineering/sz-chat/releases/latest) |
 | **Windows** | Windows 10 (1809) or 11, 64-bit Intel or AMD | [`SZChat-windows-x64.exe`](https://github.com/casimir-engineering/sz-chat/releases/latest), see [the steps](docs/guide.md#windows) |
+| **Linux** | 64-bit Intel or AMD, Ubuntu 22.04 or compatible | [Latest release](https://github.com/casimir-engineering/sz-chat/releases/latest). If `SZChat-linux-x64.AppImage` is listed, download it and make it executable. [AppImage launch instructions](https://docs.appimage.org/user-guide/run-appimages.html) |
 | **iPhone** | iOS 17 or newer | Only on iPhones registered with us, or [build it yourself](ios/Friends/README.md) |
 
-After that, SZ Chat finds its own updates. You need no phone number and no email address: you get a Friends ID made of words, and friends add you by that ID, by a QR code or when you’re nearby.
+SZ Chat finds its own updates on Android, Mac, Windows and iPhone. Install Linux preview updates manually. You need no phone number and no email address: you get a Friends ID made of words, and friends add you by that ID, by a QR code or when you’re nearby.
 
 > [!WARNING]
 > This is a preview. Nobody independent has checked its security yet, so don’t rely on it for anything that could put you at risk.

@@ -83,14 +83,18 @@ def publish(stage, made, tag, notes):
     with tempfile.TemporaryDirectory() as tmp:
         carried = Path(tmp)
         present = {a["name"] for a in json.loads(gh("release", "view", "--json", "assets"))["assets"]}
+        ios.require(("SZChat-linux-x64.json" in present) == ("SZChat-linux-x64.AppImage" in present),
+                    "the previous Linux release lacks its manifest or AppImage")
         platforms = [p for p in EXTENSIONS if p not in OPTIONAL or f"SZChat-{p}.json" in present]
         for platform in platforms:
             for name in (f"SZChat-{platform}.json", f"SZChat-{platform}.{EXTENSIONS[platform]}"):
                 gh("release", "download", "--pattern", name, "--dir", carried)
         builds = {platform: verify_public(carried, mirror.KEY, platform)["build"] for platform in platforms}
-        windows = f", Windows {builds['windows-x64']}" if "windows-x64" in builds else ""
+        optional = "".join(f", {label} {builds[platform]}"
+                           for platform, label in (("windows-x64", "Windows"), ("linux-x64", "Linux"))
+                           if platform in builds)
         files = sorted(carried.iterdir()) + [stage / ios.MANIFEST, stage / ios.ASSET]
-        title = f"SZ Chat {'.'.join(made['version'].split('.')[:2])} preview · Android {builds['android-arm64']}, Mac {builds['macos-arm64']}{windows} and iPhone {made['build']}"
+        title = f"SZ Chat {'.'.join(made['version'].split('.')[:2])} preview · Android {builds['android-arm64']}, Mac {builds['macos-arm64']}{optional} and iPhone {made['build']}"
         gh("release", "create", tag, *files, "--draft", "--title", title, "--notes-file", notes, "--target", "main")
         there = {a["name"]: a["digest"] for a in json.loads(gh("release", "view", tag, "--json", "assets"))["assets"]}
         here = {f.name: "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest() for f in files}

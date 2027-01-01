@@ -11,8 +11,8 @@ import subprocess
 import tempfile
 
 import deltas
-from protocol import (CHUNK, EXTENSIONS, MAX_ARTIFACT, MAX_MANIFEST, OPTIONAL, ROOMY_MANIFEST, artifact_name, delta_name,
-                      encode, unpack, validate)
+from protocol import (CHUNK, EXTENSIONS, FULL_PACKAGE_ONLY, MAX_ARTIFACT, MAX_MANIFEST, OPTIONAL, ROOMY_MANIFEST,
+                      artifact_name, delta_name, encode, unpack, validate)
 
 
 def openssl(*args, data=None):
@@ -81,6 +81,8 @@ def files(stage, platform):
 
 def prepare(stage, key, public_key, platform, build, version, source, notes, previous, bases=None, unpacked=None):
     filename = artifact_name(platform, build)
+    if platform in FULL_PACKAGE_ONLY and (bases is not None or unpacked is not None):
+        raise ValueError("platform supports only full packages")
     if previous is not None:
         prior, _ = verified_manifest(files(previous, platform)[0], platform, public_key)
         if build <= prior["build"]:

@@ -20,10 +20,11 @@ Append the appropriate path to either root. The build directory comes from the s
 | Android ARM64 | `latest/SZChat-android-arm64.json` | `builds/30/SZChat-android-arm64.apk` |
 | Mac ARM64 | `latest/SZChat-macos-arm64.json` | `builds/32/SZChat-macos-arm64.zip` |
 | Windows x64 | `latest/SZChat-windows-x64.json` | `builds/41/SZChat-windows-x64.exe` |
+| Linux x64 | `latest/SZChat-linux-x64.json` | `builds/101/SZChat-linux-x64.AppImage` |
 
-Run `python3 -B updates/mirror.py "$MIRROR_ROOT"` under an unprivileged account to pull public GitHub assets. The mirror needs only the public key in [release-public.pem](release-public.pem). Keep the release signing key off the hosts. Serve the manifest and package paths over HTTPS with byte-range support. The mirror verifies every platform before switching its `latest` symlink. If a release has no Windows files, the last ones stay and the other platforms go on. It rejects older builds and changes to a published build’s digest, and retains the last three packages per platform.
+Run `python3 -B updates/mirror.py "$MIRROR_ROOT"` under an unprivileged account to pull public GitHub assets. The mirror needs only the public key in [release-public.pem](release-public.pem). Keep the release signing key off the hosts. Serve the manifest and package paths over HTTPS with byte-range support. The mirror verifies each included platform before switching its `latest` symlink. When a release omits Windows or Linux, the mirror keeps that platform's last published manifest and package, if available. It rejects older builds and changes to a published build’s digest, and retains the last three packages per platform.
 
-Clients independently verify the signed metadata, package size, SHA-256 and platform signing identity. A resumed download must match the complete signed file even if its bytes came from multiple sources. These are caches of public releases. They do not carry call media or hold private message data as part of the update flow.
+Clients independently verify the signed metadata, package size, SHA-256 and any platform signing identity. A resumed download must match the complete signed file even if its bytes came from multiple sources. These are caches of public releases. They do not carry call media or hold private message data as part of the update flow.
 
 ## Only what changed
 
@@ -62,6 +63,8 @@ gh run download -R casimir-engineering/sz-chat "$RUN" -n installer -D "$WINDOWS_
 
 Pass it with `--windows "$WINDOWS_DIRECTORY/SZChat-windows-x64.exe"` and, if wanted, `--windows-notes`. Its version and build are read from the installer. Clients look for updates in the newest release only, so every release needs the two Windows files. Without `--windows`, the script takes them from `--previous-assets`. The installer has no Authenticode signature yet.
 
+For Linux, use the verified AppImage from the Linux packaging workflow. Stage it with `package_release.py --platform linux-x64` and the verified build and version. The signed package is a full AppImage. Use the exact case `AppImage` in its name. The release coordinator's `--linux` option takes the signed manifest and package directory. Later releases carry both assets forward. Build 101 is a manual-install preview. For systems without FUSE, see [AppImage extract-and-run](https://docs.appimage.org/user-guide/troubleshooting/fuse.html#extract-and-run-type-2-appimages).
+
 Run `python3 -B updates/prepare-release.py --check` to check the built apps without a signing key or staging directory. It sends nothing to Apple.
 
 For manual packaging or test fixtures, stage the two installers separately using their actual version names and build numbers.
@@ -87,16 +90,16 @@ python3 -B updates/package_release.py --stage "$RELEASE_STAGE" \
 
 Upload the verified files to one draft release in the client-configured repository. After checking the draft, publish it as the latest public release. Upload these files under their exact names.
 
-| Android ARM64 | Apple Silicon macOS | Windows x64 |
-| --- | --- | --- |
-| `SZChat-android-arm64.json` | `SZChat-macos-arm64.json` | `SZChat-windows-x64.json` |
-| `SZChat-android-arm64.apk` | `SZChat-macos-arm64.zip` | `SZChat-windows-x64.exe` |
+| Android ARM64 | Apple Silicon macOS | Windows x64 | Linux x64 |
+| --- | --- | --- | --- |
+| `SZChat-android-arm64.json` | `SZChat-macos-arm64.json` | `SZChat-windows-x64.json` | `SZChat-linux-x64.json` |
+| `SZChat-android-arm64.apk` | `SZChat-macos-arm64.zip` | `SZChat-windows-x64.exe` | `SZChat-linux-x64.AppImage` |
 
 Use simple release tags such as `v0.5.0-preview.1` and publish as Latest so both clients can resolve the URL. Keep published tags and their assets immutable so clients can resume downloads. Publish corrections in a new tag with a higher build. Check the latest manifest URL for each platform after release and verify an installation with an existing correctly signed client.
 
 ## Feed format
 
-Clients obtain `SZChat-{platform}.json` via the repository's `releases/latest/download/` URL, then download that release's corresponding APK, ZIP or EXE by tag. Each JSON envelope carries `payload` and `signature` as standard Base64 and is at most 16 KiB. The DER signature uses ECDSA P-256 with SHA-256 over the exact decoded UTF-8 payload bytes. The payload keeps its existing fields `schema` (1), `platform`, `build`, `version`, `size`, `sha256` (lowercase hex), `file`, and `notes`. The signed `file` is the canonical build name such as `30.apk` or `32.zip`. The upload asset uses the stable platform name shown above. Clients verify the manifest signature and build and the installer's size, digest and platform signature.
+Clients obtain `SZChat-{platform}.json` via the repository's `releases/latest/download/` URL, then download that release's corresponding APK, ZIP, EXE or AppImage by tag. Each JSON envelope carries `payload` and `signature` as standard Base64 and is at most 16 KiB. The DER signature uses ECDSA P-256 with SHA-256 over the exact decoded UTF-8 payload bytes. The payload keeps its existing fields `schema` (1), `platform`, `build`, `version`, `size`, `sha256` (lowercase hex), `file`, and `notes`. The signed `file` is the canonical build name such as `30.apk` or `100.AppImage`. The upload asset uses the stable platform name shown above. Clients verify the manifest signature and build, the package's size and digest, and any platform signing identity.
 
 ## Local verification
 
