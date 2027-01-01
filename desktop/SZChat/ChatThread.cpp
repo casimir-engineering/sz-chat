@@ -355,7 +355,9 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			handles.append(handle);
 			bringPhoto(handle, item);
 			writers.append(!written ? QString() : str(item, "direction") + u'/' + senderKey(item) + u'/' + str(item, "sender"));
-			shapes.append(channelChat() || handle.isEmpty() ? QSize() : albumShape(item, inPlace(item)));
+			// A reaction belongs to one photo. Keep that photo and its buttons together.
+			shapes.append(channelChat() || handle.isEmpty() || !item[u"reactions"].toArray().isEmpty()
+				? QSize() : albumShape(item, inPlace(item)));
 		}
 		// Of several in a row that weren’t sent, the line about it stands below the last.
 		auto failures = QList<int>(items.size(), 1);
@@ -372,7 +374,10 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			options.forward = options.select = !handle.isEmpty();
 			options.info = supportsMesh && !linkedChat() && !handle.isEmpty();
 			options.remove = linkedChat();
-			options.react = can("react");
+			options.react = !choosing && !handle.isEmpty() && can("react")
+				&& !(channelChat() && (unsent(item) || flag(item, "mark")));
+			options.localReactions = flag(conversation, "reactions_local");
+			options.reactionChoices = conversation[u"reaction_choices"];
 			options.collects = stickers.supported;
 			options.makes = stickers.makes;
 			options.person = !choosing && !channelChat() && !senderKey(item).isEmpty();
@@ -599,7 +604,7 @@ void ChatWindow::State::onMessageAction(
 	}
 	if (command == u"recall_message") return recall(item, offer);
 	if (command == u"open_card" || command == u"open_card_app" || command == u"resolve_card") return cardAction(item, command);
-	if (command == u"react") return react(item, str(offer, "emoji"));
+	if (command == u"react") return react(item, str(offer, "emoji"), flag(offer, "local"));
 	if (command == u"open_quote") return openQuoted(item);
 	const auto active = chatToken;
 	if (command == u"load_item") {

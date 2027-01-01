@@ -350,7 +350,7 @@ private:
 	void forward(const QStringList &keys);
 	void removeItems(const QStringList &keys);
 	void recall(const QJsonObject &item, const QJsonObject &offer);
-	void react(const QJsonObject &item, const QString &emoji);
+	void react(const QJsonObject &item, const QString &emoji, bool local);
 	void openFile(const QString &path);
 	void saveFile(const QJsonObject &item, QWidget *over = nullptr);
 	void chatMembers(QVBoxLayout *box, const QString &chat, QLabel *count);

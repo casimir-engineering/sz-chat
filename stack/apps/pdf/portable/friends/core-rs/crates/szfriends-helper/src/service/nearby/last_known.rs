@@ -199,17 +199,17 @@ impl State {
         due
     }
 
-    /// A push woke this app: every known address is tried again now, also toward the latest friends when the push does
-    /// not say who wrote.
+    /// Retry known addresses for pending work and our other devices. Only a wake from an
+    /// unidentified sender also searches recent friends with nothing pending.
     #[cfg_attr(not(feature = "online"), allow(dead_code))]
-    pub(crate) fn last_known_wake(&mut self, named: bool) {
+    pub(crate) fn last_known_wake(&mut self, targeted: bool) {
         self.rest_interrupted();
         self.nearby.last_known.tried.clear();
         self.nearby.last_known.awake_until = unix_now() + WOKEN;
         if crate::service::routes::phone() {
             self.nearby.last_known.greet_until = 0.0;
         }
-        if !named {
+        if !targeted {
             self.nearby.last_known.woken_until = unix_now() + WOKEN;
         }
         self.last_known_tick(unix_now());

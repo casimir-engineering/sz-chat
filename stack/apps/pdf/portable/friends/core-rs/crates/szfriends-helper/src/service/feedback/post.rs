@@ -59,7 +59,7 @@ fn quoted_text(text: &str) -> String {
     cut(clean(text, true).trim(), QUOTE_MAX)
 }
 
-fn key_of(post: &Value) -> Option<[u8; 32]> {
+pub(super) fn key_of(post: &Value) -> Option<[u8; 32]> {
     b64::decode_url(post["key"].as_str()?, 32)?.try_into().ok()
 }
 
@@ -273,6 +273,9 @@ impl State {
             item["mark"] = json!(true);
         } else {
             item["text"] = json!(text);
+            if let Some(reactions) = marks.reactions.get(marks.was.now(&id)) {
+                item["reactions"] = reactions.clone();
+            }
             if let Some(done) = self.channel_done_of(marks, &id) {
                 item["done"] = done;
             }
@@ -327,7 +330,7 @@ impl State {
             "SELECT id,received,text,info,image,coalesce(place,n) AS at,done,coalesce(since,received),coalesce(root,id),
             state,NULL FROM feedback_items WHERE channel=?1 AND (state=1 OR (state=3 AND ?4)) AND at<?2 AND at>?3 AND {VISIBLE}
             UNION ALL SELECT {POST_ROW} FROM feedback_posts WHERE channel=?1 AND place<?2 AND place>?3
-            AND (state<>3 OR ?4) ORDER BY 6 DESC"
+            AND (state<>3 OR ?4) AND {VISIBLE} ORDER BY 6 DESC"
         );
         let floor = self.feedback.channels.iter().find(|c| c.id == channel).and_then(|c| c.floor()).unwrap_or(0);
         let mut read = self.store.connection().prepare(&sql).map_err(internal)?;
@@ -350,7 +353,7 @@ impl State {
     pub(super) fn channel_unsent(&self, channel: &str, marks: &Marks, show: Show) -> Result<Vec<(String, Value)>> {
         // One that failed is shown in any case: the person decides what becomes of it.
         let sql = format!(
-            "SELECT {POST_ROW} FROM feedback_posts WHERE channel=?1 AND place IS NULL AND (state={FAILED} OR {VISIBLE})
+            "SELECT {POST_ROW} FROM feedback_posts WHERE channel=?1 AND place IS NULL AND (state={FAILED} OR {VISIBLE}) AND about IS NOT 'react'
             AND (state<>3 OR ?2) ORDER BY made"
         );
         let mut read = self.store.connection().prepare(&sql).map_err(internal)?;
@@ -469,8 +472,9 @@ impl State {
                 })?;
                 Ok((item, content))
             });
-            let back = move |state: &mut State| state.channel_sealed(&id, made, sealed, taken, edit, then);
-            let _ = input.send(Input::Deferred(Box::new(back)));
+            let feedback = !signed && edit.is_none();
+            let back = Box::new(move |state: &mut State| state.channel_sealed(&id, made, sealed, taken, edit, then));
+            let _ = input.send(if feedback { Input::FeedbackSaved(back) } else { Input::Deferred(back) });
         };
         std::thread::Builder::new().name("szfriends-feedback".into()).spawn(work).ok();
     }
@@ -489,7 +493,8 @@ impl State {
             self.feedback.channels[at].posts.sealing -= 1;
         }
         let kept = sealed.and_then(|(id, content)| {
-            let (done, about) = content.mark.map(|m| (m.done, m.about)).unzip();
+            let done = content.mark.as_ref().map(|m| m.done);
+            let about = content.about();
             let keep = || -> rusqlite::Result<bool> {
                 let tx = self.store.connection().unchecked_transaction()?;
                 let sql = "INSERT INTO feedback_posts(channel,id,made,text,info,image,done,about,signed)
@@ -613,6 +618,13 @@ impl State {
         // The list may have named it already: then its row is gone.
         let sql = "UPDATE feedback_posts SET state=?3,sent=?4 WHERE channel=?1 AND id=?2 AND state<>3";
         let saved = self.store.connection().execute(sql, params![channel.id, id, state, now_ms()]);
+        if state == FAILED && saved.is_ok() {
+            // No failed message bubble for a reaction. Revert to the last delivered choice.
+            let sql = "DELETE FROM feedback_posts WHERE channel=?1 AND id=?2 AND about='react' AND state=?3";
+            if self.store.connection().execute(sql, params![channel.id, id, FAILED]) == Ok(1) {
+                remove(&path(&self.store, id));
+            }
+        }
         if state == SENT {
             if saved.is_ok() {
                 remove(&path(&self.store, id));

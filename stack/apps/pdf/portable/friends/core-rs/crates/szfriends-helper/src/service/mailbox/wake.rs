@@ -166,7 +166,10 @@ impl State {
             self.expect_call(from);
             // Whoever wrote may be on this very network: their known addresses, without the LAN's discovery, which only a
             // call starts (ADR 0032).
-            self.last_known_wake(from.is_some());
+            // A scheduled check with a working host has no unknown sender to find. Keep the
+            // usual local search when the host is unavailable or a real push wakes the app.
+            let poll = frame["poll"] == true && self.tries_online();
+            self.last_known_wake(from.is_some() || poll);
             if self.wakes.refresh.is_some() {
                 return reply.error("busy", None, json!({}));
             }

@@ -24,7 +24,12 @@
 #include <QtGui/QShortcut>
 #include <QtGui/QTextLayout>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QDialog>
+#include <QtWidgets/QGridLayout>
+#include <QtWidgets/QLineEdit>
 #include <QtWidgets/QMenu>
+#include <QtWidgets/QScrollArea>
+#include <QtWidgets/QWidgetAction>
 #include <QtWidgets/QProgressBar>
 
 #include <algorithm>
@@ -1031,6 +1036,120 @@ QStringList fewEmoji(const QString &text) {
 	return at == text.size() ? result : QStringList();
 }
 
+bool canChoose(const Bubble &options, const QString &emoji) {
+	return !options.reactionChoices.isArray() || options.reactionChoices.toArray().contains(emoji);
+}
+
+void reactionMenu(QMenu *menu, const Bubble &options, const QJsonArray &reactions) {
+	const auto local = options.localReactions;
+	auto mine = QString();
+	for (const auto entry : reactions) {
+		const auto one = entry.toObject();
+		if (flag(one, "mine") && flag(one, "local") == local) mine = str(one, "emoji");
+	}
+	const auto restricted = options.reactionChoices.isArray();
+	auto choices = QStringList();
+	if (restricted) {
+		for (const auto entry : options.reactionChoices.toArray()) {
+			if (!entry.toString().isEmpty()) choices.append(entry.toString());
+		}
+	} else {
+		choices = u"👍 ❤️ 😂 👀 ✅ 🙏 🔥 😍 😮 😢 🎉 👏 😁 🤔 👎 💯 🤗 🥰 🤣 😱 🥳 🫡 😊 😭 🤝 💪 😎 😡 ❤️‍🔥 😅 🤩 💔 🙌 💡 🤯 😇 🫶 👌 🤷 🥹 😴 💜 🥲 🚀 🏆 🤞 💕 🎯"_q.split(u' ');
+	}
+	const auto choose = [=, action = options.action](const QString &emoji) {
+		action(u"react"_q, {{ u"emoji"_q, emoji == mine ? QString() : emoji }, { u"local"_q, local }});
+	};
+	const auto option = [=](const QString &emoji) {
+		const auto pick = ChatHide::personal(button(emoji, u"reactionChoice"_q));
+		pick->setFixedSize(st::button, st::button);
+		pick->setCheckable(true);
+		pick->setChecked(emoji == mine);
+		const auto hint = (emoji == mine ? QObject::tr("Remove %1") : QObject::tr("React with %1")).arg(emoji);
+		pick->setAccessibleName(hint);
+		pick->setToolTip(hint.toHtmlEscaped());
+		return pick;
+	};
+	const auto scope = QObject::tr("Only on this device");
+	if (!choices.isEmpty()) {
+		const auto strip = new QWidget();
+		const auto box = new QVBoxLayout(strip);
+		box->setContentsMargins(st::unit, st::unit, st::unit, st::unit);
+		box->setSpacing(st::unit);
+		if (local) box->addWidget(label(scope, u"meta"_q));
+		const auto row = new QHBoxLayout();
+		row->setSpacing(st::unit);
+		box->addLayout(row);
+		for (const auto &emoji : choices.mid(0, 7)) {
+			const auto pick = option(emoji);
+			row->addWidget(pick);
+			QObject::connect(pick, &QPushButton::clicked, menu, [=] {
+				menu->close();
+				choose(emoji);
+			});
+		}
+		row->addStretch();
+		const auto stripAction = new QWidgetAction(menu);
+		stripAction->setDefaultWidget(strip);
+		menu->addAction(stripAction);
+		const auto card = menu->parentWidget();
+		menu->addAction(choices.size() > 7 ? QObject::tr("More reactions…") : QObject::tr("React…"), card, [=] {
+			const auto popup = new QDialog(card->window());
+			popup->setObjectName(u"reactionPicker"_q);
+			popup->setAttribute(Qt::WA_DeleteOnClose);
+			popup->setWindowTitle(QObject::tr("React"));
+			const auto body = new QVBoxLayout(popup);
+			if (local) body->addWidget(label(scope, u"meta"_q));
+			const auto panel = new QWidget();
+			const auto grid = new QGridLayout(panel);
+			grid->setContentsMargins(0, 0, 0, 0);
+			grid->setSpacing(st::unit);
+			const auto submit = [=](const QString &emoji) {
+				popup->accept();
+				choose(emoji);
+			};
+			auto i = 0;
+			for (const auto &emoji : choices) {
+				const auto pick = option(emoji);
+				grid->addWidget(pick, i / 8, i % 8);
+				++i;
+				QObject::connect(pick, &QPushButton::clicked, popup, [=] { submit(emoji); });
+			}
+			if (choices.size() > 48) {
+				const auto scroll = new QScrollArea();
+				scroll->setWidget(panel);
+				scroll->setFixedSize(grid->sizeHint().width() + st::margin, 6 * (st::button + st::unit));
+				body->addWidget(scroll);
+			} else {
+				body->addWidget(panel);
+			}
+			if (!restricted) {
+				const auto custom = new QHBoxLayout();
+				const auto input = ChatHide::personal(new QLineEdit());
+				input->setMaxLength(64);
+				input->setPlaceholderText(QObject::tr("Type or paste one emoji"));
+				input->setAccessibleName(input->placeholderText());
+				const auto apply = button(QObject::tr("React"), u"applyReaction"_q, u"primary"_q);
+				apply->setEnabled(false);
+				custom->addWidget(input, 1);
+				custom->addWidget(apply);
+				body->addLayout(custom);
+				QObject::connect(input, &QLineEdit::textChanged, popup, [=](const QString &text) {
+					apply->setEnabled(text.toUcs4().size() <= 32 && fewEmoji(text).size() == 1);
+				});
+				QObject::connect(input, &QLineEdit::returnPressed, apply, &QPushButton::click);
+				QObject::connect(apply, &QPushButton::clicked, popup, [=] { submit(input->text().trimmed()); });
+			}
+			const auto cancel = button(QObject::tr("Cancel"), u"cancelReaction"_q);
+			body->addWidget(cancel, 0, Qt::AlignRight);
+			QObject::connect(cancel, &QPushButton::clicked, popup, &QDialog::reject);
+			popup->open();
+		})->setObjectName(u"reactMenu"_q);
+	}
+	if (!mine.isEmpty()) {
+		menu->addAction(QObject::tr("Remove reaction"), menu, [=] { choose(QString()); });
+	}
+}
+
 // A message of a few emoji: as large as in Telegram, side by side.
 class LargeEmoji final : public QWidget, public ChatHide::Personal {
 public:
@@ -1589,12 +1708,20 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 			const auto reaction = value.toObject();
 			const auto emoji = str(reaction, "emoji");
 			const auto count = reaction[u"count"].toInt();
-			const auto chip = ChatHide::personal(button(count > 1 ? u"%1 %2"_q.arg(emoji).arg(count) : emoji, u"reaction"_q,
-				flag(reaction, "mine") ? u"reacted"_q : u"reaction"_q));
-			chip->setAttribute(Qt::WA_TransparentForMouseEvents, !options.react);
-			chip->setFocusPolicy(options.react ? Qt::TabFocus : Qt::NoFocus);
-			QObject::connect(chip, &QPushButton::clicked, card, [=] {
-				action(u"react"_q, {{ u"emoji"_q, flag(reaction, "mine") ? QString() : emoji }});
+			const auto local = flag(reaction, "local");
+			const auto myReaction = flag(reaction, "mine");
+			// A previous device-only mark stays removable even if the chat now supports shared reactions.
+			const auto enabled = options.react && ((local && myReaction)
+				|| (local == options.localReactions && (myReaction || canChoose(options, emoji))));
+			const auto text = count > 1 ? u"%1 %2"_q.arg(emoji).arg(count) : emoji;
+			const auto chip = ChatHide::personal(button(local ? QObject::tr("%1 · Only here").arg(text) : text,
+				u"reaction"_q, myReaction ? u"reacted"_q : u"reaction"_q));
+			if (local) chip->setToolTip(QObject::tr("Only on this device"));
+			if (!enabled) chip->setCursor(Qt::ArrowCursor);
+			chip->setAttribute(Qt::WA_TransparentForMouseEvents, !enabled);
+			chip->setFocusPolicy(enabled ? Qt::TabFocus : Qt::NoFocus);
+			if (enabled) QObject::connect(chip, &QPushButton::clicked, card, [=] {
+				action(u"react"_q, {{ u"emoji"_q, myReaction ? QString() : emoji }, { u"local"_q, local }});
 			});
 			const auto wide = QFontMetrics(ChatUi::font(st::small, true)).horizontalAdvance(chip->text()) + 2 * st::gap + 2 * st::unit;
 			if (!row || used + wide > limit - 2 * st::bubbleSide) {
@@ -1621,6 +1748,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 			const auto entry = menu->addAction(title, card, [=] { action(command, {{ u"path"_q, path }}); });
 			entry->setObjectName(command + u"Action"_q);
 		};
+		if (options.react) reactionMenu(menu, options, reactions);
 		const auto part = MessageText::Chosen && card->isAncestorOf(MessageText::Chosen) ? MessageText::Chosen.data() : nullptr;
 		const auto spot = body ? body->addressAt(body->mapFrom(card, pos)) : std::nullopt;
 		if (spot) {
@@ -1634,13 +1762,6 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		if (options.reply) add(QObject::tr("Reply"), u"reply"_q);
 		if (!options.mark.isEmpty()) {
 			add(options.mark == u"mark_open"_q ? QObject::tr("Mark as open") : QObject::tr("Mark as done…"), options.mark);
-		}
-		if (options.react) {
-			const auto choices = menu->addMenu(QObject::tr("React"));
-			choices->setObjectName(u"reactMenu"_q);
-			for (const auto &emoji : { u"👍"_q, u"❤️"_q, u"😂"_q, u"😮"_q, u"😢"_q, u"🙏"_q }) {
-				choices->addAction(emoji, card, [=] { action(u"react"_q, {{ u"emoji"_q, emoji }}); });
-			}
 		}
 		const auto address = body ? body->linkAt(body->mapFrom(card, pos)) : QUrl();
 		if (!address.isEmpty()) {
