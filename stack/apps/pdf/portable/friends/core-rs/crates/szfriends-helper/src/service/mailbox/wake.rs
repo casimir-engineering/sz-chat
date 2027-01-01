@@ -22,6 +22,8 @@ pub(in crate::service) struct Wakes {
 }
 
 struct Refresh {
+    /// A scheduled check has no incoming push whose contents might still be on the way.
+    poll: bool,
     client: u64,
     start: Instant,
     /// The history when the wake came, as last looked at, and since when it is that.
@@ -170,11 +172,13 @@ impl State {
             // usual local search when the host is unavailable or a real push wakes the app.
             let poll = frame["poll"] == true && self.tries_online();
             self.last_known_wake(from.is_some() || poll);
-            if self.wakes.refresh.is_some() {
+            if let Some(refresh) = self.wakes.refresh.as_mut() {
+                // If a real push arrives during a poll, keep the full wait for the original caller.
+                refresh.poll = false;
                 return reply.error("busy", None, json!({}));
             }
             let (start, cursor) = (Instant::now(), self.wake_cursor());
-            self.wakes.refresh = Some(Refresh { client, start, before: cursor, now: cursor, since: start, checked: None, reply });
+            self.wakes.refresh = Some(Refresh { poll: poll && from.is_none(), client, start, before: cursor, now: cursor, since: start, checked: None, reply });
             self.mailbox.prompt(0.0);
             self.reach_siblings();
             self.reach_online();
@@ -196,7 +200,10 @@ impl State {
     /// a connection that stays would only look alive. `ask`: the host sends this device a push, to see that one arrives.
     fn push_rest(&mut self, frame: &Value, reply: Reply) {
         let moving = self.rest_moves();
-        let waiting = self.rest_leaves_waiting();
+        // The Android settlement loop only needs a decision. During an active task or
+        // transfer it cannot rest anyway. Older clients still receive the waiting flag.
+        let skip = frame["only_rest"] == true && (frame["rest"] != true || moving);
+        let waiting = !skip && self.rest_leaves_waiting();
         let mut asked = false;
         if frame["ask"] == true && self.mailbox.wake_own && !self.mobile_data_off() {
             if let (Some(generation), Some(online)) = (self.mailbox.generation, self.online.as_ref()) {
@@ -210,7 +217,11 @@ impl State {
             self.wakes.slept = Some(unix_now());
             self.rest_now();
         }
-        reply.ok(json!({"moving":moving,"waiting":waiting,"asked":asked,"rests":rests}));
+        let mut answer = json!({"moving":moving,"asked":asked,"rests":rests});
+        if !skip {
+            answer["waiting"] = json!(waiting);
+        }
+        reply.ok(answer);
     }
 
     fn answer_mutes(&mut self) {
@@ -264,6 +275,13 @@ impl State {
     /// Something of today is neither delivered nor with the host: only this app running can still bring it over.
     fn rest_leaves_waiting(&self) -> bool {
         let now = unix_now();
+        // Avoid walking every contact when there is nothing recent to deliver. Until the
+        // deferred index is ready (or on any query failure), use the ordinary check below.
+        let sql = "SELECT EXISTS(SELECT 1 FROM outbox INDEXED BY outbox_waiting_since
+            WHERE state IN (0,1,2) AND created_at >= ?1)";
+        if matches!(self.store.connection().query_row(sql, [now - WAITS], |r| r.get::<_, bool>(0)), Ok(false)) {
+            return false;
+        }
         self.store.people_by_latest_interaction().unwrap_or_default().iter().filter(|p| trusted(p)).any(|person| {
             let conversation = &person.conversation_id;
             let Ok(pending) = self.store.pending_outbox(conversation) else { return false };
@@ -378,7 +396,10 @@ impl State {
             refresh.checked = refresh.checked.filter(|_| checked).or(checked.then(Instant::now));
             // The phone may sleep after the answer, and takes it that what came is announced: nothing is held back then.
             let late = refresh.start.elapsed() >= LATEST;
-            let empty = refresh.checked.is_some_and(|at| at.elapsed() >= EMPTY) && !self.wake_expects_more();
+            // The mailbox, channels and sibling check have all settled. Only a scheduled
+            // check with no news can avoid the extra grace period for an incoming push.
+            let empty = refresh.checked.is_some_and(|at| (refresh.poll && !changed) || at.elapsed() >= EMPTY)
+                && !self.wake_expects_more();
             if !self.clients.contains_key(&refresh.client) || self.removed_computer() {
                 refresh.reply.error("not_allowed", None, json!({}));
             } else if !self.notify_holds() && (changed && !fetching && refresh.since.elapsed() >= SETTLED || empty)

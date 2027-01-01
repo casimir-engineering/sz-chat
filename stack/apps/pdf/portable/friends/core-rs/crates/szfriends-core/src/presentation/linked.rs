@@ -89,6 +89,8 @@ pub struct LinkedItem {
     pub more: Map<String, Value>,
     /// Actions besides the ordinary ones: (name, label).
     pub actions: Vec<(&'static str, String)>,
+    /// The linked reply still looks pending, but there is nothing left to cancel.
+    pub transfer_cancel_unavailable: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -502,6 +504,9 @@ impl SnapshotBuilder {
                     if own { json!(said) } else { json!(format!("{}: {said}", from(&item.facts).name.as_deref().unwrap_or(""))) };
             }
             if let Some(actions) = entry["actions"].as_array_mut() {
+                if item.transfer_cancel_unavailable {
+                    actions.retain(|action| action["action"] != "cancel_transfer");
+                }
                 actions.extend(
                     item.actions.iter().map(|(name, label)| match *name {
                         "recall_message" => self.recall_action(item.facts.kind == ItemKind::Transfer),
