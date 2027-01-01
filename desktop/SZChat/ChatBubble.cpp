@@ -852,8 +852,12 @@ public:
 		setAccessibleName(name);
 		setFixedSize(size);
 		if (_place.state != Place::State::Here && _place.offer.isEmpty() && _small.isEmpty()) return;
-		setCursor(Qt::PointingHandCursor);
+		setCursor(cornerCancel() ? Qt::ArrowCursor : Qt::PointingHandCursor);
 		setFocusPolicy(Qt::TabFocus);
+		if (cornerCancel()) {
+			setMouseTracking(true);
+			setAccessibleDescription(str(_place.offer, "label"));
+		}
 	}
 
 	[[nodiscard]] bool here() const {
@@ -874,6 +878,7 @@ public:
 	void setPicking(bool picked) {
 		_picking = true;
 		_picked = picked;
+		setAccessibleDescription(QString());
 		setCursor(Qt::PointingHandCursor);
 		setFocusPolicy(Qt::TabFocus);
 		setCheckable(true);
@@ -891,6 +896,17 @@ public:
 	}
 
 protected:
+	bool hitButton(const QPoint &point) const override {
+		return cornerCancel() ? signRect().contains(point) : QAbstractButton::hitButton(point);
+	}
+
+	void mouseMoveEvent(QMouseEvent *event) override {
+		if (cornerCancel()) {
+			setCursor(signRect().contains(event->position()) ? Qt::PointingHandCursor : Qt::ArrowCursor);
+		}
+		QAbstractButton::mouseMoveEvent(event);
+	}
+
 	void paintEvent(QPaintEvent *) override {
 		auto p = QPainter(this);
 		p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
@@ -904,8 +920,18 @@ protected:
 		if (empty) drawEmpty(p, rect(), comes);
 		else if (_tile) p.drawPixmap(rect(), _picture, middle());
 		else p.drawPixmap(rect(), _picture);
-		const auto side = std::min(48, std::min(width(), height()));
-		drawSignOf(p, QRectF(rect().center() + QPointF(1 - side, 1 - side) / 2, QSizeF(side, side)), _place, _play);
+		const auto sign = signRect();
+		if (cornerSign() && sign.width() < kCornerSide) {
+			// Keep the whole symbol within a narrow sticker or album tile.
+			p.save();
+			p.translate(sign.topLeft());
+			const auto scale = sign.width() / kCornerSide;
+			p.scale(scale, scale);
+			drawSignOf(p, QRectF(0, 0, kCornerSide, kCornerSide), _place, _play);
+			p.restore();
+		} else {
+			drawSignOf(p, sign, _place, _play);
+		}
 		p.setFont(ChatUi::font(st::small));
 		if (_place.state == Place::State::Failed) {
 			const auto retry = str(_place.offer, "label");
@@ -937,6 +963,30 @@ protected:
 	}
 
 private:
+	static constexpr auto kCornerSide = 38;
+
+	[[nodiscard]] bool cornerSign() const {
+		return !_picture.isNull() && _place.state == Place::State::Busy;
+	}
+
+	[[nodiscard]] bool cornerCancel() const {
+		return !_picking && cornerSign() && str(_place.offer, "action") == u"cancel_transfer";
+	}
+
+	[[nodiscard]] QRectF signRect() const {
+		const auto shortest = std::min(width(), height());
+		if (cornerSign()) {
+			// Keep decoded pixels readable while the original is still being received.
+			const auto longest = std::max(width(), height());
+			const auto side = std::min({ kCornerSide, shortest, std::max(1, (longest - 1) / 2) });
+			const auto inset = std::min({ 5, (shortest - side) / 2, std::max(0, (longest - 2 * side) / 2) });
+			const auto left = layoutDirection() == Qt::RightToLeft ? inset : width() - side - inset;
+			return QRectF(left, height() - side - inset, side, side);
+		}
+		const auto side = std::min(48, shortest);
+		return QRectF(rect().center() + QPointF(1 - side, 1 - side) / 2, QSizeF(side, side));
+	}
+
 	// As much of the picture as fits this shape.
 	QRect middle() const {
 		auto part = QSizeF(size()).scaled(_picture.size(), Qt::KeepAspectRatio).toSize();
