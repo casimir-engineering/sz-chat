@@ -50,7 +50,7 @@ with zipfile.ZipFile(apk) as package:
         "lib/arm64-v8a/libpngx.so": "e70d48e405b56f1df06921c4ebbee0612140a8f2c7b0a2641fbbf6fea53eda4c",
         "lib/arm64-v8a/libtesseract.so": "bce8dcca1544d9f8708ac126c1e920bfa92481509672d8472470e8c2eebcd43c",
     }
-    assert native == {lib, "lib/arm64-v8a/libandroidx.graphics.path.so", *scanner}, native
+    assert native == {lib, "lib/arm64-v8a/libszupdate.so", "lib/arm64-v8a/libandroidx.graphics.path.so", *scanner}, native
     scanner["assets/tessdata/eng.traineddata"] = "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
     for path, expected in scanner.items():
         assert hashlib.sha256(package.read(path)).hexdigest() == expected, path

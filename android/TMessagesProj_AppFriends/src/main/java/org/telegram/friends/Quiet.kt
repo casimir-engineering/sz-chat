@@ -190,7 +190,7 @@ internal object Quiet {
         "${vpn(context)} ${context.getSystemService(ConnectivityManager::class.java)?.activeNetwork?.networkHandle}"
 
     /** Time to try whether pushes get through: another way to the Internet, or none came for hours. */
-    fun tries(context: Context) = !always(context) && vpn(context) != null && !(prefs(context).run {
+    fun tries(context: Context) = !testing && !always(context) && vpn(context) != null && !(prefs(context).run {
         // The host was out of reach a moment ago: not at every look, but soon again while the person has the app open.
         since(getLong("tried", 0)) < (if (BackgroundCalls.visible) 5 else 60) * MINUTE && getString("tried_on", null) == network(context)
     }) && if (doubts(context)) since(prefs(context).getLong("doubt", 0)) > 2 * MINUTE
@@ -223,9 +223,25 @@ internal object Quiet {
         log("push came")
     }
 
+    private var checkedAt = 0L
+    private var checkedOn: String? = null
+
+    /** Only a completed read on this same route can cover a safety alarm. Never suppress a push. */
+    fun checked(context: Context, route: String, reply: JSONObject) {
+        if (reply.optBoolean("checked") && route == network(context)) {
+            checkedAt = android.os.SystemClock.elapsedRealtime()
+            checkedOn = route
+        }
+    }
+
+    fun justChecked(context: Context) = android.os.SystemClock.elapsedRealtime() - checkedAt < 30_000 &&
+        checkedOn == network(context)
+
     /** Fetch what waits, as after a push. */
-    suspend fun fetch() {
-        FriendsHost.call("push_refresh", JSONObject().put("event", UUID.randomUUID().toString()).put("from", JSONObject.NULL), 10_000)
+    suspend fun fetch(context: Context) {
+        val route = network(context)
+        val reply = FriendsHost.call("push_refresh", JSONObject().put("event", UUID.randomUUID().toString()).put("from", JSONObject.NULL), 10_000)
+        checked(context, route, reply)
     }
 
     fun ran(context: Context) = prefs(context).edit { putLong("ran", now()) }
@@ -247,7 +263,12 @@ internal object Quiet {
         }
         while (BackgroundCalls.visible) {
             if (doubts(context) && !testing && tries(context)) BackgroundCalls.testing(context) { attempt(context) }
-            if (askDue(context)) try { ask(context, rest = false, push = true) }
+            // Push delivery already works. No need to query system services every two seconds.
+            if (proven(context) && !lost(context) && !doubts(context)) {
+                delay(MINUTE)
+                continue
+            }
+            if (!testing && askDue(context)) try { ask(context, rest = false, push = true) }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { }
             delay(2_000)
@@ -320,7 +341,17 @@ internal object Quiet {
     }
 
     /** At rest: look again once a VPN goes or comes, or the Internet is back. */
-    fun watch(context: Context) = Errand.whenNetworkTurns(context, vpn(context))
+    fun watch(context: Context) {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
+        val route = manager.activeNetwork
+        val vpn = manager.getNetworkCapabilities(route)?.takeIf { it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) }
+            ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        Errand.whenNetworkTurns(context, vpn, "$vpn ${route?.networkHandle}")
+    }
+
+    /** A job can run on an underlying network without the app's own route having changed. */
+    fun changed(context: Context, params: JobParameters): Boolean =
+        params.extras.getString("watched") != network(context)
 
     private fun log(text: String) { if (BuildConfig.DEBUG) Log.i("SZChat.Quiet", text) }
 }
@@ -361,22 +392,27 @@ internal class Errand(private val app: Context) {
         private fun any() = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
 
-        private fun schedule(context: Context, id: Int, network: NetworkRequest.Builder) = try {
+        private fun schedule(context: Context, id: Int, network: NetworkRequest.Builder, watched: String? = null) = try {
             context.getSystemService(JobScheduler::class.java)?.schedule(
                 JobInfo.Builder(id, ComponentName(context, ErrandJob::class.java)).setRequiredNetwork(network.build())
-                    .apply { if (Build.VERSION.SDK_INT >= 31) setExpedited(true) }.build()) == JobScheduler.RESULT_SUCCESS
+                    .apply {
+                        if (watched != null) setExtras(android.os.PersistableBundle().apply {
+                            putString("watched", watched)
+                        })
+                        if (Build.VERSION.SDK_INT >= 31) setExpedited(true)
+                    }.build()) == JobScheduler.RESULT_SUCCESS
         } catch (_: IllegalStateException) {
             false // Too many at once. The next check looks too.
         }
 
         /** Android starts the app again, even asleep and stopped, once a VPN goes or comes, or the Internet is back. */
-        fun whenNetworkTurns(context: Context, vpn: Boolean?) {
+        fun whenNetworkTurns(context: Context, vpn: Boolean?, watched: String) {
             schedule(context, NETWORK, when (vpn) {
                 null -> any()
                 false -> any().addTransportType(NetworkCapabilities.TRANSPORT_VPN)
                 // A request stands for "not a VPN" unless told otherwise.
                 true -> NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            })
+            }, watched)
         }
     }
 }
@@ -384,6 +420,9 @@ internal class Errand(private val app: Context) {
 class ErrandJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         if (params.jobId != Errand.NETWORK) return BackgroundCalls.errandStarted(this, params)
+        // Don't start another five-second job on the very same route. The safety alarm
+        // or the next rest will arm the watcher again.
+        if (!Quiet.changed(applicationContext, params)) return false
         BackgroundCalls.networkTurned(applicationContext) { jobFinished(params, false) }
         return true
     }

@@ -62,7 +62,7 @@ class CallListenerReceiver : BroadcastReceiver() {
         if (BackgroundCalls.visible) return // onPause will handle the next handoff.
         if (!shouldRestoreListener(intent.action, hasProfile(context))) return
         if (Quiet.rests(context)) {
-            BackgroundCalls.work(context) { Quiet.fetch() }
+            BackgroundCalls.work(context) { Quiet.fetch(context) }
             return
         }
         try {
@@ -95,6 +95,7 @@ internal object BackgroundCalls {
     /** Off screen, the service is wanted: to stay connected, or while something is on its way. */
     private var serves = false
     private var settling: Job? = null
+    private var foregroundChecks: Job? = null
     /** Not before: moving to another app and back lets go of nothing. */
     private var settleAt = 0L
     private var tasks = 0
@@ -164,15 +165,18 @@ internal object BackgroundCalls {
             settling?.cancel()
             // Ended while it is on screen, the app comes back only with its service.
             if (Quiet.always(app)) serves = true
-            Quiet.opened(app, scope)
+            // A short interruption can end before the previous check wakes up.
+            if (foregroundChecks?.isActive != true) foregroundChecks = Quiet.opened(app, scope)
         }
         // onPause is the last visible handoff. Keep a pending incoming
         // invitation alive until the service accepts responsibility.
         if (leaving) {
+            foregroundChecks?.cancel()
+            foregroundChecks = null
             // Decided now: a moment later Android would refuse the service.
             serves = !Quiet.rests(app)
             if (!serves) errand.start()
-            settleAt = SystemClock.elapsedRealtime() + 20_000
+            settleAt = SystemClock.elapsedRealtime() + 10_000
             refresh(leaving = true)
         }
         client?.setForeground(resumed.isNotEmpty())
@@ -347,7 +351,7 @@ internal object BackgroundCalls {
 
     /** A VPN went or came while the app was at rest, or the Internet is back. */
     fun networkTurned(context: Context, done: () -> Unit) {
-        work(context) { Quiet.fetch() }
+        work(context) { Quiet.fetch(context) }
         if (Quiet.tries(context)) testing(context) { Quiet.attempt(context) }
         if (PushWake.due(context)) testing(context) { PushWake.attempt(context) }
         scope.launch {
@@ -410,8 +414,13 @@ internal object BackgroundCalls {
                     delay(if (age < 180_000) 5_000 else 60_000)
                     continue
                 }
+                // A failed cold start has no call client to report rest. Don't keep the job alive forever.
+                if (calls == null && tasks == 0 && !microphone && service == null && !starting && age >= 90_000) break
                 val free = tasks == 0 && calls != null && calls.call == null && !calls.busy && !microphone
-                val state = if (calls == null) null else ask(rest = free && SystemClock.elapsedRealtime() >= settleAt)
+                // No need to keep a settled phone connected just in case the person switches back.
+                val ready = SystemClock.elapsedRealtime() >= settleAt ||
+                    age >= 3_000 && app.getSystemService(android.os.PowerManager::class.java)?.isInteractive == false
+                val state = if (calls == null) null else ask(rest = free && ready)
                 when {
                     state?.rests == true && tasks == 0 -> done = true
                     // What it ran for is done, or a push came at last.

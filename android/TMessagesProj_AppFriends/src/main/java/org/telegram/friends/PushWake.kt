@@ -300,6 +300,9 @@ internal object PushWake {
     suspend fun attempt(context: Context) {
         val before = rounds.value
         retry(context)
+        // While the caller waited for the account, registration may already have finished.
+        // In that case there is no attempt to wait for until tomorrow.
+        if (asking == null && registration(context).known) return
         rounds.first { it != before }
     }
 
@@ -478,7 +481,9 @@ internal object PushWake {
                 withTimeoutOrNull(if (hint.call) 38_000 else 30_000) {
                     FriendsHost.ready.first { it }
                     val request = JSONObject().put("event", hint.event).put("from", hint.from ?: JSONObject.NULL)
+                    val route = Quiet.network(context)
                     val found = FriendsHost.call("push_refresh", request, 16_000)
+                    Quiet.checked(context, route, found)
                     // Unless it knows that nothing is left to fetch: a connection that stalled is replaced by now.
                     if (!found.optBoolean("changed") && !found.optBoolean("checked") && !hint.call)
                         FriendsHost.call("push_refresh", request, 16_000)

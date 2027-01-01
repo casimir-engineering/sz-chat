@@ -68,18 +68,22 @@ internal object ConnectionCheck {
         looked = now
         BackgroundCalls.attach(context)
         val wanted = BackgroundCalls.checks
-        if (wanted) {
+        if (wanted && !BackgroundCalls.visible) {
             if (BackgroundCalls.serving) lock = PushWake.awake(context, AWAKE)
-            else {
+            else if (Quiet.rests(context) &&
+                context.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork == null) {
+                // With no route, wait for one. Keep both alarms as a fallback in case the job cannot run.
+                Quiet.watch(context)
+            } else if (!Quiet.justChecked(context) || Quiet.askDue(context) || Quiet.tries(context) || PushWake.due(context)) {
                 BackgroundCalls.work(context) {
-                    Quiet.fetch()
+                    Quiet.fetch(context)
                     if (Quiet.askDue(context)) Quiet.ask(context, rest = false, push = true)
                 }
                 if (Quiet.tries(context)) BackgroundCalls.testing(context) { Quiet.attempt(context) }
                 if (PushWake.due(context)) BackgroundCalls.testing(context) { PushWake.attempt(context) }
             }
         }
-        Quiet.ran(context)
+        if (Quiet.online(context)) Quiet.ran(context)
         set(context, wanted)
     }
 }
