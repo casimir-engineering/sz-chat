@@ -98,6 +98,7 @@ struct Mosaic: Layout {
 /// One picture of an album.
 struct AlbumPhoto: View {
     let item: JSON
+    let react: Reactions.Actions?
     /// Nil while messages aren’t being selected.
     var picked: Bool?
     var delete: (() -> Void)?
@@ -120,11 +121,10 @@ struct AlbumPhoto: View {
             : !progress.isEmpty ? .coming(progress.flag("determinate") ? progress["fraction"] as? Double : nil)
             : video ? .play : .none
         let small = ChatPictures.image(item.object("thumbnail").text("path"))
-        Button(action:tap) {
+        MediaTap(react:react,open:tap) {
             Color.secondary.opacity(0.15)
                 .overlay { if let shown = picture ?? message.path.flatMap(BubblePictures.cached) ?? small { Image(uiImage:shown).resizable().scaledToFill() } }
                 .overlay { sign(state) }
-                .overlay(alignment:.bottomLeading) { reactions }
                 .overlay { if picked == true { Color.accentColor.opacity(0.3) } }
                 .modifier(JumpMark(on:item.flag("highlighted"),strength:0.3,corner:0))
                 .overlay(alignment:.topTrailing) {
@@ -137,6 +137,11 @@ struct AlbumPhoto: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(waits ? (video ? "Download video" : "Download photo") : video ? "Video" : "Photo")
+        .overlay(alignment:.bottomLeading) {
+            if !item.rows("reactions").isEmpty {
+                ReactionChips(item:item,react:react,album:true).keepsTaps()
+            }
+        }
         .task(id:message.path) {
             guard let path = message.path else { return }
             picture = video ? await FilmPicture.load(path) : await BubblePictures.load(path)
@@ -168,16 +173,5 @@ struct AlbumPhoto: View {
 
     private func round<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         content().foregroundStyle(.white).frame(width:38,height:38).background(.black.opacity(0.45),in:Circle())
-    }
-
-    @ViewBuilder private var reactions: some View {
-        let shown = item.rows("reactions").map { row -> String in
-            let count = row["count"] as? Int ?? 1
-            return count > 1 ? "\(row.text("emoji")) \(count)" : row.text("emoji")
-        }
-        if !shown.isEmpty {
-            Text(verbatim:shown.joined(separator:" ")).font(.caption).foregroundStyle(.white).lineLimit(1)
-                .padding(.horizontal,7).padding(.vertical,2).background(.black.opacity(0.5),in:Capsule()).padding(5)
-        }
     }
 }

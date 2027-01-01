@@ -32,6 +32,14 @@ struct ChatFeatures: Hashable {
     let members: Bool
     let mention: Bool
     let react: Bool
+    let localReactions: Bool
+    let channel: Bool
+
+    func canReact(_ item: JSON) -> Bool {
+        guard react, !item.text("item_id").isEmpty, ["message","transfer"].contains(item.text("kind")) else { return false }
+        if channel { return ChannelChat.markable(item) }
+        return item["history_id"] == nil || !item.text("history_id").isEmpty
+    }
     /// What one can react with. Some apps know only a few. Nil: any emoji.
     let reactions: [String]?
     /// Messages have a route and hops only between Friends.
@@ -55,7 +63,7 @@ struct ChatFeatures: Hashable {
     var attach: Bool { photo || file }
 
     init(_ chat: JSON, id: String) {
-        let channel = ChannelChat.isRef(id)
+        channel = ChannelChat.isRef(id)
         let linked = channel || LinkedChat.isRef(id)
         let direct = !linked && GroupChat.rawID(id) == nil
         let offered = Set(chat["features"] as? [String] ?? [])
@@ -67,8 +75,9 @@ struct ChatFeatures: Hashable {
         members = linked ? offered.contains("members") && chat.flag("group") : !direct
         mention = !direct && offered.contains("mention") && (!linked || chat.flag("group"))
         let few = (chat["reaction_choices"] as? [String] ?? []).filter { !$0.isEmpty && $0.count <= 4 }
-        reactions = !few.isEmpty ? few : chat.text("reaction_choices") == "any" || !linked ? nil : Reactions.usual
-        react = offered.contains("react")
+        localReactions = chat.flag("reactions_local")
+        reactions = localReactions ? nil : !few.isEmpty ? few : chat.text("reaction_choices") == "any" || !linked ? nil : Reactions.usual
+        react = offered.contains("react") || localReactions
         info = !linked
         contact = direct && id != "you" && !id.hasPrefix("request:")
         styles = !linked || channel || offered.contains("format")

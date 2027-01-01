@@ -162,6 +162,7 @@ enum GroupChat {
                 .merging(["kind":"transfer", "status_label":message.text("transfer_label")]) { _,file in file }
         }
         return ["conversation_id":row.text("conversation_id"), "avatar":data.object("avatar"), "header":header, "items":items,
+                "reactions_local":data.flag("reactions_local"), "reaction_choices":data["reaction_choices"] ?? NSNull(),
                 "features":data["features"] as? [String] ?? [], "muted":data.flag("muted"), "muted_until_ms":data["muted_until_ms"] ?? NSNull(), "muted_itself":data.flag("muted_itself"), "folder_muted":data.text("folder_muted"), "always_notify":data.flag("always_notify"),
                 "leave":data.object("leave"),
                 "files_note":data.text("files_note"), "members_note":data.text("members_note"),

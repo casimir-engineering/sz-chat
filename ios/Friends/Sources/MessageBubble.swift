@@ -172,7 +172,7 @@ struct MessageBubble: View {
     var chat: String?
     /// In the chat of a linked app.
     var linked = false
-    var react: ((String) -> Void)?
+    var react: Reactions.Actions?
     var quotes: QuoteTaps?
     var openSender: (() -> Void)?
     /// Asks for the address of something shared.
@@ -236,7 +236,7 @@ struct MessageBubble: View {
                     if Actions.shows(item,without:covered(message)) {
                         Actions(item: item, key: message.isFile ? "transfer_id" : "item_id", without: covered(message)).keepsTaps()
                     }
-                    if !item.rows("reactions").isEmpty { reactions.keepsTaps() }
+                    if !item.rows("reactions").isEmpty { ReactionChips(item:item,react:react).keepsTaps() }
                     if !item.object("feedback").isEmpty || !item.object("done").isEmpty {
                         ChannelLines(item:item,answer:answer,showDone:showDone).keepsTaps()
                     }
@@ -272,22 +272,6 @@ struct MessageBubble: View {
 
     private func state(_ message: MessageContent) -> String {
         item.object("status").text("label").nonempty ?? (outgoing || message.path == nil && (arrival == nil || !shows(message)) ? item.text("status_label") : "")
-    }
-
-    private var reactions: some View {
-        WrappingRow(gap:5) {
-            let rows = item.rows("reactions")
-            ForEach(rows.indices, id:\.self) { index in
-                let row = rows[index]
-                let mine = row.flag("mine")
-                let count = row["count"] as? Int ?? 1
-                Button { react?(mine ? "" : row.text("emoji")) } label: {
-                    Text(verbatim:count > 1 ? "\(row.text("emoji")) \(count)" : row.text("emoji")).font(.caption)
-                        .padding(.horizontal,8).padding(.vertical,4)
-                        .background(mine ? Color.accentColor.opacity(0.28) : Color.secondary.opacity(0.16),in:Capsule())
-                }.buttonStyle(.plain).disabled(react == nil)
-            }
-        }
     }
 
     private func get() {
@@ -327,16 +311,17 @@ struct MessageBubble: View {
             let sides = thumbnail["width"] == nil ? thumbnail.merging(item.filter { ["width","height"].contains($0.key) }) { one,_ in one } : thumbnail
             if message.path == nil, let arrival, !item.flag("too_big") {
                 // It isn’t here yet, and can wait for a tap like any photo.
-                Button(action:get) {
+                MediaTap(react:react,open:get) {
                     PicturePlace(picture:ChatPictures.image(thumbnail.text("path")),icon:message.icon,size:Sticker.size(sides) ?? CGSize(width:160,height:160),sign:arrival,note:"")
                 }
                 .buttonStyle(.plain).allowsHitTesting(arrival == .get).accessibilityLabel(arrival == .get ? "Download sticker" : "Sticker")
-            } else { Sticker(path:message.path,thumbnail:sides) }
+            } else if let react { Sticker(path:message.path,thumbnail:sides).onTapGesture(count:2,perform:react.doubleTap) }
+            else { Sticker(path:message.path,thumbnail:sides) }
         } else if message.isVoice {
             VoiceBubble(id:item.text("item_id"),path:message.path,seconds:Double(item["duration_ms"] as? Int ?? 0) / 1000,outgoing:outgoing,
                         fetch:item.rows("actions").contains { $0.text("action") == "accept_offer" } ? get : nil)
         } else if let path = message.picture, let size = BubblePictures.size(path) {
-            Button { preview = true } label: { BubblePicture(path:path,size:size) }
+            MediaTap(react:react,open:{ preview = true }) { BubblePicture(path:path,size:size) }
                 .buttonStyle(.plain).accessibilityLabel("Photo")
         } else if message.path == nil, ["photo","video"].contains(message.media),
                   let size = BubblePictures.place(thumbnail) ?? (arrival == nil ? nil : CGSize(width:220,height:220)) {
@@ -344,7 +329,7 @@ struct MessageBubble: View {
             // One that never can be here has nothing to tap.
             let never = item.flag("too_big")
             let waits = arrival == .get && !never, small = ChatPictures.image(thumbnail.text("path"))
-            Button { if waits { get() } else { glimpse = true } } label: {
+            MediaTap(react:react,open:{ if waits { get() } else { glimpse = true } }) {
                 PicturePlace(picture:small,icon:message.icon,size:size,
                              sign:never ? .none : arrival ?? (outgoing && message.media == "video" ? .play : .none),
                              note:waits ? fileSize : "",film:message.media == "video")
@@ -354,7 +339,7 @@ struct MessageBubble: View {
             .accessibilityLabel(waits ? item.object("get").text("label").nonempty ?? (message.media == "video" ? "Download video" : "Download photo")
                                 : message.media == "video" ? "Video" : "Photo")
         } else if let path = message.path, message.media == "video", FilmPicture.place(path) != nil {
-            Button { preview = true } label: {
+            MediaTap(react:react,open:{ preview = true }) {
                 FilmPicture(path:path,icon:message.icon,seconds:Double(item["duration_ms"] as? Int ?? 0) / 1000)
             }.buttonStyle(.plain).accessibilityLabel("Video")
         } else {
@@ -366,7 +351,7 @@ struct MessageBubble: View {
                 }
             }.contentShape(Rectangle())
             if message.path != nil {
-                Button { preview = true } label: { row }.buttonStyle(.plain).accessibilityHint("Opens the file")
+                MediaTap(react:react,open:{ preview = true }) { row }.buttonStyle(.plain).accessibilityHint("Opens the file")
             } else { row }
         }
         if message.path == nil && (arrival == nil || !shows(message)) || outgoing, progress.flag("determinate"), let fraction = progress["fraction"] as? Double, fraction < 1 {

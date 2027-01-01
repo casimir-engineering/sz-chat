@@ -1,5 +1,14 @@
 [
  {
+  "build": 102,
+  "day": "2027-01-01",
+  "lines": [
+   "Hold a message or a photo in an album to choose a reaction. Double-tap for a quick reaction, or tap your reaction to remove it.",
+   "In feedback channels, 👀 and ✅ are reactions. Marking a report as done is a separate action.",
+   "Where a chat can’t share reactions, yours are labeled “Only on this device.”"
+  ]
+ },
+ {
   "build": 101,
   "day": "2027-01-01",
   "lines": [
@@ -84,16 +93,6 @@
   "day": "2026-12-28",
   "lines": [
    "Calls recover better when your connection changes, for example when you leave Wi-Fi. For this, your friend needs the newest SZ Chat too."
-  ]
- },
- {
-  "build": 90,
-  "day": "2026-12-28",
-  "lines": [
-   "Stickers, photos and voice messages get through more reliably, and a message you write after them no longer waits for them.",
-   "Video calls look sharper and move more smoothly on a good connection.",
-   "When the connection drops for a moment during a video call, your camera stays on and the picture comes back by itself.",
-   "If your friend's device can't show your video, SZ Chat now tells you and turns your camera off. The voice call goes on."
   ]
  }
 ]

@@ -230,7 +230,7 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::reactTo(Run run, QVariantMap
 	if (letters || emoji.toUcs4().size() > 16) throw Refusal{ u"emoji must be one emoji."_q };
 	auto choices = QStringList();
 	for (const auto one : to.view[u"reaction_choices"].toArray()) choices.append(one.toString());
-	if (!emoji.isEmpty() && !choices.isEmpty() && !choices.contains(emoji)) {
+	if (!emoji.isEmpty() && to.view[u"reaction_choices"].isArray() && !choices.contains(emoji)) {
 		throw Refusal{ u"In this chat only these are there: %1."_q.arg(choices.join(u' ')) };
 	}
 	const auto about = shortened(ChatWords::dotted(plainText(to.item)), 60);
@@ -240,11 +240,16 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::reactTo(Run run, QVariantMap
 	const auto drawn = legible(result.title) == result.title;
 	if (!drawn) result.title = tr("React with this emoji?");
 	result.detail = whom(to.chat) + u": "_q + about;
+	const auto local = flag(to.view, "reactions_local");
+	if (local) result.detail = tr("Only on this device") + u"\n"_q + result.detail;
 	result.button = emoji.isEmpty() ? tr("Take back") : tr("React");
-	result.always = !isLinked(to.chat);
+	result.always = !local && !isLinked(to.chat);
 	result.to = { to.chat };
 	result.run = [=, this]() -> ChatAgent::Task<Outcome> {
-		(void)co_await call(run, u"react"_q, { { u"conversation_id"_q, to.chat }, { u"item_id"_q, keyOf(to.item) }, { u"emoji"_q, emoji } });
+		auto fields = QJsonObject{{ u"conversation_id"_q, to.chat }, { u"item_id"_q, keyOf(to.item) }, { u"emoji"_q, emoji }};
+		if (local) fields.insert(u"local"_q, true);
+		(void)co_await call(run, u"react"_q, fields);
+		if (local) co_return made(emoji.isEmpty() ? tr("Removed the reaction on this device.") : tr("Reacted only on this device."));
 		co_return made(emoji.isEmpty() ? tr("Took back your reaction to “%1” from %2").arg(about, whom(to.chat))
 			: drawn ? tr("Reacted with %1 to “%2” in %3").arg(emoji, about, whom(to.chat))
 			: tr("Reacted to “%1” in %2").arg(about, whom(to.chat)));

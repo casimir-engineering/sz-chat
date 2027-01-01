@@ -148,6 +148,8 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QPushButton[kind="file"]:disabled { background: $accent; }
 		QPushButton[kind="reaction"], QPushButton[kind="reacted"] { padding: 0 $gap; min-height: $margin; border-radius: $roundChip; background: $chip; color: $incomingText; }
 		QPushButton[kind="reacted"] { background: $accent; color: $contrast; }
+		QPushButton#reactionChoice { min-height: $side; font-size: $title; padding: 0; border-radius: $round; }
+		QPushButton#reactionChoice:checked { background: $accent; }
 		QListWidget#mentions { background: $surface; border-top: $line solid $edge; }
 		QPushButton[kind="send"]:disabled { background: $disabledSend; }
 		QPushButton:focus { border: $line solid $ink; }

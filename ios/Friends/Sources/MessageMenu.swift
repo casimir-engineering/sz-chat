@@ -15,7 +15,7 @@ struct MessageMenu {
     var place: MessagePlace?
     let act: (Action) -> Void
 
-    enum Action { case again, info, reply, forward, copy, openPlace(MessagePlace), copyPlace(MessagePlace), copyPart(String), copyTranslation(String), reactions, translate, switched, copyLink(String), select, save, share(String), react(String), edit, recall, delete, mark(Bool), decline, stop, sticker(String, Bool), makeSticker(String) }
+    enum Action { case again, info, reply, forward, copy, openPlace(MessagePlace), copyPlace(MessagePlace), copyPart(String), copyTranslation(String), reactions(Reactions.Target), translate, switched, copyLink(String), select, save, share(String), react(Reactions.Change), edit, recall, delete, mark(Bool), decline, stop, sticker(String, Bool), makeSticker(String) }
 
     private func offers(_ action: String) -> Bool { item.rows("actions").contains { $0.text("action") == action } }
 
@@ -47,8 +47,10 @@ struct MessageMenu {
         guard ["message", "transfer"].contains(item.text("kind")) else { return nil }
         let message = MessageContent(item)
         var rows = [UIMenuElement]()
-        if features.react && !item.text("item_id").isEmpty {
-            rows.append(Reactions.bar(item,features.reactions,more:{ act(.reactions) }) { act(.react($0)) })
+        let canReact = features.canReact(item)
+        if canReact {
+            let target = Reactions.Target(item,features)
+            rows.append(Reactions.bar(target,more:{ act(.reactions(target)) }) { act(.react($0)) })
         }
         if let place {
             rows.append(button(ScreenCover.own("Open in maps"),"map",.openPlace(place)))
@@ -97,7 +99,9 @@ struct MessageMenu {
             rows.append(button(Self.action("recall_message",item).text("label").nonempty ?? "Delete for everyone","trash",destructive:true,.recall))
         }
         // What the sign under the message stands for.
-        return UIMenu(title:MessageEnd.failed(item) ? MessageEnd.why(item) : MessageEnd.meaning(item) ?? "",children:rows)
+        let status = MessageEnd.failed(item) ? MessageEnd.why(item) : MessageEnd.meaning(item) ?? ""
+        let scope = canReact && features.localReactions ? "Reactions · " + Reactions.deviceLabel : ""
+        return UIMenu(title:[scope,status].filter { !$0.isEmpty }.joined(separator:"\n"),children:rows)
     }
 
     /// The words to choose from, where there is more than one to choose. Hidden ones only once they were shown.

@@ -4,30 +4,82 @@ import SwiftUI
 enum Reactions {
     static let usual = ["👍","❤️","😂","😮","😢","🙏"]
 
-    static func own(_ item: JSON) -> [String] { item.rows("reactions").filter { $0.flag("mine") }.map { $0.text("emoji") } }
+    static let deviceLabel = "Only on this device"
+
+    struct Change {
+        let emoji: String
+        let local: Bool
+
+        var fields: JSON { local ? ["emoji":emoji, "local":true] : ["emoji":emoji] }
+    }
+
+    /// Keep the scope chosen when the menu opened, even if the chat gains support while it is open.
+    struct Target: Identifiable {
+        let id: String
+        let choices: [String]?
+        let local: Bool
+        let mine: [String]
+        let quick: [String]
+
+        init(_ item: JSON, _ features: ChatFeatures) {
+            id = item.text("item_id")
+            choices = features.reactions
+            local = features.localReactions
+            mine = item.rows("reactions").filter { $0.flag("mine") && $0.flag("local") == features.localReactions }.map { $0.text("emoji") }
+            let favorites = features.channel ? ["👀","✅","👍","❤️","😂","🎉"] : usual
+            if let choices = features.reactions {
+                // Pass on the exact spelling offered by the app, including its emoji presentation selector.
+                let offered = favorites.compactMap { one in choices.first { same($0,one) } }
+                quick = offered.isEmpty ? Array(choices.prefix(6)) : offered
+            } else { quick = favorites }
+        }
+
+        func selected(_ emoji: String) -> Bool { mine.contains { same($0,emoji) } }
+
+        func toggle(_ emoji: String) -> Change {
+            Change(emoji:selected(emoji) ? "" : emoji, local:local)
+        }
+
+        var first: Change? { quick.first.map(toggle) }
+    }
+
+    struct Actions {
+        let target: Target
+        let apply: (Change) -> Void
+
+        func doubleTap() {
+            guard let first = target.first else { return }
+            UIImpactFeedbackGenerator(style:.light).impactOccurred()
+            apply(first)
+        }
+
+        func change(_ row: JSON) -> Change? {
+            let mine = row.flag("mine")
+            if row.flag("local") {
+                // A local chip can still be removed after a linked app starts accepting shared reactions.
+                return mine ? Change(emoji:"",local:true) : nil
+            }
+            let emoji = row.text("emoji")
+            guard !target.local, mine || target.choices?.contains(emoji) != false else { return nil }
+            return Change(emoji:mine ? "" : emoji,local:false)
+        }
+    }
 
     /// Without the sign that some apps leave out, "❤" and "❤️" are the same.
     private static func same(_ a: String, _ b: String) -> Bool { a == b || plain(a) == plain(b) }
     private static func plain(_ emoji: String) -> String { String(String.UnicodeScalarView(emoji.unicodeScalars.filter { $0.value != 0xfe0f })) }
 
-    /// A double tap: puts the first reaction on a message, or takes it off again.
-    static func first(_ item: JSON, _ choices: [String]?) -> String? {
-        guard let emoji = usual.first(where:{ one in choices?.contains { same($0,one) } ?? true }) ?? choices?.first else { return nil }
-        return own(item).contains { same($0,emoji) } ? "" : emoji
-    }
-
-    /// Over the menu of a message. [more] shows all the others.
-    static func bar(_ item: JSON, _ choices: [String]?, more: @escaping () -> Void, react: @escaping (String) -> Void) -> UIMenu {
-        let mine = own(item)
-        let known = choices.map { all in usual.filter { one in all.contains { same($0,one) } } } ?? usual
-        // Six are in sight, and the last of them leads to the others where there are any.
-        let all = known.isEmpty ? Array((choices ?? []).prefix(6)) : known
-        let quick = choices.map { every in every.allSatisfy { one in all.contains { same($0,one) } } } ?? false ? all : Array(all.prefix(5))
-        let extra = mine.filter { own in own.count <= 4 && !quick.contains { same($0,own) } }.prefix(1)
-        let others = choices.map { all in all.contains { one in !quick.contains { same($0,one) } } } ?? true
-        var rows = (extra + quick.prefix(quick.count - (others && quick.count == 5 ? extra.count : 0))).map { emoji in
-            let on = mine.contains { same($0,emoji) }
-            return UIAction(title:emoji,image:picture(emoji),state:on ? .on : .off) { _ in react(on ? "" : emoji) }
+    /// At most six buttons, including the one that opens the full picker.
+    static func bar(_ target: Target, more: @escaping () -> Void, react: @escaping (Change) -> Void) -> UIMenu {
+        let others = target.choices?.contains { one in !target.quick.contains { same($0,one) } } ?? true
+        let limit = others ? 5 : 6
+        var quick = Array(target.quick.prefix(limit))
+        if let extra = target.mine.first(where:{ own in own.count <= 4 && !quick.contains { same($0,own) } }) {
+            quick.insert(extra, at:0)
+            quick = Array(quick.prefix(limit))
+        }
+        var rows = quick.map { emoji in
+            UIAction(title:emoji,image:picture(emoji),state:target.selected(emoji) ? .on : .off) { _ in react(target.toggle(emoji)) }
         }
         if others {
             rows.append(UIAction(title:"More reactions",image:UIImage(systemName:"chevron.down.circle")) { _ in more() })
@@ -48,9 +100,9 @@ enum Reactions {
 
 /// Every emoji there is, or every one that the chat takes.
 struct ReactionPicker: View {
-    struct Target: Identifiable { let id: String; let choices: [String]? }
-    let choices: [String]?
-    let react: (String) -> Void
+    let target: Reactions.Target
+    private var choices: [String]? { target.choices }
+    let react: (Reactions.Change) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var typed = ""
     @AppStorage("recentReactions") private var recent = ""
@@ -87,6 +139,12 @@ struct ReactionPicker: View {
                     }
                 }
             }
+            .safeAreaInset(edge:.top,spacing:0) {
+                if target.local {
+                    Label(Reactions.deviceLabel,systemImage:"iphone").font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth:.infinity).padding(.vertical,6).background(.bar)
+                }
+            }
             .screen("React").navigationBarTitleDisplayMode(.inline)
             .modifier(Searching(on:choices == nil,typed:$typed))
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button(words:"Cancel") { dismiss() } } }
@@ -109,12 +167,85 @@ struct ReactionPicker: View {
 
     private func cells(_ emoji: [String], _ place: String) -> some View {
         ForEach(emoji.map { Cell(id:place + $0,text:$0) }) { cell in
+            let selected = target.selected(cell.text)
             Button {
-                recent = ([cell.text] + before.filter { $0 != cell.text }).prefix(24).joined(separator:" ")
+                if !selected { recent = ([cell.text] + before.filter { $0 != cell.text }).prefix(24).joined(separator:" ") }
                 dismiss()
-                react(cell.text)
-            } label: { Text(verbatim:cell.text).shown().font(.system(size:32)).frame(width:44,height:44).contentShape(Rectangle()) }.buttonStyle(.plain)
+                react(target.toggle(cell.text))
+            } label: {
+                Text(verbatim:cell.text).shown().font(.system(size:32)).frame(width:44,height:44)
+                    .background(selected ? Color.accentColor.opacity(0.2) : .clear, in:Circle()).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
         }
     }
     private struct Cell: Identifiable { let id: String; let text: String }
+}
+
+/// A double tap must not also open or download the picture.
+struct MediaTap<Label: View>: View {
+    let react: Reactions.Actions?
+    let open: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        if let react {
+            label()
+                .gesture(TapGesture(count:2).exclusively(before:TapGesture()).onEnded { outcome in
+                    switch outcome {
+                    case .first: react.doubleTap()
+                    case .second: open()
+                    }
+                })
+                .accessibilityElement(children:.combine).accessibilityAddTraits(.isButton)
+                .accessibilityAction(.default,open)
+        } else {
+            Button(action:open,label:label)
+        }
+    }
+}
+
+struct ReactionChips: View {
+    let item: JSON
+    let react: Reactions.Actions?
+    var album = false
+
+    var body: some View {
+        if album {
+            ScrollView(.horizontal,showsIndicators:false) {
+                HStack(spacing:3) { chips }
+            }.fixedSize(horizontal:false,vertical:true).padding(4)
+        } else {
+            WrappingRow(gap:5) { chips }
+        }
+    }
+
+    @ViewBuilder private var chips: some View {
+        let rows = item.rows("reactions")
+        ForEach(rows.indices,id:\.self) { index in chip(rows[index]) }
+    }
+
+    private func chip(_ row: JSON) -> some View {
+        let mine = row.flag("mine"), local = row.flag("local")
+        let count = row["count"] as? Int ?? 1
+        let words = row.text("emoji") + (count > 1 ? " \(count)" : "")
+        let choice = react?.change(row)
+        let fill = mine ? Color.accentColor.opacity(0.28) : Color.secondary.opacity(0.16)
+        return Button {
+            if let choice { react?.apply(choice) }
+        } label: {
+            HStack(spacing:4) {
+                Text(verbatim:words)
+                if local {
+                    if album { Image(systemName:"iphone") }
+                    else { Text(verbatim:Reactions.deviceLabel) }
+                }
+            }.font(.caption).lineLimit(1)
+                .foregroundStyle(album ? Color.white : Color.primary)
+                .padding(.horizontal,album ? 6 : 8).padding(.vertical,5)
+                .background(album ? Color.black.opacity(0.65) : fill,in:Capsule())
+        }
+        .buttonStyle(.plain).disabled(choice == nil)
+        .accessibilityLabel(words + (local ? ", " + Reactions.deviceLabel : ""))
+        .accessibilityAddTraits(mine ? .isSelected : [])
+    }
 }

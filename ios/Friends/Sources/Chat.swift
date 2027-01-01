@@ -75,7 +75,7 @@ struct Chat: View {
     /// What was on screen last, for those who are told of it.
     @State private var onScreen = Kept(Set<String>())
     @State private var copying: CopyPart.Source?
-    @State private var reacting: ReactionPicker.Target?
+    @State private var reacting: Reactions.Target?
     /// The end is out of sight, and by more than a glance.
     @State private var nearEnd = true
     @State private var farFromEnd = false
@@ -225,7 +225,7 @@ struct Chat: View {
         attaching(page(data, features).environment(\.hidesWords,features.hides), features)
         .coveredSheet(item: $info) { MessageInfoSheet(request: $0) }
         .coveredSheet(item:$copying) { CopyPart(text:$0.text) }
-        .coveredSheet(item:$reacting) { target in ReactionPicker(choices:target.choices) { run("react",target.id,["emoji":$0]) } }
+        .coveredSheet(item:$reacting) { target in ReactionPicker(target:target) { run("react",target.id,$0.fields) } }
         .navigationDestination(item:$about) { place in
             InfoPage(place,over:true,members:roster,removed:{ removedContact = true }) { about = nil }
         }
@@ -436,7 +436,7 @@ struct Chat: View {
         case .copyPlace(let place): MessageClipboard.copy(place.text)
         case .copyPart(let words): copying = CopyPart.Source(text:words)
         case .copyTranslation(let words): MessageClipboard.copy(MessageWords.read(words,hides:hides).plain)
-        case .reactions: reacting = ReactionPicker.Target(id:key,choices:ChatFeatures(core.visibleChat(id),id:id).reactions)
+        case .reactions(let target): reacting = target
         case .translate:
             if core.translatesSingle { ask([key]) }
             else if let language = Translation.missing(item) {
@@ -452,7 +452,7 @@ struct Chat: View {
                 core.notice = saved ? "Saved to Photos" : "Couldn’t save. Allow SZ Chat to add photos in iPhone Settings → Privacy & Security → Photos."
             }
         case .share(let path): MessageShare.open(path)
-        case .react(let emoji): run("react",key,["emoji":emoji])
+        case .react(let change): run("react",key,change.fields)
         case .edit: if inTime("edit_message",key) { editing = Editing(id:key,text:message.body,ask:MessageMenu.edit(item).compactMapValues { $0 as? String }); focused = true }
         case .recall: if inTime("recall_message",key) { goes = beginning(item); recalling = item }
         case .again: SendAgain.shared.send([item])
@@ -534,7 +534,7 @@ struct Chat: View {
                 }) { item in
                     let key = item.text("item_id")
                     let at = row.items.firstIndex { $0.text("item_id") == key } ?? 0
-                    let photo = AlbumPhoto(item:item,picked:look.picked?[at],delete:look.features.deleteMessage ? { act(.delete,item) } : nil)
+                    let photo = AlbumPhoto(item:item,react:reactions(item,look),picked:look.picked?[at],delete:look.features.deleteMessage ? { act(.delete,item) } : nil)
                     if look.picked != nil { Button { pick(key) } label: { photo.allowsHitTesting(false) }.buttonStyle(.plain).accessibilityAddTraits(look.picked?[at] == true ? .isSelected : []) }
                     else { photo.modifier(touches(item,look,alone:false)) }
                 }.modifier(RowMenu(menu:{ place in
@@ -551,13 +551,19 @@ struct Chat: View {
         if !row.unsent.isEmpty { UnsentLine(items:row.unsent).padding(.top,3).allowsHitTesting(look.picked == nil) }
     }
 
+    private func reactions(_ item: JSON, _ look: Look) -> Reactions.Actions? {
+        guard look.picked == nil, look.features.canReact(item) else { return nil }
+        let target = Reactions.Target(item,look.features)
+        return Reactions.Actions(target:target) { run("react",target.id,$0.fields) }
+    }
+
     /// The menu, swiping to answer and tapping twice.
     private func touches(_ item: JSON, _ look: Look, alone: Bool = true) -> RowMenu {
         let features = look.features, busy = look.picked != nil
         // It happens by accident too, and would throw away what is being edited.
         let answers = alone && !busy && !look.editing && look.canWrite && MessageMenu.replies(item,features)
-        return RowMenu(menu:{ menu(item,look,$0) },reply:answers ? { reply(item) } : nil,twice:!alone || busy || !features.react || item.text("item_id").isEmpty ? nil : {
-            if let emoji = Reactions.first(item,features.reactions) { run("react",item.text("item_id"),["emoji":emoji]) }
+        return RowMenu(menu:{ menu(item,look,$0) },reply:answers ? { reply(item) } : nil,twice:!alone || busy || !features.canReact(item) ? nil : {
+            if let choice = Reactions.Target(item,features).first { run("react",item.text("item_id"),choice.fields) }
         })
     }
 
@@ -588,7 +594,7 @@ struct Chat: View {
         let shown = askedFor.contains(key) && item.object("translation").text("state") == "waiting"
             ? item.merging(["translation":["state":"waiting","asked":true]]) { _,new in new } : item
         let bubble = MessageBubble(item:shown,chat:LinkedChat.outside(id) || GroupChat.rawID(id) != nil ? nil : id,linked:LinkedChat.isRef(id),
-                                   react:features.react ? { run("react",key,["emoji":$0]) } : nil,
+                                   react:reactions(item,look),
                                    quotes:look.picked == nil ? quotes(look) : nil,openSender:sender(item),
                                    resolveCard:{ run("resolve_card",key) },load:{ run("load_item",key) },
                                    original:look.original,translated:look.translated,quoteWords:look.quote,translation:{ translated($0,key) },

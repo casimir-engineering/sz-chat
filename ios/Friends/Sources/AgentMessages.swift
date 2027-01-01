@@ -104,12 +104,18 @@ extension AgentHands {
 
     private func react(_ message: String, _ emoji: String) async throws -> Prepared {
         let found = try await find(message)
-        guard found.features.react else { throw ToolFailure("Nobody can react to messages in this chat.") }
+        guard found.features.canReact(found.item) else { throw ToolFailure("Nobody can react to messages in this chat.") }
         guard emoji.isEmpty || emoji.count == 1 && emoji.unicodeScalars.first.map({ $0.value > 0x2000 && $0.properties.isEmoji }) == true else { throw ToolFailure("Give one emoji, or an empty text to take the reaction back.") }
         if !emoji.isEmpty, let few = found.features.reactions, !few.contains(emoji) { throw ToolFailure("This chat takes only these: " + few.joined(separator:" ")) }
         let words = said(found.item,60)
-        return Prepared(title:emoji.isEmpty ? "Take back your reaction?" : "React with \(emoji)?",detail:"\(place(found.chat)): \(words)",button:emoji.isEmpty ? "Take back" : "React") {
-            _ = try await self.core.ask("react",["conversation_id":found.chat,"item_id":found.item.text("item_id"),"emoji":emoji])
+        let change = Reactions.Change(emoji:emoji,local:found.features.localReactions)
+        let scope = change.local ? Reactions.deviceLabel + "\n" : ""
+        return Prepared(title:emoji.isEmpty ? "Take back your reaction?" : "React with \(emoji)?",detail:scope + "\(place(found.chat)): \(words)",button:emoji.isEmpty ? "Take back" : "React") {
+            var fields = change.fields
+            fields["conversation_id"] = found.chat
+            fields["item_id"] = found.item.text("item_id")
+            _ = try await self.core.ask("react",fields)
+            if change.local { return Outcome(line:emoji.isEmpty ? "Removed the reaction on this device." : "Reacted only on this device.") }
             return Outcome(line:emoji.isEmpty ? "Took back your reaction in \(self.quoted(found.chat))" : "\(emoji) on “\(words)” in \(self.quoted(found.chat))")
         }
     }
