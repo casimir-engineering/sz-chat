@@ -96,10 +96,10 @@ private fun timeOf(item: JSONObject) = item.string("time_label").ifEmpty { item.
 
 /** Under a message: whether it arrived, unless a sign says so ([told]), and when it was sent. */
 internal fun messageDetail(item: JSONObject, told: Boolean = true): String {
-    val picture = messagePicture(item)
     // A sent photo or voice note says so beside its time, like a sent text.
     val sent = if (item.string("direction") == "out" && item.string("kind") == "transfer" && item.string("state") == "delivered" &&
-        (picture != null && isPhotoOrVideo(item) || mediaName(item).isNotEmpty())) item.string("status_label") else ""
+        (mediaName(item).isNotEmpty() || isPhotoOrVideo(item) && messagePicture(item, thumbnailSizeFirst = true) != null))
+        item.string("status_label") else ""
     // What didn't go out has a line of its own under the message.
     val status = if (told && !notSent(item)) item.optJSONObject("status")?.string("label").orEmpty().ifBlank { sent } else ""
     return listOf(if (item.optBoolean("edited")) "Edited" else "", status, timeOf(item)).filter { it.isNotBlank() }.joinToString("  ")
@@ -165,7 +165,7 @@ internal fun MessageBubble(
         return
     }
     val messageSize = LocalAppearance.current.textSize
-    val picture = remember(item) { messagePicture(item) }
+    val picture = remember(item) { messagePicture(item, thumbnailSizeFirst = true) }
     val marked = item.optBoolean("highlighted")
     // The mark after a jump fades away.
     val mark by animateFloatAsState(if (marked) 1f else 0f, if (marked) snap() else tween(400), label = "Found")

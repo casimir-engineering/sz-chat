@@ -29,7 +29,7 @@ private const val MOST = 10
 private const val SOON = 60_000L
 
 private fun fits(item: JSONObject, first: Boolean = false) = item.string("kind") == "transfer" && isPhotoOrVideo(item) && !isSticker(item) &&
-    messagePicture(item) != null && (first || item.optJSONObject("quote") == null) && item.optJSONObject("done") == null && item.optJSONObject("feedback") == null
+    messagePicture(item, thumbnailSizeFirst = true) != null && (first || item.optJSONObject("quote") == null) && item.optJSONObject("done") == null && item.optJSONObject("feedback") == null
 
 /** Whether [newer] goes on with the album that [older] is in. Where the library doesn't say, photos sent within a minute do. */
 private fun together(older: JSONObject, newer: JSONObject): Boolean {
@@ -117,7 +117,11 @@ internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender
     val colors = MaterialTheme.colorScheme
     val named = !outgoing && row.string("sender").isNotBlank()
     val person = onSender?.takeIf { row.string("sender_id").isNotBlank() }?.let { { it(row) } }
-    val spots = remember(row) { mosaic(photos.map { photo -> messagePicture(photo)?.let { it.width.coerceAtLeast(1).toFloat() / it.height.coerceAtLeast(1) } ?: 1f }, .008f) }
+    val spots = remember(row) {
+        mosaic(photos.map { photo ->
+            messagePicture(photo, thumbnailSizeFirst = true)?.let { it.width.coerceAtLeast(1).toFloat() / it.height.coerceAtLeast(1) } ?: 1f
+        }, .008f)
+    }
     WithUnder(modifier, under) {
     Box(Modifier.fillMaxWidth().padding(top = if (place.first) 5.dp else 0.dp), if (outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
         if (named && place.last) SenderPicture(row, Modifier.align(Alignment.BottomStart).padding(start = 4.dp), person)
@@ -183,7 +187,7 @@ internal fun PlaceToGet(item: JSONObject, doubleTap: (() -> Unit)?, menu: () -> 
 @Composable
 internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Unit)?, open: (() -> Unit)?,
     doubleTap: (() -> Unit)?, choices: ReactionChoices, react: ReactTo?, menu: () -> Unit) {
-    val shown = messagePicture(item)
+    val shown = remember(item) { messagePicture(item, thumbnailSizeFirst = true) }
     val state = item.string("state")
     val video = isVideo(item)
     val waiting = item.optJSONObject("get") != null || item.entries("actions").any { it.string("action") in downloads }
@@ -191,7 +195,7 @@ internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Uni
     Box(Modifier.fillMaxSize().background(LocalContentColor.current.copy(alpha = .08f)).combinedClickable(
         onClickLabel = if (open == null) null else if (waiting) (if (video) "Get this video" else "Get this photo") else "Open",
         onLongClickLabel = "Message options", onLongClick = menu, onDoubleClick = doubleTap, onClick = open ?: {}), Alignment.Center) {
-        val picture = if (shown == null) null else rememberPicture(shown.path)
+        val picture = if (shown == null) null else rememberMessageImage(item, shown)
         if (picture != null) Image(picture, mediaName(item).ifBlank { if (video) "Video" else "Photo" }, Modifier.fillMaxSize(), ContentScale.Crop)
         val progress = item.optJSONObject("progress")
         val sign = when {

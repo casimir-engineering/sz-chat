@@ -20,16 +20,21 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.shenzhen.friends.plugin.FriendsHost
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
 private const val LONGEST = 900
 
+private data class PictureKey(val path: String, val most: Int)
+
 // In memory only, for pictures that a chat shows again while it scrolls.
-private val pictures = object : LruCache<String, ImageBitmap>(48 * 1024 * 1024) {
-    override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+private val pictures = object : LruCache<PictureKey, ImageBitmap>(48 * 1024 * 1024) {
+    override fun sizeOf(key: PictureKey, value: ImageBitmap) = value.width * value.height * 4
 }
 
 /** A picture in a message: where it is, once it is, and the size that it shows at. */
@@ -82,37 +87,76 @@ internal fun isPhotoOrVideo(item: JSONObject) = item.string("media") in setOf("p
 internal fun isVideo(item: JSONObject) = item.string("media") == "video" ||
     item.string("media").isEmpty() && formOf(item.optJSONObject("file")?.string("name").orEmpty()) in videoForms
 
-/** The picture itself once it is on this phone. Before that, the small one that came with it. */
-internal fun messagePicture(item: JSONObject): MessagePicture? {
+/** The picture itself once it is on this phone. A bubble can use advertised dimensions for its layout. */
+internal fun messagePicture(item: JSONObject, thumbnailSizeFirst: Boolean = false): MessagePicture? {
     // A Mac sends a picture of a note along with a voice message.
     if (item.string("kind") != "transfer" || isVoice(item)) return null
-    return localPicture(item.optJSONObject("file")?.string("path").orEmpty())
-        ?: item.optJSONObject("thumbnail")?.let { MessagePicture(it.string("path"), it.optInt("width"), it.optInt("height")) }
-            ?.takeIf { it.path.isNotBlank() || it.width > 0 }
+    val thumbnail = item.optJSONObject("thumbnail")
+        ?.let { MessagePicture(it.string("path"), it.optInt("width"), it.optInt("height")) }
+        ?.takeIf { it.path.isNotBlank() || it.width > 0 }
+    val path = item.optJSONObject("file")?.string("path").orEmpty()
+    // The linked helper uses a 320×320 square when it does not know the photo's dimensions.
+    if (thumbnailSizeFirst && thumbnail != null && thumbnail.width > 0 && thumbnail.height > 0 &&
+        (path.isBlank() || thumbnail.width != 320 || thumbnail.height != 320) &&
+        isPhotoOrVideo(item) && !isVideo(item) && !isSticker(item)) return thumbnail
+    return localPicture(path) ?: thumbnail
+}
+
+private val pictureReads = mutableMapOf<PictureKey, CompletableDeferred<ImageBitmap?>>()
+
+// Called on IO. Readers of the same path and size share the active decode, including a failed result.
+private suspend fun readPicture(key: PictureKey): ImageBitmap? {
+    val (path, most) = key
+    val reading = CompletableDeferred<ImageBitmap?>()
+    val pending = synchronized(pictureReads) {
+        pictures.get(key)?.let { return it }
+        pictureReads.getOrPut(key) { reading }
+    }
+    if (pending !== reading) return pending.await()?.also {
+        if (currentCoroutineContext().isActive) pictures.put(key, it)
+    }
+    try {
+        val result = runCatching {
+            if (formOf(path) in videoForms) return@runCatching fromVideo(path) {
+                checkNotNull(getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, most, most)).asImageBitmap()
+            }
+            val file = privateFile(path)
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                val longest = maxOf(info.size.width, info.size.height)
+                require(longest in 1..32768)
+                if (longest > most) decoder.setTargetSize((info.size.width * most / longest).coerceAtLeast(1),
+                    (info.size.height * most / longest).coerceAtLeast(1))
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }.asImageBitmap()
+        }.getOrNull()
+        if (result != null && currentCoroutineContext().isActive) pictures.put(key, result)
+        reading.complete(result)
+        return result
+    } finally {
+        reading.complete(null)
+        synchronized(pictureReads) { pictureReads.remove(key) }
+    }
+}
+
+/** Hold the thumbnail independently while the original is loading or could not be decoded. */
+@Composable
+internal fun rememberMessageImage(item: JSONObject, shown: MessagePicture): ImageBitmap? = key(item.string("item_id")) {
+    val thumbnail = item.optJSONObject("thumbnail")?.string("path").orEmpty()
+    val file = item.optJSONObject("file")?.string("path").orEmpty()
+    val original = file.takeIf { formOf(it) in pictureForms || formOf(it) in videoForms } ?: shown.path
+    val full = rememberPicture(original.takeUnless { it == thumbnail }.orEmpty())
+    val small = rememberPicture(if (full == null) thumbnail else "")
+    full ?: small
 }
 
 /** A small picture from this app's own storage. Null until it is read, or when it can't be. */
 @Composable
 internal fun rememberPicture(path: String, most: Int = LONGEST): ImageBitmap? {
-    val key = if (most == LONGEST) path else "$path|$most"
+    val key = PictureKey(path, most)
     val picture = remember(key) { mutableStateOf(if (path.isBlank()) null else pictures.get(key)) }
     LaunchedEffect(key) {
-        if (path.isBlank() || picture.value != null ) return@LaunchedEffect
-        picture.value = withContext(Dispatchers.IO) {
-            runCatching {
-                if (formOf(path) in videoForms) return@runCatching fromVideo(path) {
-                    checkNotNull(getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, most, most)).asImageBitmap()
-                }
-                val file = privateFile(path)
-                ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
-                    val longest = maxOf(info.size.width, info.size.height)
-                    require(longest in 1..32768)
-                    if (longest > most) decoder.setTargetSize((info.size.width * most / longest).coerceAtLeast(1),
-                        (info.size.height * most / longest).coerceAtLeast(1))
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                }.asImageBitmap()
-            }.getOrNull()
-        }?.also { pictures.put(key, it) }
+        if (path.isBlank() || picture.value != null) return@LaunchedEffect
+        picture.value = withContext(Dispatchers.IO) { readPicture(key) }
     }
     return picture.value
 }
@@ -137,7 +181,7 @@ internal fun pictureSize(shown: MessagePicture): Modifier {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PictureContent(item: JSONObject, shown: MessagePicture, open: (() -> Unit)?, doubleTap: (() -> Unit)?, menu: () -> Unit) {
-    val picture = rememberPicture(shown.path)
+    val picture = rememberMessageImage(item, shown)
     val video = isVideo(item)
     val progress = item.optJSONObject("progress")
     val waiting = progress == null && !hasFile(item) &&
