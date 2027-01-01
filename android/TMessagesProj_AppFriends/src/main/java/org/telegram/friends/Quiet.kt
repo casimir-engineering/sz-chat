@@ -205,7 +205,9 @@ internal object Quiet {
 
     /** What still goes on in the library. [rest]: if nothing does, it lets go of its connections. */
     suspend fun ask(context: Context, rest: Boolean, push: Boolean = false): State {
-        val reply = FriendsHost.call("push_rest", JSONObject().put("rest", rest).put("ask", push), 3_000)
+        // Android uses the resulting rest decision, without a separate report of what is waiting.
+        val request = JSONObject().put("rest", rest).put("ask", push).put("only_rest", true)
+        val reply = FriendsHost.call("push_rest", request, 3_000)
         if (reply.optBoolean("asked")) {
             prefs(context).edit { putLong("asked", now()); putInt("asks", prefs(context).getInt("asks", 0) + 1) }
             log("asked for a push")

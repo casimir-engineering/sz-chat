@@ -14,7 +14,7 @@ use szfriends_core::presentation::{
 };
 use szfriends_core::intents::Intent;
 use szfriends_core::store::changes::What;
-use szfriends_core::store::sync_history;
+use szfriends_core::store::{sync_history, TransferEvent};
 use szfriends_core::sync::Kind;
 
 pub(in crate::service) mod local;
@@ -307,6 +307,7 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
     facts.text = Some(card::unmarked(&row.body));
     let mut more = serde_json::Map::new();
     let mut actions = vec![];
+    let mut transfer_cancel_unavailable = false;
     let title = &chat.title;
     let recalled = extra["recalled"] == true;
     if recalled || extra["notice"] == true {
@@ -350,7 +351,19 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
             facts.transfer_state = Some(match facts.outbox_state {
                 Some(OutboxState::Delivered) => Shown::Delivered,
                 Some(OutboxState::Failed) => Shown::Failed,
-                _ => facts.transfer_state.filter(|s| *s == Shown::Sending).unwrap_or(Shown::Queued),
+                _ => {
+                    // The view waits for the linked app even after the underlying byte transfer has ended.
+                    let can_cancel_bytes = file["id"].as_str().is_some_and(|id| {
+                        let transfer = state.store.transfer(id).ok().flatten();
+                        transfer.is_some_and(|transfer| {
+                            TransferEvent::Cancelled.next_state(transfer.outgoing, transfer.state) != transfer.state
+                        }) && state.store.mailbox_may_hold_file(id).is_ok_and(|committed| !committed)
+                    });
+                    transfer_cancel_unavailable = !can_cancel_bytes
+                        && !undecided(state.store.connection(), &app.facts.id, &app.peer, thread, &facts.item_id, &row.event)
+                            .unwrap_or(false);
+                    facts.transfer_state.filter(|s| *s == Shown::Sending).unwrap_or(Shown::Queued)
+                }
             });
         } else if row.reply {
             use szfriends_core::presentation::TransferState as Shown;
@@ -467,7 +480,7 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
     } else {
         None
     };
-    Some(LinkedItem { facts, sender: row.sender, sender_id, sender_picture, more, actions })
+    Some(LinkedItem { facts, sender: row.sender, sender_id, sender_picture, more, actions, transfer_cancel_unavailable })
 }
 
 /// An app that asks what the action `edit_message` has as its `confirm`.

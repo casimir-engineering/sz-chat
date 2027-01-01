@@ -27,7 +27,7 @@ const CHECK_EVERY: Duration = Duration::from_millis(100);
 // The first Android and Mac versions that carry this library. A friend's app looks for an update when it reads a higher
 // number than its own, at most once a minute, so the two should become public close together. No URL, credential, contact identifier
 // or device platform is transmitted. Unverified remote numbers are never forwarded.
-const SZCHAT_RELEASE: [u32; 2] = [128, 136];
+const SZCHAT_RELEASE: [u32; 2] = [129, 137];
 
 /// The oldest release of a friend's app that can read what this one sends (the Android number); 0: every one can. Compared
 /// with the number they SAY, `SZCHAT_RELEASE` of their library, which later versions on the same library say too: so it is
