@@ -1,4 +1,4 @@
-name: Windows, upgrade and linked reaction menus
+name: Windows installer trial
 on:
   push:
     branches: [windows-port]
@@ -7,20 +7,47 @@ permissions:
   contents: read
   actions: read
 jobs:
-  upgrade102_linked_reactions:
+  upgrade103:
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
-      - shell: bash
+      - name: Fetch installers
+        shell: pwsh
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 53117887232 -n installer -D out/old
-          gh run download 53141693530 -n installer -D out/release
-          gh run download 53141693530 -n helper -D out/helper
-          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
-      - shell: pwsh
+          $staging = Join-Path $env:RUNNER_TEMP 'szchat-windows-104'
+          try {
+            if (Test-Path -LiteralPath $staging) { throw 'Staging exists' }
+            New-Item -ItemType Directory -Path $staging | Out-Null
+            $log = Join-Path $staging 'fetch.log'
+            gh run download 53141693530 -n installer -D (Join-Path $staging 'old') *> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+            gh run download 53177605535 -n installer -D (Join-Path $staging 'candidate') *>> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+            gh run download 53177605535 -n helper -D (Join-Path $staging 'helper') *>> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+            Write-Host 'Installer fetch passed.'
+          } catch {
+            Write-Host 'Installer fetch failed.'
+            exit 1
+          }
+      - name: Installer trial
+        shell: pwsh
         run: |
-          $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/from102.py out/old/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
+          $staging = Join-Path $env:RUNNER_TEMP 'szchat-windows-104'
+          $log = Join-Path $staging 'trial.log'
+          try {
+            python -E -B -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) and __debug__ else 1)" *> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Python requirements failed' }
+            python -E -B -m pip install --disable-pip-version-check --quiet pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5 *>> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Dependency setup failed' }
+            $trialDir = Join-Path $PWD 'desktop/SZChat/windows/try'
+            python -E -B -X utf8 (Join-Path $trialDir 'from103.py') (Join-Path $staging 'old/SZChat-windows-x64.exe') (Join-Path $staging 'candidate/SZChat-windows-x64.exe') (Join-Path $staging 'helper/szchat-helper.exe') (Join-Path $staging 'work') $trialDir --candidate-sha256 f985b9c955bd166bf57fb731e05a4af6c9abb556f00aa57b87be7934113c4bbf *>> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Trial failed' }
+            Write-Host 'Installer trial passed.'
+          } catch {
+            Write-Host 'Installer trial failed.'
+            exit 1
+          }
