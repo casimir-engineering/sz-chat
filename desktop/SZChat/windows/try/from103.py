@@ -87,37 +87,50 @@ def installed_build(exe):
     return int(result.stdout.strip())
 
 
-def exercise(scope, screen, profile, work, build):
+def exercise(scope, screen, profile, work, build, stages):
+    from _ctypes import COMError
     from PIL import Image, ImageGrab
     from pywinauto import mouse
 
-    title = "Synthetic preview controls"
-    thread = "preview-controls"
+    stage = "B" if build == 103 else "C"
+    stages[0] = stage + "01"
+    title = f"Synthetic preview controls {build}"
+    thread = f"preview-controls-{build}"
+    seed = f"Synthetic chat ready {build}"
     file_name = f"trial-preview-{build}.png"
     message = f"preview-{build}"
     path = work / file_name
     paint = (210, 61, 169)
     Image.new("RGB", (360, 240), paint).save(path)
-    media = replace(scope["Media"].of(path), on_tap=True)
+    media = replace(scope["Media"].of(path, sticker=True), on_tap=True)
     assert media.preview
     app = scope["Connector"].open(work / "demo")
     media_id = app._media(thread, message, media)["id"]
-    app.thread(thread, title=title)
-    # Hold the original by leaving the fetch request pending. The published preview is inline.
-    app.publish(thread, message, thread=title, sender="Synthetic sender", media=media,
+    app.thread(thread, title=title, can_reply=True, features=("photo",))
+    app.publish(thread, "seed", thread=title, sender="Synthetic sender", can_reply=True, text=seed,
                 history=True, message_timestamp_ms=int(time.time() * 1000))
 
     def state():
         return read_row(profile, "SELECT state FROM szp_media WHERE media=? AND part='original'", (media_id,))
 
     def picture():
-        return ui(screen.find, text=f"Picture {file_name}", kind="Button").element_info.rectangle
+        for widget in screen.parts(control_type="Button"):
+            info = widget.element_info
+            try:
+                identifier = (info.automation_id or "").split(".")[-1]
+                if identifier == "messagePicture" and info.name == "Sticker" and widget.is_visible():
+                    rect = info.rectangle
+                    if rect.width() >= 80 and rect.height() >= 55:
+                        return rect
+            except (COMError, KeyError):
+                continue
+        return None
 
     def points(rect):
         center = ((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
-        # Test a large default-scale photo. The 38 px corner disc is inset 5 px.
-        # Relative placement tolerates the desktop's logical-to-physical scale.
-        inset = max(6, round(rect.width() * 0.09))
+        # The fixture is 160 logical pixels wide. The large corner disc's
+        # center is 24 logical pixels from either edge.
+        inset = round(rect.width() * 24 / 160)
         return center, (rect.right - inset, rect.bottom - inset)
 
     def sample(point, radius):
@@ -130,13 +143,22 @@ def exercise(scope, screen, profile, work, build):
     def light_glyph(patch):
         return any(min(pixel) > 222 for pixel in patch.getdata())
 
+    stages[0] = stage + "02"
     ui(screen.chat, title)
+    ui(screen.find, text=seed, seconds=30)
     ui(screen.window).set_focus()
-    rect = picture()
-    center, _ = points(rect)
+    # History deliberately omits inline preview bytes. Publish a new sticker
+    # into the focused chat and leave the original request pending.
+    stages[0] = stage + "03"
+    app.publish(thread, message, thread=title, sender="Synthetic sender", can_reply=True, media=media,
+                message_timestamp_ms=int(time.time() * 1000))
+    stages[0] = stage + "04"
+    rect = until(picture, f"{build}: visible sticker button", 20)
     # Wait for the inline picture by sampling away from either possible control.
+    center, _ = points(rect)
     preview_point = ((rect.left + center[0]) // 2, center[1])
     until(lambda: visible_preview(preview_point), f"{build}: visible inline preview", 20)
+    stages[0] = stage + "05"
     assert state() in (None, ("",)), f"{build}: original requested before click"
     waiting_sign = sample(center, 6)
     mouse.click(coords=center)
@@ -146,6 +168,8 @@ def exercise(scope, screen, profile, work, build):
     # for the expected busy rendering before exercising its input target.
     def busy_picture():
         fresh = picture()
+        if fresh is None:
+            return None
         middle, corner = points(fresh)
         if build == 103:
             sign = sample(middle, 6)
@@ -154,9 +178,11 @@ def exercise(scope, screen, profile, work, build):
             ready = visible_preview(middle) and light_glyph(sample(corner, 6))
         return fresh if ready else None
 
+    stages[0] = stage + "06"
     rect = until(busy_picture, f"{build}: busy Cancel position", 15)
     center, corner = points(rect)
     ImageGrab.grab(bbox=(rect.left, rect.top, rect.right, rect.bottom)).save(work / f"busy-{build}.png")
+    stages[0] = stage + "07"
     mouse.click(coords=center)
     if build == 104:
         # A center click must neither cancel nor hide the corner's target.
@@ -165,18 +191,13 @@ def exercise(scope, screen, profile, work, build):
             assert state() == ("wanted",), "104: center click cancelled the original"
             time.sleep(0.15)
         assert busy_picture(), "104: corner Cancel vanished after center click"
+        stages[0] = "C08"
         mouse.click(coords=corner)
     until(lambda: state() == ("",), f"{build}: Cancel cleared the original request", 15)
     print(f"{build}: inline preview visible, Cancel confirmed at {'center' if build == 103 else 'corner'}", flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("old", "new", "helper", "work", "trial_dir"):
-        parser.add_argument(name, type=lambda value: pathlib.Path(value).resolve())
-    parser.add_argument("--candidate-sha256", required=True)
-    args = parser.parse_args()
-
+def trial(args, stages):
     state_dir = pathlib.Path(os.environ["LOCALAPPDATA"]) / "SZChat"
     profile = state_dir / "Friends" / "friends.sqlite"
     exe = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Programs" / "SZ Chat" / "SZ Chat.exe"
@@ -186,6 +207,7 @@ def main():
     assert sha256(args.old) == "6001ee6c99ce69068bee40006b5ed6036aa009e66663c6e56a905480a7795e04"
     assert sha256(args.new) == args.candidate_sha256.lower()
     assert args.helper.is_file()
+    stages[0] = "P02"
     quiet_preferences()
 
     args.work.mkdir(parents=True)
@@ -202,23 +224,29 @@ def main():
     scope = {}
     setup = None
     try:
+        stages[0] = "P03"
         subprocess.run([str(args.old), *flags], check=True, timeout=300)
         assert installed_build(exe) == 103
+        stages[0] = "P04"
         subprocess.Popen([str(exe)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         ui(screen.click, "addFriends", seconds=60)
         original = until(identity, "Windows 103 identity", 90)
+        stages[0] = "P05"
         scope = connect_fixture(args.trial_dir, args.helper, args.work)
-        exercise(scope, screen, profile, args.work, 103)
+        exercise(scope, screen, profile, args.work, 103, stages)
 
+        stages[0] = "P06"
         setup = subprocess.Popen([str(args.new), *flags, "/UPDATE=1"])
         subprocess.run([str(exe), "--quit"], timeout=60)
         assert setup.wait(timeout=300) == 0
         assert installed_build(exe) == 104
         assert sha256(args.helper) == sha256(exe.parent / "szchat-helper.exe")
+        stages[0] = "P07"
         ui(screen.window, 60)
         assert until(identity, "Windows 104 identity") == original
         print("Existing profile retained after 103 → 104 upgrade", flush=True)
-        exercise(scope, screen, profile, args.work, 104)
+        exercise(scope, screen, profile, args.work, 104, stages)
+        stages[0] = "P08"
     finally:
         if setup is not None and setup.poll() is None:
             setup.terminate()
@@ -226,6 +254,21 @@ def main():
         if exe.is_file():
             subprocess.run([str(exe), "--quit"], timeout=60)
         close_fixture(scope)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("old", "new", "helper", "work", "trial_dir"):
+        parser.add_argument(name, type=lambda value: pathlib.Path(value).resolve())
+    parser.add_argument("--candidate-sha256", required=True)
+    parser.add_argument("--failure-code", required=True, type=pathlib.Path)
+    args = parser.parse_args()
+    stages = ["P01"]
+    try:
+        trial(args, stages)
+    except Exception:
+        args.failure_code.write_text(stages[0], encoding="ascii")
+        raise
 
 
 if __name__ == "__main__":
