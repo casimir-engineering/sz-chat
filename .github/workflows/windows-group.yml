@@ -7,8 +7,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  upgrade103:
-    if: github.event.head_commit.message != 'Compile Windows nearby radio fixture'
+  upgrade105:
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
@@ -18,16 +17,24 @@ jobs:
         shell: pwsh
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          $staging = Join-Path $env:RUNNER_TEMP 'szchat-windows-104'
+          $staging = Join-Path $env:RUNNER_TEMP 'szchat-windows-105'
           try {
             if (Test-Path -LiteralPath $staging) { throw 'Staging exists' }
             New-Item -ItemType Directory -Path $staging | Out-Null
             $log = Join-Path $staging 'fetch.log'
-            gh run download 53141693530 -n installer -D (Join-Path $staging 'old') *> $log
+            $runs = @(
+              @{ Id = '53177605535'; Commit = '73298c95a34a96ed7ccb4ec7c50411fb605a5f6a' },
+              @{ Id = '53195028603'; Commit = '6c46ba95c37fcd5f051c946e95be700fd2c19b5f' }
+            )
+            foreach ($run in $runs) {
+              $state = gh run view $run.Id --json headSha,headBranch,event,status,conclusion --jq '[.headSha,.headBranch,.event,.status,.conclusion] | join(" ")' 2>> $log
+              if ($LASTEXITCODE -ne 0 -or $state -cne "$($run.Commit) windows-port push completed success") { throw 'Run verification failed' }
+            }
+            gh run download 53177605535 -n installer -D (Join-Path $staging 'old') *>> $log
             if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
-            gh run download 53177605535 -n installer -D (Join-Path $staging 'candidate') *>> $log
+            gh run download 53195028603 -n installer -D (Join-Path $staging 'candidate') *>> $log
             if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
-            gh run download 53177605535 -n helper -D (Join-Path $staging 'helper') *>> $log
+            gh run download 53195028603 -n helper -D (Join-Path $staging 'helper') *>> $log
             if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
             Write-Host 'Installer fetch passed.'
           } catch {
@@ -37,7 +44,7 @@ jobs:
       - name: Installer trial
         shell: pwsh
         run: |
-          $staging = Join-Path $env:RUNNER_TEMP 'szchat-windows-104'
+          $staging = Join-Path $env:RUNNER_TEMP 'szchat-windows-105'
           $log = Join-Path $staging 'trial.log'
           $marker = Join-Path $staging 'failure-code'
           $failure = 'E01'
@@ -45,77 +52,20 @@ jobs:
             python -E -B -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) and __debug__ else 1)" *> $log
             if ($LASTEXITCODE -ne 0) { throw 'Python requirements failed' }
             $failure = 'E02'
-            python -E -B -m pip install --disable-pip-version-check --quiet pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5 *>> $log
+            python -E -B -m pip install --disable-pip-version-check --quiet pywinauto==0.6.9 pillow==11.3.0 *>> $log
             if ($LASTEXITCODE -ne 0) { throw 'Dependency setup failed' }
             $failure = 'E03'
-            $trialDir = Join-Path $PWD 'desktop/SZChat/windows/try'
-            python -E -B -X utf8 (Join-Path $trialDir 'from103.py') (Join-Path $staging 'old/SZChat-windows-x64.exe') (Join-Path $staging 'candidate/SZChat-windows-x64.exe') (Join-Path $staging 'helper/szchat-helper.exe') (Join-Path $staging 'work') $trialDir --candidate-sha256 f985b9c955bd166bf57fb731e05a4af6c9abb556f00aa57b87be7934113c4bbf --failure-code $marker *>> $log
+            $trial = Join-Path $PWD 'desktop/SZChat/windows/try/from104.py'
+            python -E -B -X utf8 $trial (Join-Path $staging 'old/SZChat-windows-x64.exe') (Join-Path $staging 'candidate/SZChat-windows-x64.exe') (Join-Path $staging 'helper/szchat-helper.exe') (Join-Path $staging 'work') --candidate-sha256 5d4601880f6d12b415a09f78daa49300546c998c8a34787fef80fd8bc3026627 --failure-code $marker *>> $log
             if ($LASTEXITCODE -ne 0) {
-              if ((Test-Path -LiteralPath $marker -PathType Leaf) -and (Get-Item -LiteralPath $marker).Length -eq 12) {
+              if ((Test-Path -LiteralPath $marker -PathType Leaf) -and (Get-Item -LiteralPath $marker).Length -eq 3) {
                 $code = Get-Content -LiteralPath $marker -Raw
-                if ($code -cmatch '\A(?:P0[1-8]|A0[1-5]|B0[1-7]|C0[124-9]|C1[0-4]):[01]{8}\z') { $failure = $code }
+                if ($code -cmatch '\A(?:P0[1-6])\z') { $failure = $code }
               }
               throw 'Trial failed'
             }
             Write-Host 'Installer trial passed.'
           } catch {
             Write-Host "Installer trial failed ($failure)."
-            exit 1
-          }
-  radio_compile:
-    if: github.event.head_commit.message == 'Compile Windows nearby radio fixture'
-    runs-on: windows-2022
-    permissions:
-      contents: read
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { persist-credentials: false }
-      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
-      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
-        with: { version: "6.8.3", arch: win64_msvc2022_64 }
-      - name: Compile and test the transport fixture
-        shell: pwsh
-        run: |
-          $stage = 'C01'
-          $detail = ''
-          try {
-            $scratch = Join-Path $env:RUNNER_TEMP 'szchat-radio-compile'
-            if (Test-Path -LiteralPath $scratch) { throw 'Scratch exists' }
-            New-Item -ItemType Directory -Path $scratch | Out-Null
-            $qtBin = Split-Path -Parent (Get-Command qmake.exe -ErrorAction Stop).Source
-            $qtRoot = Split-Path -Parent $qtBin
-            $log = Join-Path $scratch 'fixture.log'
-            $out = Join-Path $scratch 'build'
-            $env:VSLANG = '1033'
-            $stage = 'C02'
-            cmake -S desktop/SZChat/windows/try/radio-compile -B $out -G Ninja -DCMAKE_BUILD_TYPE=Release "-DQT_FIXTURE_ROOT=$qtRoot" *> $log
-            if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
-            $compiler = Join-Path $PWD 'desktop/SZChat/windows/try/radio-compile/compile.ps1'
-            $builds = [ordered]@{
-              'C03' = 'radio-seam-fake'
-              'C05' = 'radio-pair-fake'
-              'C06' = 'radio-native-sdk'
-              'C07' = 'radio-native-link'
-            }
-            foreach ($build in $builds.GetEnumerator()) {
-              $stage = $build.Key
-              $detail = 'CAPTURE'
-              $reported = & $compiler -BuildDirectory $out -Scratch $scratch -Target $build.Value
-              if ($reported -is [string] -and $reported -ceq 'OK') {
-                $detail = ''
-                continue
-              }
-              $grammar = '\A(?:LAUNCH|CAPTURE|TIMEOUT|EMPTY|NO_CODE|NINJA_TARGET|NINJA|CMAKE|(?:C[1-9][0-9]{3}|D[89][0-9]{3}|LNK[1-4][0-9]{3})(?: (?:NATIVE|NATIVE_H|SEAM|SEAM_H|PAIR_H|CONTRACT|FAKE|PAIR_TEST|LINK_TEST) [1-9][0-9]{0,2})?)\z'
-              if ($reported -is [string] -and $reported -cmatch $grammar) { $detail = $reported }
-              throw 'Compile failed'
-            }
-            $stage = 'C04'
-            ctest --test-dir $out --output-on-failure --no-tests=error *>> $log
-            if ($LASTEXITCODE -ne 0) { throw 'Fake transport checks failed' }
-            Write-Host 'Native compile and fake transport checks passed.'
-          } catch {
-            if ($detail) { $detail = " $detail" }
-            Write-Host "Transport fixture failed ($stage$detail)."
             exit 1
           }
