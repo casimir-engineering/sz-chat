@@ -256,7 +256,7 @@ impl State {
             || self.pulls.current.is_some()
             || self.boost.active()
             || self.calls.using_media()
-            || self.mailbox.outgoing.is_some()
+            || self.mailbox.upload_keeps_awake()
             || self.mailbox.preparing.is_some()
             || self.mailbox.incoming.is_some()
             || self.mailbox.telling_mutes()

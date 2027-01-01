@@ -465,6 +465,12 @@ impl Mailbox {
         self.outgoing.as_ref().is_some_and(|up| up.entry.entry_id == id)
             && (self.preparing.is_some() || self.window.pending.iter().chain(self.requests()).any(is_upload))
     }
+    /// What still needs the app awake on the upload side. An idle upload record keeps its receipt or retry, not a wake.
+    fn upload_keeps_awake(&self) -> bool {
+        self.outgoing.as_ref().is_some_and(|upload| self.uploading(&upload.entry.entry_id))
+            || self.window.pending.iter().chain(self.requests()).any(|request| request["type"] == "mailbox_cancel")
+    }
+
     /// A message waits for the host while a file goes up: it goes first. The file goes on where it was.
     fn message_waits(&self) -> bool {
         self.outgoing.as_ref().is_some_and(|up| up.entry.kind == OutboxKind::Offer)
