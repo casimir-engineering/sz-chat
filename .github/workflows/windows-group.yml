@@ -1,4 +1,4 @@
-name: Windows, upgrade and sync
+name: Windows, upgrade and feedback
 on:
   push:
     branches: [windows-port]
@@ -7,7 +7,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  upgrade99:
+  upgrade100:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -16,10 +16,10 @@ jobs:
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 53114669532 -n installer -D out/release
-          gh run download 53114669532 -n helper -D out/helper
+          gh run download 53116420237 -n installer -D out/release
+          gh run download 53116420237 -n helper -D out/helper
           python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/from99.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
+          python desktop/SZChat/windows/try/from100.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
