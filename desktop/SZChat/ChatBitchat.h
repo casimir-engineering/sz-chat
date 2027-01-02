@@ -36,7 +36,7 @@ public:
 	void reply(const QString &id, bool ok, const QJsonObject &result, const QJsonObject &error);
 	void join(const QString &nickname);
 	void send(const QString &text);
-	void leave();
+	void leave(bool discardHistory = false);
 	bool supported() const { return _capability; }
 	bool foreground() const { return _visible && (!_visibleNow || _visibleNow()); }
 	bool mayRequest() const { return !_radio.mayRequest || _radio.mayRequest(); }

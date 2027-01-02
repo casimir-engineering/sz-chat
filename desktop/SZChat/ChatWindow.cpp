@@ -625,6 +625,7 @@ void ChatWindow::State::stop(QString &subscription) {
 }
 
 void ChatWindow::State::dropDrafts() {
+	discardBitchatDraft(true);
 	saveDrafts();
 	draftAccount.clear();
 	drafts.clear();

@@ -145,8 +145,8 @@ impl State {
         (c.link, c.peer, c.route, c.moved) = (link, peer, route, std::time::Instant::now());
         c.moves += 1;
         c.datagrams = self.sessions.map.get(&link).and_then(|s| s.meta.datagrams.clone());
-        if let Some(media) = c.media.as_mut().filter(|_| route != "bluetooth") {
-            media.leaves_bluetooth();
+        if let Some(media) = &mut c.media {
+            media.switch_bluetooth(route == "bluetooth");
         }
         if c.phase == super::Phase::Active {
             if c.keeps() {

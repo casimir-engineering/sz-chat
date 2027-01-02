@@ -16,8 +16,9 @@ namespace {
 constexpr auto kMinimumPacket = 22;
 constexpr auto kMaximumPacket = 512;
 constexpr auto kMaximumEncoded = 4 * ((kMaximumPacket + 2) / 3);
-constexpr auto kPendingReceive = 8;
-constexpr auto kIncomingPerSecond = 12;
+// Allow one full 16-piece public announce and its following message.
+constexpr auto kPendingReceive = 17;
+constexpr auto kIncomingPerSecond = 17;
 
 bool fits(const QByteArray &data) {
 	return data.size() >= kMinimumPacket && data.size() <= kMaximumPacket;
@@ -204,6 +205,7 @@ void ChatBitchat::finish(QString error) {
 	_changed();
 }
 
-void ChatBitchat::leave() {
+void ChatBitchat::leave(bool discardHistory) {
+	if (discardHistory) _lines.clear();
 	finish();
 }
