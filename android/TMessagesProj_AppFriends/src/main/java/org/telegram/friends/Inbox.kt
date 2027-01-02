@@ -80,7 +80,6 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     val guests = remember(base, appIds) { appIds.associateWith { id -> base?.chatsUnder(id, appIds).orEmpty().filterNotTo(hashSetOf()) { it.startsWith("${appTab(id)}:") } } }
     val needs = remember(data) { NeedsYou.of(data) }
     val links = remember(data) { LinkState.of(data) }
-    val linkTime = rememberLinkClock(links.isNotEmpty())
     val slowLinks = rememberSlowLinks(links)
     var aboutLink by remember { mutableStateOf<String?>(null) }
     var ownCode by remember { mutableStateOf<String?>(null) }
@@ -517,7 +516,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
             aboutLink?.let { id ->
                 val about = linkedApps.firstOrNull { it.id == id }
                 val link = links[id]
-                if (about != null && link != null && needs.none { it.app == id }) LinkSheet(about, about.icon.ifBlank { icons[id].orEmpty() }, link, linkTime) { aboutLink = null }
+                if (about != null && link != null && needs.none { it.app == id }) LinkSheet(about, about.icon.ifBlank { icons[id].orEmpty() }, link) { aboutLink = null }
                 else SideEffect { aboutLink = null }
             }
             Box(Modifier.weight(1f)) {

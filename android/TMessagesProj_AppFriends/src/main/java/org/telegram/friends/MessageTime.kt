@@ -171,6 +171,8 @@ internal class LargeEmoji(val size: Int, val text: String)
 internal fun largeEmoji(raw: String): LargeEmoji? {
     val text = raw.trim()
     if (text.isEmpty() || text.length > 100) return null
+    // Ordinary text cannot be an emoji-only bubble. Avoid splitting it into graphemes.
+    if (!UCharacter.hasBinaryProperty(text.codePointAt(0), UProperty.EMOJI)) return null
     val cuts = BreakIterator.getCharacterInstance().apply { setText(text) }
     val drawn = StringBuilder()
     var count = 0

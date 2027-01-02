@@ -51,8 +51,8 @@ internal class LinkWords(val state: String, val text: String, val more: List<Str
 /** Opened from the dot on the app's tab and from the line above its chats. It follows the state while it is open. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LinkSheet(app: PluginApp, icon: String, link: LinkState, now: Long, close: () -> Unit) {
-    val words = LinkWords.of(link, now, app.name)
+internal fun LinkSheet(app: PluginApp, icon: String, link: LinkState, close: () -> Unit) {
+    val words = LinkWords.of(link, rememberLinkClock(), app.name)
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surface) {

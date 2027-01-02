@@ -46,13 +46,13 @@ internal class LinkState(private val state: String, val since: Long, val checked
     }
 }
 
-/** The time for the dots and lines. It is right in the first picture after the app comes back. */
+/** Read time only in the open sheet and dated outage banners. Link marks follow the library state. */
 @Composable
-internal fun rememberLinkClock(running: Boolean): Long {
+internal fun rememberLinkClock(): Long {
     val owner = LocalLifecycleOwner.current
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(owner, running) {
-        if (running) owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+    LaunchedEffect(owner) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) { now = System.currentTimeMillis(); delay(5_000) }
         }
     }
@@ -116,7 +116,11 @@ internal fun LinkLine(link: LinkState, open: () -> Unit) {
     val text = when (shown) {
         LinkState.Shown.OK -> return
         LinkState.Shown.STARTING -> "Checking the connection. Messages can come a little late."
-        LinkState.Shown.DOWN -> LinkWords.downWords(link)
+        LinkState.Shown.DOWN -> {
+            // A dated banner can change at midnight even if the connection does not.
+            if (link.since > 0) rememberLinkClock()
+            LinkWords.downWords(link)
+        }
     }
     Text(text.asLabel(), Modifier.fillMaxWidth().clickable(onClickLabel = "About the connection", role = Role.Button, onClick = open)
         .padding(horizontal = 16.dp, vertical = 7.dp), fontSize = 13.sp,
