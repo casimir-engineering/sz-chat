@@ -49,9 +49,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.shenzhen.friends.plugin.FriendsHost
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
 
 private const val NICKNAME_BYTES = 32
 private const val MESSAGE_BYTES = 96
@@ -128,9 +126,10 @@ internal class BitchatAccess {
         LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { stop() }
         LifecycleEventEffect(Lifecycle.Event.ON_STOP) { leave() }
         DisposableEffect(owner, profile) { onDispose { leave() } }
-        LaunchedEffect(Unit) {
-            BitchatSession.state.map { it.joinRevision }.distinctUntilChanged().collect { revision ->
-                if (joiningAt?.let { it != revision } == true) joiningAt = null
+        joiningAt?.let { revision ->
+            LaunchedEffect(revision) {
+                BitchatSession.state.first { it.joinRevision != revision }
+                if (joiningAt == revision) joiningAt = null
             }
         }
         return join@ { nickname ->

@@ -24,7 +24,7 @@ internal fun readingEarlier(index: Int, offset: Int, nearEnd: Int) =
 
 // With reverseLayout, stable item keys move the old first item to index 1
 // during measurement. Capture the PREVIOUS position before that happens and
-// opt out of key anchoring for this layout pass only if following the tail.
+// opt out of key anchoring when following the tail or when its row key moved into an album.
 @Composable
 internal fun followMessages(
     list: LazyListState,
@@ -44,11 +44,21 @@ internal fun followMessages(
     val cursor = remember(list) { ChatCursor() }
     // The line above the new messages goes to the top, with a little of what was read before.
     val below = with(density) { (height - 10.dp - NEW_LINE - 64.dp).coerceAtLeast(0.dp).roundToPx() }
-    DisposableEffect(list, newest, sent, highlight) {
-        val target = cursor.move(newest, sent, highlight, away || list.isScrollInProgress, history.any(::isNewLine), quiet)
+    DisposableEffect(list, history, sent, highlight) {
+        val scrolling = list.isScrollInProgress
+        val target = cursor.move(newest, sent, highlight, away || scrolling, cursor.atEntry && history.any(::isNewLine), quiet)
         if (target != null) {
             val index = if (target.isEmpty()) 0 else history.indexOfFirst { row -> row.string("item_id") == target || row.entries("items").any { it.string("item_id") == target } }
             if (index >= 0) list.requestScrollToItem(index, if (target == NEW) -below else 0)
+        } else if (away && !scrolling) {
+            val index = list.firstVisibleItemIndex
+            val key = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key as? String
+            if (key != null && history.getOrNull(index)?.string("item_id") != key) {
+                val moved = rowOf(history, key)
+                // An older photo can become the first in this album and give the row a new key.
+                if (moved >= 0 && history[moved].string("item_id") != key)
+                    list.requestScrollToItem(moved, list.firstVisibleItemScrollOffset)
+            }
         }
         onDispose {}
     }
@@ -59,6 +69,7 @@ internal class ChatCursor {
     private var latest: String? = null
     private var submissions = 0
     private var highlighted = ""
+    val atEntry get() = latest == null
 
     // Empty is the newest item. Null lets stable keys preserve a reader's
     // position. A search result is jumped to once, not on every update.

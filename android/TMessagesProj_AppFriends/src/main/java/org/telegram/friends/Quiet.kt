@@ -57,8 +57,9 @@ internal object Quiet {
     fun setAlways(context: Context, value: Boolean) = prefs(context).edit { putBoolean("always", value) }
 
     /** This phone has an address for pushes, and the library can rest. */
-    fun possible(context: Context): Boolean {
-        if (!PushWake.active(context)) return false
+    fun possible(context: Context) = PushWake.active(context) && helperCanRest(context)
+
+    private fun helperCanRest(context: Context): Boolean {
         val known = FriendsHost.helperCapabilities()
         if (known.isNotEmpty()) (CAPABILITY in known).let {
             if (it != prefs(context).getBoolean("able", false)) prefs(context).edit { putBoolean("able", it) }
@@ -93,7 +94,8 @@ internal object Quiet {
         if (lost(context) || !PushWake.supported(context)) return true
         val prefs = prefs(context)
         // The first request for an address can fail while the phone is only just online.
-        if (PushWake.active(context)) { if (prefs.contains("none")) prefs.edit { remove("none") } }
+        val addressed = PushWake.hasAddress(context)
+        if (addressed) { if (prefs.contains("none")) prefs.edit { remove("none") } }
         else {
             // Never had an address in all this time: known at the first look, also right after an update.
             val installed = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).firstInstallTime }.getOrNull()
@@ -101,7 +103,8 @@ internal object Quiet {
             if (PushWake.missing && !prefs.contains("none")) prefs.edit { putLong("none", now()) }
         }
         if (prefs.contains("none")) return since(prefs.getLong("none", 0)) > MINUTE
-        return possible(context) && !proven(context) && prefs.getInt("asks", 0) >= 3 && since(prefs.getLong("asked", 0)) > MINUTE
+        return addressed && helperCanRest(context) && !proven(context) &&
+            prefs.getInt("asks", 0) >= 3 && since(prefs.getLong("asked", 0)) > MINUTE
     }
 
     /** Messages waited here until the person opened the app, or no push arrives: the settings show what may help. */

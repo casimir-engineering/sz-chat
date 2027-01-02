@@ -42,10 +42,16 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     val paused = !sending && draft.pending.isNotEmpty()
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
-    fun tooLong(draft: Draft) = if (state.has("max_characters"))
-        draft.body.codePointCount(0, draft.body.length) > state.optInt("max_characters")
-        else draft.text.toByteArray().size > state.optInt("max_text_bytes", 32768)
-    val overLimit = remember(field.text) { tooLong(field) }
+    val maxCharacters = state.optInt("max_characters").takeIf { state.has("max_characters") }
+    val maxTextBytes = state.optInt("max_text_bytes", 32768)
+    fun tooLong(draft: Draft): Boolean {
+        if (maxCharacters != null) return draft.body.codePointCount(0, draft.body.length) > maxCharacters
+        val text = draft.text
+        // UTF-8 needs between one and three bytes per UTF-16 code unit, including surrogate pairs.
+        return text.length > maxTextBytes ||
+            (text.length > maxTextBytes / 3 && text.toByteArray().size > maxTextBytes)
+    }
+    val overLimit = remember(field.text, field.body, maxCharacters, maxTextBytes) { tooLong(field) }
     var editor by remember { mutableStateOf<EditText?>(null) }
     // Where the cursor is, or -1 while text is selected.
     var cursor by remember(id) { mutableIntStateOf(-1) }

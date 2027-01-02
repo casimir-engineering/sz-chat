@@ -220,7 +220,10 @@ internal object PushWake {
     }
 
     /** A call reaches this phone even when Android has stopped the app. */
-    fun active(context: Context) = supported(context) && registration(context).run { known && token != null }
+    fun active(context: Context) = supported(context) && hasAddress(context)
+
+    /** Whether an address is recorded, after the caller has checked Play services. */
+    fun hasAddress(context: Context) = registration(context).run { known && token != null }
 
     /** One arrived here, also with an earlier version. */
     fun reached(context: Context) = registration(context).reached

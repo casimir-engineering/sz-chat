@@ -87,26 +87,44 @@ internal fun mosaic(ratios: List<Float>, gap: Float): List<Rect> {
         val each = (high - gap * (shapes.size - 2)) / (shapes.size - 1)
         return listOf(Rect(0f, 0f, wide, high)) + List(shapes.size - 1) { Rect(wide + gap, it * (each + gap), 1f, it * (each + gap) + each) }
     }
-    var best = emptyList<Int>()
+    // Choices that reach the same photo reuse the same three possible row heights.
+    val heights = Array(shapes.size) { from ->
+        FloatArray(minOf(3, shapes.size - from)) { index ->
+            val count = index + 1
+            ((1f - gap * (count - 1)) / shapes.subList(from, from + count).sum()).coerceIn(.24f, .95f)
+        }
+    }
+    val cuts = IntArray(shapes.size)
+    val best = IntArray(shapes.size)
+    var bestCount = 0
     var least = Float.MAX_VALUE
-    fun height(from: Int, count: Int) = ((1f - gap * (count - 1)) / shapes.subList(from, from + count).sum()).coerceIn(.24f, .95f)
-    fun search(from: Int, cuts: List<Int>, high: Float) {
+    fun search(from: Int, depth: Int, high: Float, single: Boolean) {
         if (from == shapes.size) {
-            val far = kotlin.math.abs(high - 1f) + if (cuts.any { it == 1 }) .1f else 0f
-            if (far < least) { least = far; best = cuts }
+            val far = kotlin.math.abs(high - 1f) + if (single) .1f else 0f
+            if (far < least) {
+                least = far
+                cuts.copyInto(best, endIndex = depth)
+                bestCount = depth
+            }
             return
         }
-        for (count in 1..minOf(3, shapes.size - from)) search(from + count, cuts + count, high + height(from, count) + if (from > 0) gap else 0f)
+        for (index in heights[from].indices) {
+            val count = index + 1
+            cuts[depth] = count
+            search(from + count, depth + 1, high + heights[from][index] + if (from > 0) gap else 0f, single || count == 1)
+        }
     }
-    search(0, emptyList(), 0f)
+    search(0, 0, 0f, false)
     val places = mutableListOf<Rect>()
     var top = 0f
-    for (count in best) {
-        val high = height(places.size, count)
+    for (index in 0 until bestCount) {
+        val count = best[index]
+        val high = heights[places.size][count - 1]
         val row = shapes.subList(places.size, places.size + count)
+        val sum = row.sum()
         val room = 1f - gap * (count - 1)
         var left = 0f
-        for (shape in row) { val wide = room * shape / row.sum(); places += Rect(left, top, left + wide, top + high); left += wide + gap }
+        for (shape in row) { val wide = room * shape / sum; places += Rect(left, top, left + wide, top + high); left += wide + gap }
         top += high + gap
     }
     return places
