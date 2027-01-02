@@ -223,7 +223,8 @@ internal object Feedback {
                 Toast.makeText(context, "Sending feedback…", Toast.LENGTH_SHORT).show()
             }
             val error = withContext(Dispatchers.IO) {
-                cleaning?.join()
+                // Only a new screenshot can race the startup JPEG cleanup.
+                if (picture != null) cleaning?.join()
                 submit(context, words, picture, hidden, contact, screen)
             }
             progress.cancel()
