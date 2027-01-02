@@ -28,6 +28,7 @@ import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -62,11 +63,12 @@ private fun <T> fromVideo(path: String, read: MediaMetadataRetriever.() -> T): T
 
 private fun MediaMetadataRetriever.number(key: Int) = extractMetadata(key)?.toIntOrNull() ?: 0
 
-private fun videoSize(path: String) = fromVideo(path) {
+private fun MediaMetadataRetriever.videoDimensions(path: String): MessagePicture {
     val width = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
     val height = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
     require(width > 0 && height > 0)
-    if (number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 != 0) MessagePicture(path, height, width) else MessagePicture(path, width, height)
+    return if (number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 != 0) MessagePicture(path, height, width)
+    else MessagePicture(path, width, height)
 }
 
 // Only the start of the file is read here, so that the bubble has its size from the first frame.
@@ -74,7 +76,7 @@ private fun localPicture(path: String): MessagePicture? {
     val form = formOf(path)
     if (form !in pictureForms && form !in videoForms) return null
     sizes.get(path)?.let { return it }
-    if (form in videoForms) return runCatching { videoSize(path) }.getOrNull()?.also { sizes.put(path, it) }
+    if (form in videoForms) return runCatching { fromVideo(path) { videoDimensions(path) } }.getOrNull()?.also { sizes.put(path, it) }
     return runCatching {
         val file = privateFile(path)
         val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -124,7 +126,9 @@ private suspend fun readPicture(key: PictureKey): ImageBitmap? {
     try {
         val result = runCatching {
             if (formOf(path) in videoForms) return@runCatching fromVideo(path) {
-                checkNotNull(getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, most, most)).asImageBitmap()
+                val image = checkNotNull(getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, most, most)).asImageBitmap()
+                if (sizes.get(path) == null) runCatching { videoDimensions(path) }.getOrNull()?.let { sizes.put(path, it) }
+                image
             }
             val file = privateFile(path)
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
@@ -142,6 +146,33 @@ private suspend fun readPicture(key: PictureKey): ImageBitmap? {
         reading.complete(null)
         synchronized(pictureReads) { pictureReads.remove(key) }
     }
+}
+
+/** A fixed-size preview needs candidate files, with no measurement of their original bounds. */
+internal fun previewPaths(item: JSONObject): List<String> {
+    if (item.string("kind") != "transfer" || isVoice(item)) return emptyList()
+    val file = item.optJSONObject("file")?.string("path").orEmpty()
+    val thumbnail = item.optJSONObject("thumbnail")?.string("path").orEmpty()
+    val original = file.takeIf { formOf(it) in pictureForms || formOf(it) in videoForms }.orEmpty()
+    return listOf(original, thumbnail).filter(String::isNotBlank).distinct()
+}
+
+/** A fixed preview tries its original first. Both candidates share the existing off-thread cache. */
+@Composable
+internal fun rememberFixedPicture(paths: List<String>, most: Int): ImageBitmap? {
+    val keys = remember(paths, most) { paths.map { PictureKey(it, most) } }
+    val picture = remember(keys) { mutableStateOf(keys.firstNotNullOfOrNull(pictures::get)) }
+    LaunchedEffect(keys) {
+        val first = keys.firstOrNull() ?: return@LaunchedEffect
+        picture.value = pictures.get(first)
+            ?: withContext(Dispatchers.IO) {
+                keys.firstNotNullOfOrNull {
+                    ensureActive()
+                    readPicture(it)
+                }
+            }
+    }
+    return picture.value
 }
 
 /** Hold the thumbnail independently while the original is loading or could not be decoded. */

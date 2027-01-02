@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.zIndex
 import org.json.JSONObject
 
@@ -91,21 +92,17 @@ internal fun BackCapsule(says: String, back: () -> Unit) = Capsule {
 internal fun ChatHeader(title: String, subtitle: String = "", back: () -> Unit, route: Connection? = null, onTitleClick: (() -> Unit)? = null,
                         face: (@Composable () -> Unit)? = null, status: (@Composable RowScope.() -> Unit)? = null,
                         actions: @Composable RowScope.() -> Unit = {}) {
-    // Reclaim spacing for the name on compact portrait widths.
-    val compact = LocalConfiguration.current.screenWidthDp < 400
-    ChatBar(gap = if (compact) 4.dp else Sizes.capsuleGap) {
+    // Give the title more room without taking it back at a width boundary.
+    val room = ((LocalConfiguration.current.screenWidthDp - 400) / 32f).coerceIn(0f, 1f)
+    ChatBar(gap = lerp(4.dp, Sizes.capsuleGap, room)) {
         BackCapsule("Back", back)
         // As wide as there is room, and not as its words: the name stays where it is when the line below it changes.
         Capsule(Modifier.weight(1f)) {
             Row(Modifier.fillMaxSize().then(if (onTitleClick == null) Modifier
                 else Modifier.clickable(onClickLabel = "Conversation details and actions", onClick = onTitleClick))
-                .padding(start = if (face == null) 14.dp else 2.dp, end = if (compact) 4.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                .padding(start = if (face == null) 14.dp else 2.dp, end = lerp(4.dp, 10.dp, room)), verticalAlignment = Alignment.CenterVertically) {
                 face?.invoke()
-                val faceGap = when {
-                    face == null -> 0.dp
-                    compact -> 6.dp
-                    else -> Sizes.headerTextStart - Sizes.headerPicture
-                }
+                val faceGap = if (face == null) 0.dp else lerp(6.dp, Sizes.headerTextStart - Sizes.headerPicture, room)
                 Column(Modifier.weight(1f).padding(start = faceGap)) {
                     Text(title.legible(), color = Tones.barTitle.now, style = Texts.headerTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         autoSize = smallerIfLong(Texts.headerTitle.fontSize))

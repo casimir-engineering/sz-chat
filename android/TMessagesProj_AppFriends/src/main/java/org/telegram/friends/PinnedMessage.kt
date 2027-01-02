@@ -254,11 +254,11 @@ internal fun rememberPins(account: String, chat: String): ChatPins {
 }
 
 /** What the line says. [at]: its place among all [of] them, the oldest being 0. */
-private data class PinnedView(val mark: PinnedMark, val words: String, val picture: String, val at: Int, val of: Int)
+private data class PinnedView(val mark: PinnedMark, val words: String, val pictures: List<String>, val at: Int, val of: Int)
 
 private val gaps = Regex("\\s+")
 
-private fun wordsOf(item: JSONObject): String {
+private fun wordsOf(item: JSONObject, hasPreview: Boolean): String {
     val coming = coming(item)
     val inYours = if (item.optJSONObject("translation")?.optBoolean("uncertain") == true) "" else translated(item)
     val said = inYours.ifBlank {
@@ -274,7 +274,7 @@ private fun wordsOf(item: JSONObject): String {
             coming != null -> if (coming.string("kind") == "video") "Video" else "Photo"
             item.string("kind") != "transfer" -> "Message"
             isVoice(item) -> "Voice message"
-            messagePicture(item) != null && isPhotoOrVideo(item) -> if (isVideo(item)) "Video" else "Photo"
+            hasPreview && isPhotoOrVideo(item) -> if (isVideo(item)) "Video" else "Photo"
             else -> mediaName(item).ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }.ifBlank { "File" }
         }
     }
@@ -309,9 +309,9 @@ internal fun PinnedLine(pins: ChatPins, rows: List<JSONObject>?, jump: (String) 
         .sortedBy { (mark, item) -> item.optLong("sent_ms").takeIf { it > 0 } ?: mark.at }
     val at = lines.indexOfFirst { it.first.id == pins.shown }.takeIf { it >= 0 } ?: lines.lastIndex
     val now = lines.getOrNull(at)?.let { (mark, item) ->
-        val words = remember(item) { wordsOf(item) }
-        val picture = remember(item) { messagePicture(item)?.path.orEmpty() }
-        PinnedView(mark, words, picture, at, lines.size)
+        val pictures = remember(item) { previewPaths(item) }
+        val words = remember(item, pictures) { wordsOf(item, pictures.isNotEmpty()) }
+        PinnedView(mark, words, pictures, at, lines.size)
     }
     // Still drawn while the line goes away.
     var last by remember(pins) { mutableStateOf(now) }
@@ -345,8 +345,8 @@ private fun PinnedBar(view: PinnedView, unpin: () -> Unit, open: () -> Unit) {
                         (slideOutVertically(tween(Motion.SWITCH_MS)) { -side * it / 2 } + fadeOut(tween(Motion.SWITCH_MS)))
                 }, label = "Pinned message", contentKey = { it.mark.id }) { one ->
                     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
-                        if (one.picture.isNotEmpty()) Box(Modifier.size(34.dp).clip(RoundedCornerShape(4.dp)).background(colors.onSurface.copy(alpha = .08f))) {
-                            rememberPicture(one.picture, 160)?.let { Image(it, null, Modifier.fillMaxSize(), ContentScale.Crop) }
+                        if (one.pictures.isNotEmpty()) Box(Modifier.size(34.dp).clip(RoundedCornerShape(4.dp)).background(colors.onSurface.copy(alpha = .08f))) {
+                            rememberFixedPicture(one.pictures, 160)?.let { Image(it, null, Modifier.fillMaxSize(), ContentScale.Crop) }
                         }
                         Column(Modifier.weight(1f)) {
                             Text(if (one.at == one.of - 1) "Pinned message" else "Pinned message #${one.at + 1}".asLabel(), color = Tones.heading.now,

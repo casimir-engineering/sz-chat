@@ -20,7 +20,10 @@ import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -31,6 +34,8 @@ import java.io.FileNotFoundException
 private val saving = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
 private const val UNKNOWN = "application/octet-stream"
+
+internal val LocalGalleryRouteActive = staticCompositionLocalOf<() -> Boolean> { { true } }
 
 /** A file of a chat, with the name that it has there. [path]: as the library gave it. */
 internal class ChatFile(val file: File, val name: String, val path: String = file.path) {
@@ -52,6 +57,9 @@ internal fun rememberFileActions(forward: ((Forwarded) -> Unit)? = null, failed:
     val files = remember(context) { FileActions(context, scope, placing) }
     files.failed = failed
     files.forward = forward
+    files.galleryRouteActive = LocalGalleryRouteActive.current
+    val galleryActive = files.galleryRouteActive()
+    LaunchedEffect(files, galleryActive) { if (!galleryActive) files.cancelGalleryOpen() }
     val place = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { answer ->
         files.placed(answer.data?.data.takeIf { answer.resultCode == Activity.RESULT_OK })
     }
@@ -63,6 +71,7 @@ internal fun rememberFileActions(forward: ((Forwarded) -> Unit)? = null, failed:
 internal class FileActions(private val context: Context, private val scope: CoroutineScope, private val placing: MutableState<String?>) {
     var failed: (String) -> Unit = {}
     var forward: ((Forwarded) -> Unit)? = null
+    var galleryRouteActive: () -> Boolean = { true }
     var pick: (Intent) -> Unit = {}
     /** Makes a sticker of the picture of a message, where it can be one. */
     var sticker: (JSONObject) -> (() -> Unit)? = { null }
@@ -70,6 +79,7 @@ internal class FileActions(private val context: Context, private val scope: Coro
     /** Photos and videos over the whole screen, each with its message, and the first one to show. */
     private data class Viewing(val pages: List<Pair<JSONObject, ViewerPage>>, val first: Int, val bubble: BubblePicture? = null)
     private var viewing by mutableStateOf<Viewing?>(null)
+    private var openingGallery: Job? = null
     private var homeless by mutableStateOf<ChatFile?>(null)
 
     /** The file, if the library showed it in a chat. */
@@ -94,19 +104,46 @@ internal class FileActions(private val context: Context, private val scope: Coro
         }
     }
 
+    fun cancelGalleryOpen() { openingGallery?.cancel() }
+
     /** As a tap on the message does. [among]: the messages of the chat, oldest first, for the next and previous photo. */
     fun open(item: JSONObject, among: List<JSONObject> = listOf(item), bubble: BubblePicture? = null) {
+        if (!galleryRouteActive()) return
+        cancelGalleryOpen()
+        val connection = FriendsHost.connectionGeneration.value
+        val profile = FriendsHost.listProfile.value
         val found = find(item) ?: return
         if (!found.seen) return if (found.inApp) shown = found else elsewhere(found)
-        fun page(message: JSONObject, file: ChatFile) = message to ViewerPage(file.file, file.name, messagePicture(message)?.takeIf { it.path.isNotBlank() })
-        val key = item.string("item_id")
-        val pages = among.mapNotNull { message ->
-            if (message.string("item_id") == key) page(item, found)
-            else if (!hasFile(message) || isVoice(message) || isSticker(message)) null
-            else find(message) { }?.takeIf(ChatFile::seen)?.let { page(message, it) }
+
+        openingGallery = scope.launch {
+            try {
+                val (gallery, unavailable) = withContext(Dispatchers.IO) {
+                    fun page(message: JSONObject, file: ChatFile) = message to ViewerPage(
+                        file.file, file.name, messagePicture(message)?.takeIf { it.path.isNotBlank() },
+                    )
+                    val key = item.string("item_id")
+                    val selected = page(item, found)
+                    val pages = among.mapNotNull { message ->
+                        ensureActive()
+                        if (message.string("item_id") == key) selected
+                        else if (!hasFile(message) || isVoice(message) || isSticker(message)) null
+                        else find(message) { }?.takeIf(ChatFile::seen)?.let { page(message, it) }
+                    }
+                    var unavailable: String? = null
+                    val current = find(item) { unavailable = it }
+                    if (current?.file != found.file) return@withContext null to (unavailable ?: "This file can’t be opened.")
+                    val at = pages.indexOfFirst { it.first === item }
+                    val gallery = if (at < 0) Viewing(listOf(selected), 0, bubble) else Viewing(pages, at, bubble)
+                    gallery to null
+                }
+                if (!galleryRouteActive() || connection != FriendsHost.connectionGeneration.value ||
+                    profile != FriendsHost.listProfile.value) return@launch
+                if (gallery != null && FriendsHost.wasOffered(found.path)) viewing = gallery
+                else failed(unavailable ?: "Open the chat again to use this file.")
+            } finally {
+                if (openingGallery === coroutineContext.job) openingGallery = null
+            }
         }
-        val at = pages.indexOfFirst { it.first === item }
-        viewing = if (at < 0) Viewing(listOf(page(item, found)), 0, bubble) else Viewing(pages, at, bubble)
     }
 
     /** What a tap on a message with a file does. Null: nothing, as for a sticker, or nothing of it can be shown yet. */
@@ -116,9 +153,12 @@ internal class FileActions(private val context: Context, private val scope: Coro
         // The file isn't here, only the small picture that came with it.
         val small = messagePicture(item)?.path?.takeIf { it.isNotBlank() } ?: return null
         return {
-            val file = runCatching { privateFile(small) }.getOrNull()
-            if (file == null) failed("This picture is no longer on this phone.")
-            else viewing = Viewing(listOf(item to ViewerPage(file, mediaName(item).ifBlank { file.name })), 0)
+            if (galleryRouteActive()) {
+                cancelGalleryOpen()
+                val file = runCatching { privateFile(small) }.getOrNull()
+                if (file == null) failed("This picture is no longer on this phone.")
+                else viewing = Viewing(listOf(item to ViewerPage(file, mediaName(item).ifBlank { file.name })), 0)
+            }
         }
     }
 

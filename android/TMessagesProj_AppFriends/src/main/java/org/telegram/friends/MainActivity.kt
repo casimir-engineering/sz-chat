@@ -761,6 +761,7 @@ private fun MessengerScreens() {
             }, "Navigation", { if (it.tab == null) it else MainTab.CHATS }, chatSlide = { from, to, back ->
                 if (back) from.isChat && !to.isChat else to.isChat && !from.isChat
             }) { place ->
+                CompositionLocalProvider(LocalGalleryRouteActive provides { page == place.page && !AppLock.locked }) {
                 // An open chat goes to the edges of the screen, all other pages keep clear of them.
                 Box(if (place.isChat) Modifier else Modifier.safeDrawingPadding()) {
                 MainTabs(place.tab, unread, list?.optJSONObject("footer")?.optJSONObject("avatar"), {
@@ -956,6 +957,7 @@ private fun MessengerScreens() {
                         }
                     }
                 } } }
+                }
             }
             Box(Modifier.safeDrawingPadding()) { FeedbackEdge(if (inCall) "Call" else page.label) }
         }

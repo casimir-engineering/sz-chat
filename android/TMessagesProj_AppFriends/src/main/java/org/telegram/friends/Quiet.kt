@@ -190,8 +190,12 @@ internal object Quiet {
         since(maxOf(getLong("came", 0), getLong("asked", 0))) > 3 * 60 * MINUTE }
 
     // Its number is a new one with every connection, so another Wi-Fi counts too.
-    fun network(context: Context) =
-        "${vpn(context)} ${context.getSystemService(ConnectivityManager::class.java)?.activeNetwork?.networkHandle}"
+    fun network(context: Context): String {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return "null null"
+        val route = manager.activeNetwork
+        val vpn = route?.let(manager::getNetworkCapabilities).vpnForInternet()
+        return "$vpn ${route?.networkHandle}"
+    }
 
     /** Time to try whether pushes get through: another way to the Internet, or none came for hours. */
     fun tries(context: Context) = !testing && !always(context) && vpn(context) != null && !(prefs(context).run {
@@ -347,19 +351,20 @@ internal object Quiet {
     fun online(context: Context) = vpn(context) != null
 
     /** With a VPN or without, or null without the Internet. */
+    private fun NetworkCapabilities?.vpnForInternet(): Boolean? =
+        this?.takeIf { it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) }
+            ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+
     private fun vpn(context: Context): Boolean? {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
-        val network = manager.getNetworkCapabilities(manager.activeNetwork) ?: return null
-        if (!network.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return null
-        return network.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        return manager.activeNetwork?.let(manager::getNetworkCapabilities).vpnForInternet()
     }
 
     /** At rest: look again once a VPN goes or comes, or the Internet is back. */
     fun watch(context: Context) {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
         val route = manager.activeNetwork
-        val vpn = manager.getNetworkCapabilities(route)?.takeIf { it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) }
-            ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        val vpn = route?.let(manager::getNetworkCapabilities).vpnForInternet()
         Errand.whenNetworkTurns(context, vpn, "$vpn ${route?.networkHandle}")
     }
 
