@@ -222,6 +222,9 @@ internal object BackgroundCalls {
     fun matches(token: String): Boolean =
         token == this.token && key != null && client?.call?.key == key
 
+    fun presentCallFailure(owner: DirectCalls, call: CallKey, reason: String): Boolean =
+        client === owner && resumed.any { it is IncomingCallActivity && it.presentFailure(owner, call, reason) }
+
     fun missed(call: DirectCall) {
         CallHistory.missed(call)
         if (::app.isInitialized && key == call.key) {

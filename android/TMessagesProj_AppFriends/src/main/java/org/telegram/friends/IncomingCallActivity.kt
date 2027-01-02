@@ -8,31 +8,52 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.currentStateAsState
 
 // Only the call lives in this task. Never put the inbox over the keyguard.
 class IncomingCallActivity : ComponentActivity() {
     private var token by mutableStateOf("")
     private var answer by mutableStateOf(false)
     private var locked by mutableStateOf(true)
+    private var openedClient: DirectCalls? = null
+    private var openedCall: CallKey? = null
+    private var failure by mutableStateOf<String?>(null)
+
+    internal fun presentFailure(client: DirectCalls, call: CallKey, reason: String): Boolean {
+        if (client !== openedClient || call != openedCall || isFinishing ||
+            lifecycle.currentState != Lifecycle.State.RESUMED || !hasWindowFocus() ||
+            locked || screenLocked() || AppLock.check()) return false
+        failure = reason
+        return true
+    }
 
     private fun receive(request: Intent): Boolean {
         val id = request.getStringExtra(IncomingNotifications.TOKEN) ?: return false
         val action = request.action
         if ((action != IncomingNotifications.VIEW && action != IncomingNotifications.ANSWER) ||
             !BackgroundCalls.matches(id)) return false
+        val client = BackgroundCalls.client ?: return false
+        val call = client.call ?: return false
         if (token != id) answer = false
         token = id
-        if (action == IncomingNotifications.ANSWER && BackgroundCalls.client?.call?.phase == Phase.Incoming) {
+        openedClient = client
+        openedCall = call.key
+        failure = null
+        if (action == IncomingNotifications.ANSWER && call.phase == Phase.Incoming) {
             answer = true
         }
         updateLockScreen()
-        setTurnScreenOn(locked && BackgroundCalls.client?.call?.phase == Phase.Incoming)
+        setTurnScreenOn(locked && call.phase == Phase.Incoming)
         return true
     }
 
-    private fun updateLockScreen() {
-        locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false ||
+    private fun screenLocked() =
+        getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false ||
             getSystemService(PowerManager::class.java)?.isInteractive != true
+
+    private fun updateLockScreen() {
+        locked = screenLocked()
         setShowWhenLocked(locked)
     }
 
@@ -45,7 +66,12 @@ class IncomingCallActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val client = BackgroundCalls.client
-            if (client?.call == null || !BackgroundCalls.matches(token)) {
+            val state by lifecycle.currentStateAsState()
+            val reason = failure
+            if (reason != null && client === openedClient && client?.call == null &&
+                state == Lifecycle.State.RESUMED && !locked && !AppLock.locked) {
+                TelegramTheme { CallErrorDialog(reason, ::finishAndRemoveTask) }
+            } else if (client?.call == null || !BackgroundCalls.matches(token)) {
                 SideEffect { if (!isFinishing) finishAndRemoveTask() }
             } else key(token) {
                 TelegramTheme {
@@ -77,6 +103,7 @@ class IncomingCallActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        failure = null
         BackgroundCalls.setForeground(this, false)
         super.onPause()
     }

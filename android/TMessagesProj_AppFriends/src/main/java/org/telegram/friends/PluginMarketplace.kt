@@ -111,7 +111,7 @@ internal fun PluginDetail(plugin: BundledPlugin, marketplace: PluginMarketplace,
         }
         SettingsNote(BITCHAT_PUBLIC_NOTICE)
         SettingsNote("bitchat uses its own nickname and keeps your SZ Chat account separate.")
-        SettingsNote("Open the bitchat tab and tap Join to start. Help people nearby has its own settings.")
+        SettingsNote("Once enabled, go to Chats, scroll the top tabs to bitchat, and tap Join to connect. Help people nearby is a separate relay setting.")
         SettingsNote(BITCHAT_FOREGROUND_NOTICE)
         SettingsCard {
             val action = when {

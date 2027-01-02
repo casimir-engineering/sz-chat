@@ -169,8 +169,13 @@ internal class DirectCalls(
         val last = call
         reset()
         if (last != null) hangUp(last.key, unanswered = last.phase == Phase.Incoming && !declined)
-        error = reason
+        reportEnd(last, reason)
         BackgroundCalls.refresh()
+    }
+
+    private fun reportEnd(last: DirectCall?, reason: String?) {
+        error = if (reason != null && last?.phase == Phase.Active &&
+            BackgroundCalls.presentCallFailure(this, last.key, reason)) null else reason
     }
 
     fun shutdown() {
@@ -284,7 +289,7 @@ internal class DirectCalls(
             if (before?.phase == Phase.Incoming && reason in setOf("answered_elsewhere", "declined_elsewhere"))
                 CallHistory.elsewhere(before.key.id, taken = reason == "answered_elsewhere")
             else missed?.let(BackgroundCalls::missed)
-            endedBeforeAnswer(before, reason)?.let { error = it }
+            endedBeforeAnswer(before, reason)?.let { reportEnd(before, it) }
             return
         }
         // A caller can cancel while Android is asking for permission and a

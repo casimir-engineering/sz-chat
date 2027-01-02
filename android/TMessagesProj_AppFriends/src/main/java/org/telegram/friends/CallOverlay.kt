@@ -98,13 +98,18 @@ internal fun CallOverlay(ready: Boolean, account: String) {
             (state == Lifecycle.State.RESUMED || client.video?.prompt == true)) {
             CallScreen(client, authorize)
         }
-        client.error?.let { reason ->
-            AlertDialog(onDismissRequest = { client.error = null },
-                title = { Text("Voice call") },
-                text = { Text(reason) },
-                confirmButton = { TextButton(onClick = { client.error = null }) { Text("OK") } })
+        if (state == Lifecycle.State.RESUMED && !AppLock.locked) {
+            client.error?.let { CallErrorDialog(it) { client.error = null } }
         }
     }
+}
+
+@Composable
+internal fun CallErrorDialog(reason: String, dismiss: () -> Unit) {
+    AlertDialog(onDismissRequest = dismiss,
+        title = { Text("Voice call") },
+        text = { Text(reason) },
+        confirmButton = { TextButton(onClick = dismiss) { Text("OK") } })
 }
 
 @Composable

@@ -108,6 +108,7 @@ internal class HistorySearch(val scope: HistoryScope, val extended: Boolean, pri
     var revision by mutableIntStateOf(0)
         private set
     private var advance = false
+    private var lastJumpedHit: String? = null
     private var restoreThrough = 0
     var focusOnOpen by mutableStateOf(true)
         private set
@@ -149,7 +150,16 @@ internal class HistorySearch(val scope: HistoryScope, val extended: Boolean, pri
         if (position !in hits.indices) return
         index = position
         list = false
-        jump(hits[position].string("message_id"))
+        val hit = hits[position].string("message_id")
+        lastJumpedHit = hit
+        jump(hit)
+    }
+
+    fun leaveResultsList() {
+        list = false
+        if (scope.global) return
+        val hit = hits.getOrNull(index)?.string("message_id") ?: return
+        if (hit != lastJumpedHit) select(index)
     }
 
     fun more(next: Boolean = false) {
@@ -206,7 +216,7 @@ internal fun rememberHistorySearch(
         if (ready) search.fetch(revision, query)
     }
     BackHandler(active && search.visible) {
-        if (search.list) search.list = false else search.edit(null)
+        if (search.list) search.leaveResultsList() else search.edit(null)
     }
     return search
 }

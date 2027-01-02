@@ -313,8 +313,17 @@ impl State {
             "SELECT EXISTS(SELECT 1 FROM outbox INDEXED BY outbox_waiting_since WHERE state IN (0,1,2))
                  OR EXISTS(SELECT 1 FROM transfers INDEXED BY transfers_incoming_wait
                            WHERE outgoing = 0 AND state IS 4 LIMIT 1)
-                 OR EXISTS(SELECT 1 FROM sync_state WHERE key GLOB 'again/*')"
+                 OR EXISTS(SELECT 1 FROM sync_state INDEXED BY sync_again_asked
+                           WHERE key >= 'again/' AND key < 'again0' AND typeof(value)='integer' AND value=1)"
         ).or_else(|_| {
+            // If the optional Get again index is unavailable, keep the earlier coarse gate.
+            has_work(
+                "SELECT EXISTS(SELECT 1 FROM outbox INDEXED BY outbox_waiting_since WHERE state IN (0,1,2))
+                     OR EXISTS(SELECT 1 FROM transfers INDEXED BY transfers_incoming_wait
+                               WHERE outgoing = 0 AND state IS 4 LIMIT 1)
+                     OR EXISTS(SELECT 1 FROM sync_state WHERE key GLOB 'again/*')"
+            )
+        }).or_else(|_| {
             // The receiving index is optional. Any history with no usable
             // index still takes the old contact walk, with no full table scan.
             has_work(
