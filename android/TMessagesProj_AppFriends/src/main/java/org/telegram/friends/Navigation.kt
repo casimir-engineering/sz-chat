@@ -1,7 +1,9 @@
 package org.telegram.friends
 
+import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -16,13 +18,20 @@ private var changes = 0f
 private val slow = Motion.decelerate(1.5f)
 
 /**
- * How one screen follows another, the same everywhere in the app: the new one comes in a short way from the right, over the
- * old one, which stands still. Going back takes it away again the same way. See [PageChange].
+ * The incoming page slides over the old one. Back takes it away again. See [PageChange].
+ * [chatSide] selects the logical edge for full-width chat slides.
  */
-internal fun screenChange(back: Boolean): ContentTransform {
-    val way = (Motion.pageShift.value * android.content.res.Resources.getSystem().displayMetrics.density).toInt()
+internal fun <S> AnimatedContentTransitionScope<S>.screenChange(back: Boolean, chatSide: Int?): ContentTransform {
     // Each new page lies above all before it, and each one that is gone back to lies below.
     changes++
+    if (chatSide != null) {
+        // Move only the opaque chat surface. The page beneath it stays in place until the slide finishes.
+        return if (back) ContentTransform(EnterTransition.None,
+            slideOutHorizontally(tween(Motion.PAGE_MS, easing = slow)) { chatSide * it }, -changes, null)
+        else ContentTransform(slideInHorizontally(tween(Motion.PAGE_MS, easing = slow)) { chatSide * it },
+            ExitTransition.KeepUntilTransitionsFinished, changes, null)
+    }
+    val way = (Motion.pageShift.value * android.content.res.Resources.getSystem().displayMetrics.density).toInt()
     return if (back) ContentTransform(EnterTransition.None,
         slideOutHorizontally(tween(Motion.PAGE_MS, easing = slow)) { way } + fadeOut(tween(Motion.PAGE_MS, easing = slow)), -changes, null)
     else ContentTransform(slideInHorizontally(tween(Motion.PAGE_MS, easing = slow)) { way } + fadeIn(tween(Motion.PAGE_MS, easing = slow)),

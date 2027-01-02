@@ -35,7 +35,8 @@ internal fun ChatPage(over: OverChat, content: @Composable ColumnScope.() -> Uni
     Box(Modifier.fillMaxSize().chatBackground()) {
         ChatPattern()
         ClockOnPhoto(over)
-        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), content = content)
+        // safeDrawing includes the animated IME inset as well as system bars and the cutout.
+        Column(Modifier.fillMaxSize().safeDrawingPadding(), content = content)
     }
 }
 

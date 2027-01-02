@@ -35,6 +35,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -139,11 +140,17 @@ internal fun Switch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, mod
 
 /** One page after another: the new one comes in over the old one, and going back takes it away again. Two with the same [key] are one page. */
 @Composable
-internal fun <S> PageChange(target: S, back: (from: S, to: S) -> Boolean, label: String, key: (S) -> Any? = { it }, page: @Composable (S) -> Unit) =
-    AnimatedContent(target, transitionSpec = { screenChange(back(initialState, targetState)) }, label = label, contentKey = key) { shown ->
+internal fun <S> PageChange(target: S, back: (from: S, to: S) -> Boolean, label: String, key: (S) -> Any? = { it },
+                            chatSlide: ((from: S, to: S, back: Boolean) -> Boolean)? = null, page: @Composable (S) -> Unit) {
+    val chatSide = if (chatSlide != null && LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
+    AnimatedContent(target, transitionSpec = {
+        val returning = back(initialState, targetState)
+        screenChange(returning, chatSide.takeIf { chatSlide?.invoke(initialState, targetState, returning) == true })
+    }, label = label, contentKey = key) { shown ->
         // Nothing of the page below may show through.
         Surface(Modifier.fillMaxSize()) { page(shown) }
     }
+}
 
 /** A line between the messages: a date, or what happened. On a pill that lets the background of the chat through. */
 @Composable

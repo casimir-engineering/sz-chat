@@ -133,6 +133,8 @@ private fun groupPlace(group: Page.Group) = "group:${group.account}:${group.id}:
 
 /** What is on screen: a page, and over Chats the folder that is open or the archive. */
 private data class Shown(val page: Page, val over: String?) {
+    val isChat get() = page is Page.Chat || page is Page.Group
+
     /** The entry of the bottom bar that this page belongs to. */
     val tab get() = when (page) {
         Page.Chats -> MainTab.CHATS.takeIf { over == null }
@@ -731,9 +733,11 @@ private fun MessengerScreens() {
                     (to == (from as? Page.Assistant)?.from) ||
                     (to == (from as? Page.Translation)?.from) ||
                     (from != Page.Chats && to == Page.Settings)
-            }, "Navigation", { if (it.tab == null) it else MainTab.CHATS }) { place ->
+            }, "Navigation", { if (it.tab == null) it else MainTab.CHATS }, chatSlide = { from, to, back ->
+                if (back) from.isChat && !to.isChat else to.isChat && !from.isChat
+            }) { place ->
                 // An open chat goes to the edges of the screen, all other pages keep clear of them.
-                Box(if (place.page is Page.Chat || place.page is Page.Group) Modifier else Modifier.safeDrawingPadding().imePadding()) {
+                Box(if (place.isChat) Modifier else Modifier.safeDrawingPadding().imePadding()) {
                 MainTabs(place.tab, unread, list?.optJSONObject("footer")?.optJSONObject("avatar"), {
                     dismissInput()
                     page = when (it) {

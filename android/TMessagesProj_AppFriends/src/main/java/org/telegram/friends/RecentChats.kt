@@ -18,11 +18,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 
 // UI only. A short tail without actions (but for getting a file), paths of files (but for pictures and voice messages) or contact details paints
 // while the real open_conversation subscription starts. Never persisted.
 internal class RecentChats {
     private var account = ""
+    private var checkedList: WeakReference<JSONObject>? = null
     private data class Tail(val data: JSONObject, val summary: Pair<String, String>)
     private val chats = LinkedHashMap<String, Tail>(8, .75f, true)
     private val revision = MutableStateFlow(0L)
@@ -36,21 +38,32 @@ internal class RecentChats {
     private fun reconcile(ready: Boolean, list: JSONObject?, incoming: String?): JSONObject? {
         val current = if (ready && list?.string("state") != "device_removed")
             list?.optJSONObject("footer")?.string("friends_id").orEmpty() else ""
-        if (current.isBlank() || account != current) chats.clear()
+        if (current.isBlank() || account != current) {
+            chats.clear()
+            checkedList = null
+        }
         account = current
         if (account.isBlank() || (chats.isEmpty() && incoming == null)) return null
+        // The helper publishes a new object for each snapshot. A retained tail was already
+        // checked against this one, and keep() validates any tail it adds before insertion.
+        if (incoming == null && checkedList?.get() === list) return null
         val retained = HashMap<String, JSONObject>(8)
         var match: JSONObject? = null
+        var duplicate = false
         val rows = list?.optJSONArray("rows")
         if (rows != null) for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
             val id = row.string("conversation_id")
             if (id != incoming && !chats.containsKey(id)) continue
             if (!eligible(row)) continue
-            if (id == incoming && match == null) match = row
+            if (id == incoming) {
+                if (match == null) match = row else duplicate = true
+            }
             if (chats.containsKey(id)) retained[id] = row
         }
         chats.entries.removeAll { (id, tail) -> retained[id]?.let(::summary) != tail.summary }
+        if (duplicate) checkedList = null
+        else if (list != null && checkedList?.get() !== list) checkedList = WeakReference(list)
         return match
     }
 
