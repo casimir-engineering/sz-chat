@@ -248,7 +248,12 @@ impl State {
             let tried = tried(&http, answer);
             let _ = input.send(Input::Deferred(Box::new(move |state| state.feedback_posted(&id, tried, unreadable))));
         };
-        std::thread::Builder::new().name("szfriends-feedback".into()).spawn(work).ok();
+        if std::thread::Builder::new().name("szfriends-feedback".into()).spawn(work).is_err() {
+            let rests = self.at_rest();
+            let queue = &mut self.feedback.queue;
+            queue.run = None;
+            queue.pace.failed("", (0, None, false), rests);
+        }
     }
 
     fn feedback_posted(&mut self, id: &str, tried: Tried, unreadable: bool) {

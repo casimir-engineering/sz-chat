@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use szfriends_core::store::{unix_now, Person, Relation};
+use szfriends_core::store::{often::Often, unix_now, Person, Relation};
 use szfriends_core::wire::{status::flag, CloseReason};
 
 use super::State;
@@ -270,12 +270,36 @@ impl State {
         // no call or in-memory request, only persisted work can justify a scan.
         if self.rest.on && !caller_pending && !self.calls.busy()
             && !self.group_files.shared.has_reach() && !self.shares.has_waiting_request()
-            && self.no_persisted_nearby_work()
         {
-            return false;
+            if self.no_persisted_nearby_work() {
+                return false;
+            }
+            if self.receiving_friend_waits() {
+                return true;
+            }
         }
         let people = self.store.people_by_latest_interaction().unwrap_or_default();
         people.iter().any(|p| p.relation == Relation::Friend && self.waits_for(p))
+    }
+
+    /// Find one friend through the small Receiving index and confirm with the ordinary wait predicate.
+    /// An unavailable index or changing candidate leaves the complete contact walk in charge.
+    fn receiving_friend_waits(&self) -> bool {
+        let Ok(conversation) = self.store.connection().often(
+            "SELECT incoming.conversation_id FROM transfers AS incoming INDEXED BY transfers_incoming_wait
+             WHERE incoming.outgoing = 0 AND incoming.state IS 4
+               AND EXISTS(SELECT 1 FROM friends WHERE conversation_id = incoming.conversation_id AND relation = ?1)
+             LIMIT 1",
+            [Relation::Friend as i64],
+            |row| row.get::<_, String>(0),
+        ) else {
+            return false;
+        };
+        self.store
+            .person_with_conversation(&conversation)
+            .ok()
+            .flatten()
+            .is_some_and(|person| person.relation == Relation::Friend && self.waits_for(&person))
     }
 
     fn no_persisted_nearby_work(&self) -> bool {
