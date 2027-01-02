@@ -522,6 +522,19 @@ impl Store {
     /// Fails every entry still unsent 30 days after it was queued, and returns them.
     pub fn expire_outbox(&mut self, now: f64) -> Result<Vec<OutboxEntry>> {
         let cutoff = now - OUTBOX_EXPIRY_SECONDS;
+        // An empty sweep needs no writer lock or store-generation change.
+        if !self.in_batch()
+            && matches!(
+                self.conn.often(
+                    "SELECT EXISTS(SELECT 1 FROM outbox WHERE state IN (0, 1, 2) AND queued_at <= ?1)",
+                    [cutoff],
+                    |row| row.get::<_, bool>(0),
+                ),
+                Ok(false)
+            )
+        {
+            return Ok(Vec::new());
+        }
         self.write(|conn| {
             let due = entries(
                 conn,

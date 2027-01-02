@@ -20,6 +20,9 @@ use szfriends_core::sync::Kind;
 pub(in crate::service) mod local;
 
 pub(in crate::service) const CAPABILITY: &str = "chats.linked";
+pub(in crate::service) const QUOTE_ORIGINAL: &str = "chats.quote_original";
+pub(in crate::service) const QUOTE_ORIGINAL_SUPPORTED: bool =
+    cfg!(any(target_os = "android", target_os = "ios", target_os = "windows", target_os = "linux"));
 pub(super) const REQUEST: &str = "request:";
 /// Chats a list shows at first, and with every "earlier".
 const LISTED: usize = 300;
@@ -617,11 +620,34 @@ fn page(state: &State, app: &str, thread: &str, limit: usize, highlight: Option<
         offset = (newer as usize).saturating_sub(PAGE / 2) + limit.saturating_sub(300);
         size = limit.min(300);
     }
-    let mut q = c
-        .prepare_cached(&format!(
+    let sql = if place.is_none() {
+        // Bundled SQLite merges these two ordered index ranges with the page limit on each arm.
+        #[cfg(not(target_os = "ios"))]
+        let page = "page AS (
+            SELECT seq,ts FROM szp_items INDEXED BY szp_recent WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0
+            UNION ALL
+            SELECT seq,ts FROM szp_items INDEXED BY szp_recent WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1
+            ORDER BY ts DESC,seq DESC LIMIT ?3
+        )";
+        // With system SQLite, bound the input of each arm explicitly.
+        #[cfg(target_os = "ios")]
+        let page = "recent AS (
+            SELECT seq,ts FROM (SELECT seq,ts FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0
+                ORDER BY ts DESC,seq DESC LIMIT ?3)
+            UNION ALL
+            SELECT seq,ts FROM (SELECT seq,ts FROM szp_items WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1
+                ORDER BY ts DESC,seq DESC LIMIT ?3)
+        ), page AS (SELECT seq FROM recent ORDER BY ts DESC,seq DESC LIMIT ?3)";
+        format!(
+            "WITH {page} {ROW} WHERE i.seq IN (SELECT seq FROM page)
+            ORDER BY i.ts DESC,i.seq DESC LIMIT ?3 OFFSET ?4"
+        )
+    } else {
+        format!(
             "{ROW} WHERE i.app=?1 AND i.thread=?2 AND i.kind=i.outgoing ORDER BY i.ts DESC,i.seq DESC LIMIT ?3 OFFSET ?4"
-        ))
-        .map_err(internal)?;
+        )
+    };
+    let mut q = c.prepare_cached(&sql).map_err(internal)?;
     let mut rows: Vec<Row> = q
         .query_map(params![app, thread, (size + 1) as i64, offset as i64], row)
         .map_err(internal)?
@@ -2066,7 +2092,14 @@ fn search(state: &State, client: u64, req: &Value, only: Option<(&App, &str)>) -
         apps.retain(|app| !without_ai(c, &format!("{REF}{}:", app.facts.id)));
     }
     let one_chat = only.map(|(app, thread)| format!("{REF}{}:{thread}", app.facts.id));
-    let again = state.translated_items(client, one_chat.as_deref(), &words);
+    // A quote without a known target is compared with the original words in this chat.
+    let quote_original = QUOTE_ORIGINAL_SUPPORTED && only.is_some()
+        && req["quote_original"] == true && req["assistant"] != true;
+    let again = if quote_original {
+        HashMap::new()
+    } else {
+        state.translated_items(client, one_chat.as_deref(), &words)
+    };
     // A card's title and a file's name are looked at below: this SQLite reads no JSON.
     let has_word = "(instr(lower(i.body),?)>0 OR instr(i.extra,'\"card\":{')>0
         OR (instr(i.extra,'\"media\":{')>0 AND instr(lower(i.extra),?)>0))";
@@ -2131,7 +2164,12 @@ fn search(state: &State, client: u64, req: &Value, only: Option<(&App, &str)>) -
             words: words.iter().map(|w| (*w).to_owned()).collect(),
         });
     }
-    Ok(builder.linked_results(&hits, more, unix_now()))
+    let mut results = builder.linked_results(&hits, more, unix_now());
+    if quote_original && more {
+        // Projection can omit a hit whose only match was in its quoted prefix.
+        results["next_offset"] = json!(offset + limit);
+    }
+    Ok(results)
 }
 
 /// What a new message says to someone who is not looking.
