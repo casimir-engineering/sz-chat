@@ -304,6 +304,17 @@ pub fn states_with_prefix(conn: &Connection, prefix: &str) -> Result<Vec<(String
     })
 }
 
+/// Keys for active Get again requests. Terminal states stay in the store.
+pub(crate) fn asked_again_keys(conn: &Connection) -> Result<Vec<String>> {
+    super::memo::kept(conn, "asked_again_keys", &[], || {
+        let mut statement = conn.prepare_cached(
+            "SELECT key FROM sync_state WHERE key >= 'again/' AND key < 'again0' AND typeof(value)='integer' AND value=1 ORDER BY key",
+        )?;
+        let rows = statement.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })
+}
+
 pub fn set_state(conn: &Connection, key: &str, value: Value) -> Result<()> {
     if value == Value::Null {
         conn.execute("DELETE FROM sync_state WHERE key = ?1", [key])?;

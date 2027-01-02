@@ -158,22 +158,22 @@ impl State {
         self.shares_tick();
         let now = Instant::now();
         let retry = self.pulls.next_try().is_some_and(|at| at <= now);
-        let parts = self.idle_parts();
+        let parts = self.idle_parts(None);
         self.idle.tick(parts, now);
-        let pulls = self.pulls.current.is_some() || retry || self.gates.pulls.due(self.idle_inputs(), PULLS_AGAIN, now);
+        let pulls = self.pulls.current.is_some() || retry || self.gates.pulls.due(self.idle_inputs(Some(parts[1])), PULLS_AGAIN, now);
         if pulls {
             self.reconsider_pulls();
-            self.gates.pulls.ran(self.idle_inputs(), now);
+            self.gates.pulls.ran(self.idle_inputs(None), now);
         }
         self.serving_tick();
         self.group_pulls_tick();
         self.join_tick(unix_now());
         self.end_mutes();
         self.sync_tick(unix_now());
-        let online = self.gates.reach_online.due(self.idle_inputs(), REACH_ONLINE_AGAIN, now);
+        let online = self.gates.reach_online.due(self.idle_inputs(None), REACH_ONLINE_AGAIN, now);
         if online {
             self.reach_online();
-            self.gates.reach_online.ran(self.idle_inputs(), now);
+            self.gates.reach_online.ran(self.idle_inputs(None), now);
         }
         self.idle.ran(pulls, online);
         #[cfg(feature = "online")]
@@ -207,35 +207,40 @@ impl State {
 
     /// What reaching friends online and starting pulls decide from: the store, the sessions and what each carries,
     /// the host connection, the people nearby, and whether mobile data may be used.
-    fn idle_inputs(&self) -> u64 {
+    fn idle_inputs(&self, sessions: Option<u64>) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.idle_parts().hash(&mut hasher);
+        self.idle_parts(sessions).hash(&mut hasher);
         hasher.finish()
     }
 
     /// `idle_inputs`' parts, each hashed alone (`idle_report::INPUTS` names them).
-    fn idle_parts(&self) -> [u64; 5] {
+    fn idle_parts(&self, sessions: Option<u64>) -> [u64; 5] {
         use std::hash::{Hash, Hasher};
         let one = |value: &dyn Fn(&mut std::collections::hash_map::DefaultHasher)| {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             value(&mut hasher);
             hasher.finish()
         };
-        let mut sessions: Vec<_> = self
-            .sessions
-            .map
-            .iter()
-            .map(|(id, s)| {
-                let channel = &s.channel;
-                let flags = (s.meta.live, s.meta.superseded, s.meta.adopted, channel.is_established());
-                (*id, flags, channel.is_closed(), channel.initiator_route() as u8, channel.all_routes())
-            })
-            .collect();
-        sessions.sort_unstable();
+        // The diagnostic tick cannot change the session map. Reuse its fingerprint for the pull gate,
+        // while still reading the store generation again since another connection can change it.
+        let sessions = sessions.unwrap_or_else(|| {
+            let mut sessions: Vec<_> = self
+                .sessions
+                .map
+                .iter()
+                .map(|(id, s)| {
+                    let channel = &s.channel;
+                    let flags = (s.meta.live, s.meta.superseded, s.meta.adopted, channel.is_established());
+                    (*id, flags, channel.is_closed(), channel.initiator_route() as u8, channel.all_routes())
+                })
+                .collect();
+            sessions.sort_unstable();
+            one(&|h| sessions.hash(h))
+        });
         [
             one(&|h| self.store.version().hash(h)),
-            one(&|h| sessions.hash(h)),
+            sessions,
             one(&|h| self.online.as_ref().map(|o| o.is_available()).hash(h)),
             one(&|h| self.nearby.merger.generation().hash(h)),
             one(&|h| self.mobile_data_off().hash(h)),

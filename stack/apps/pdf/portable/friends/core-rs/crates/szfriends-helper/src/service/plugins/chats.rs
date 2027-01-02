@@ -21,6 +21,8 @@ pub(in crate::service) mod local;
 
 pub(in crate::service) const CAPABILITY: &str = "chats.linked";
 pub(in crate::service) const QUOTE_ORIGINAL: &str = "chats.quote_original";
+pub(in crate::service) const QUOTE_ORIGINAL_SUPPORTED: bool =
+    cfg!(any(target_os = "android", target_os = "ios", target_os = "windows", target_os = "linux"));
 pub(super) const REQUEST: &str = "request:";
 /// Chats a list shows at first, and with every "earlier".
 const LISTED: usize = 300;
@@ -2090,8 +2092,8 @@ fn search(state: &State, client: u64, req: &Value, only: Option<(&App, &str)>) -
         apps.retain(|app| !without_ai(c, &format!("{REF}{}:", app.facts.id)));
     }
     let one_chat = only.map(|(app, thread)| format!("{REF}{}:{thread}", app.facts.id));
-    // An Android quote without a known target is compared with the original words in this chat.
-    let quote_original = cfg!(target_os = "android") && only.is_some()
+    // A quote without a known target is compared with the original words in this chat.
+    let quote_original = QUOTE_ORIGINAL_SUPPORTED && only.is_some()
         && req["quote_original"] == true && req["assistant"] != true;
     let again = if quote_original {
         HashMap::new()
@@ -2162,7 +2164,12 @@ fn search(state: &State, client: u64, req: &Value, only: Option<(&App, &str)>) -
             words: words.iter().map(|w| (*w).to_owned()).collect(),
         });
     }
-    Ok(builder.linked_results(&hits, more, unix_now()))
+    let mut results = builder.linked_results(&hits, more, unix_now());
+    if quote_original && more {
+        // Projection can omit a hit whose only match was in its quoted prefix.
+        results["next_offset"] = json!(offset + limit);
+    }
+    Ok(results)
 }
 
 /// What a new message says to someone who is not looking.

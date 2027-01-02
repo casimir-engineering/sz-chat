@@ -65,9 +65,11 @@ struct Author {
 	QString own; // What the search calls the person.
 	bool mine = false;
 	bool known = false; // False for a name that nobody has in what is loaded.
+	bool linkedGroup = false;
 
 	[[nodiscard]] bool wrote(const QString &writer, bool self) const {
 		if (name.isEmpty()) return true;
+		if (linkedGroup) return mine ? self : !self && writer == name;
 		if (known) return mine ? self : !self && writer == name;
 		return self || writer == name;
 	}
@@ -77,6 +79,7 @@ struct Author {
 
 // Goes to the message that was answered. Other apps may give only its words and who wrote it: then to the one that clearly fits.
 void ChatWindow::State::openQuoted(const QJsonObject &item) {
+	const auto turn = ++quoteTurn;
 	const auto quote = quoted(item, true);
 	const auto go = [=, this](const QString &key) {
 		jumpToMessage({ { u"message_id"_q, key }, { grouped ? u"group_id"_q : u"conversation_id"_q, id } });
@@ -92,13 +95,15 @@ void ChatWindow::State::openQuoted(const QJsonObject &item) {
 	if (key.isEmpty() || wanted.isEmpty() || at == rows.size()) return lost();
 
 	const auto own = [](const QJsonObject &row) { return str(row, "direction") == u"out"; };
-	const auto writer = [=, other = title->text()](const QJsonObject &row) {
+	const auto linked = linkedChat();
+	const auto linkedGroup = linked && flag(conversation, "group");
+	const auto writer = [linkedGroup, other = title->text()](const QJsonObject &row) {
 		const auto sender = str(row, "sender");
-		return sender.isEmpty() ? other : sender;
+		return sender.isEmpty() && !linkedGroup ? other : sender;
 	};
-	auto author = Author{ quote.sender.trimmed(), u"You"_q };
+	auto author = Author{ .name = quote.sender.trimmed(), .own = u"You"_q, .linkedGroup = linkedGroup };
 	if (!author.name.isEmpty()) {
-		const auto somebody = author.name != author.own && (author.name == title->text()
+		const auto somebody = author.name != author.own && ((!linkedGroup && author.name == title->text())
 			|| std::any_of(rows.cbegin(), rows.cend(), [&](const QJsonObject &row) { return !own(row) && str(row, "sender") == author.name; }));
 		// Another answer to one of the person’s own messages tells their name over there.
 		author.mine = author.name == author.own || std::any_of(rows.cbegin(), rows.cend(), [&](const QJsonObject &row) {
@@ -108,9 +113,21 @@ void ChatWindow::State::openQuoted(const QJsonObject &item) {
 				&& std::any_of(rows.cbegin(), rows.cend(), [&](const QJsonObject &one) { return itemKey(one) == target && own(one); });
 		});
 		author.known = author.mine != somebody;
+		if (linkedGroup) {
+			// Reject an ambiguous self label. A named self alias can still match loaded outgoing rows.
+			if (author.name == author.own || (author.mine && somebody)) return lost();
+			auto members = QSet<QString>();
+			for (const auto &row : rows) {
+				if (str(row, "direction") != u"in" || str(row, "sender") != author.name) continue;
+				const auto member = str(row, "sender_id");
+				if (!member.isEmpty()) members.insert(member);
+				if (members.size() > 1) return lost();
+			}
+		}
 	}
 
 	const auto sent = rows[at][u"sent_ms"].toInteger();
+	const auto earlier = flag(conversation, "has_earlier");
 	if (const auto kind = named(quote.text); kind != Wordless::None) {
 		auto seen = 0;
 		auto fits = QStringList();
@@ -126,25 +143,52 @@ void ChatWindow::State::openQuoted(const QJsonObject &item) {
 			if (author.wrote(writer(row), own(row)) && (kindOf(row) == kind || oneLine(quoted(row, true).body) == wanted)) fits.append(itemKey(row));
 		}
 		// There may be another one that isn’t loaded.
-		const auto all = ended || seen == kBefore || !flag(conversation, "has_earlier");
+		const auto all = ended || seen == kBefore || !earlier;
 		return all && fits.size() == 1 ? go(fits.front()) : lost();
 	}
+
+	// A complete loaded prefix can prove a single original match without search or translation.
+	if (linked && !earlier) {
+		auto fit = QString();
+		for (auto i = qsizetype(0); i < at; ++i) {
+			const auto &row = rows[i];
+			const auto kind = str(row, "kind");
+			if (kind != u"message" && kind != u"transfer") continue;
+			if (!author.wrote(writer(row), own(row))) continue;
+			auto original = str(obj(row, "card"), "title");
+			if (original.isEmpty()) original = quoted(row, true).body;
+			if (original.isEmpty() && kind == u"transfer") original = str(obj(row, "file"), "name");
+			if (!same(oneLine(original), wanted)) continue;
+			const auto found = itemKey(row);
+			if (found.isEmpty() || (!fit.isEmpty() && fit != found)) return lost();
+			fit = found;
+		}
+		return fit.isEmpty() ? lost() : go(fit);
+	}
+	// Historical search must compare original words. A display label alone cannot identify an
+	// outgoing linked-group message, so only the complete local prefix can resolve a self alias.
+	if (linked && (!quoteOriginal || (linkedGroup && author.mine))) return lost();
 
 	auto query = uncut(wanted).left(200);
 	if (!query.isEmpty() && query.back().isHighSurrogate()) query.chop(1);
 	if (query.trimmed().isEmpty() || (grouped && !groupSearch) || !online) return lost();
 	struct Search {
-		QSet<QString> before, after;
-		QStringList fits;
+		QHash<QString, QJsonObject> before;
+		QSet<QString> after;
+		QSet<QString> fits;
 		std::function<void(int)> page;
 	};
 	const auto search = std::make_shared<Search>();
-	for (auto i = qsizetype(0); i < rows.size(); ++i) (i < at ? search->before : search->after).insert(itemKey(rows[i]));
+	for (auto i = qsizetype(0); i < rows.size(); ++i) {
+		const auto item = itemKey(rows[i]);
+		if (i < at) search->before.insert(item, rows[i]);
+		else search->after.insert(item);
+	}
 	const auto later = flag(conversation, "has_later");
-	const auto turn = ++quoteTurn;
 	const auto active = chatToken;
 	search->page = [=, this, held = std::weak_ptr(search)](int offset) {
 		auto params = QJsonObject{ { u"query"_q, query }, { u"limit"_q, kPage }, { grouped ? u"group_id"_q : u"conversation_id"_q, id } };
+		if (linked) params.insert(u"quote_original"_q, true);
 		if (offset) params.insert(u"offset"_q, offset);
 		askQuietly(u"search_messages"_q, params, [=, this, search = held.lock()](bool ok, QJsonObject data) {
 			if (!search || turn != quoteTurn || active != chatToken) return;
@@ -157,19 +201,27 @@ void ChatWindow::State::openQuoted(const QJsonObject &item) {
 				if (one.isEmpty() || search->after.contains(one)) continue;
 				const auto then = hit[u"timestamp_ms"].toInteger();
 				if (sent > 0 && then > sent) continue;
-				if (!author.wrote(who, who == author.own) && (author.known || wanted.size() < kLong)) continue;
+				const auto loaded = search->before.constFind(one);
+				const auto authorMatches = linkedGroup && loaded != search->before.cend()
+					? author.wrote(writer(*loaded), own(*loaded)) : author.wrote(who, who == author.own);
+				if (!authorMatches && (author.known || linkedGroup || wanted.size() < kLong)) continue;
 				auto text = QString();
 				for (const auto piece : hit[u"excerpt"].toArray()) text += str(piece.toObject(), "text");
 				if (!same(oneLine(text), wanted)) continue;
 				// It may be newer than the answer, where later messages aren’t loaded and it doesn’t say when it was sent.
 				if (later && !then && !search->before.contains(one)) return lost();
-				search->fits.append(one);
+				search->fits.insert(one);
 			}
-			const auto next = data[u"next_offset"].toInt(offset + int(results.size()));
 			if (search->fits.size() > 1) return lost();
-			if (flag(data, "more")) return next <= offset || next >= kMostHits || !groupSearch ? lost() : search->page(next);
+			if (flag(data, "more")) {
+				// Original lookup can drop every visible hit in this raw page. Only an explicit
+				// helper cursor proves what was consumed, independently of the returned count.
+				const auto next = data[u"next_offset"].toInt(linked ? -1 : offset + int(results.size()));
+				if (next <= offset || next >= kMostHits || !groupSearch || (linked && next != offset + kPage)) return lost();
+				return search->page(next);
+			}
 			if (search->fits.isEmpty()) return lost();
-			go(search->fits.front());
+			go(*search->fits.cbegin());
 		});
 	};
 	search->page(0);

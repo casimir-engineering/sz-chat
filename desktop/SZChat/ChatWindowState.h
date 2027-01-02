@@ -1022,6 +1022,7 @@ private:
 	void tellTyping(const QString &what);
 	void reportSeen();
 	bool groupSearch = false;
+	bool quoteOriginal = false;
 	struct MessageSearch {
 		QLineEdit *field = nullptr;
 		ChatUi::Elided *scope = nullptr;
