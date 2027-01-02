@@ -334,9 +334,8 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 footer = channel?.footer(item, answer),
                                 place = places[item.string("item_id")] ?: Place.ALONE,
                                 onFile = if (data == null) null else files.tap(item) { liveRows.orEmpty() },
-                                openPicture = if (data == null || inAlbum) null else ({ source, fromAction ->
-                                    val among = if (fromAction) data.entries("items") else liveRows.orEmpty()
-                                    files.open(item, among, source)
+                                openPicture = if (data == null || inAlbum) null else ({ source ->
+                                    files.open(item, liveRows.orEmpty(), source)
                                 }),
                                 chat = if (linked) "" else id,
                                 oneTap = linked,
@@ -387,7 +386,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                         command != null && needsConfirmation(action) ->
                                             pending = PendingAction(item.string("item_id"), command, action.optJSONObject("confirm"))
                                         action.string("action") in setOf("open", "open_file") ->
-                                            files.open(item, data?.entries("items").orEmpty())
+                                            files.open(item, liveRows.orEmpty())
                                         else -> advancedItem = item.string("item_id")
                                     }
                                 },

@@ -202,8 +202,8 @@ internal fun SharedMedia(chat: String, title: String, first: SharedKind, ready: 
             else pending = PendingAction(item.string("item_id"), command, action.optJSONObject("confirm"))
         }
     }
-    fun open(item: JSONObject) {
-        if (hasFile(item)) files.open(item, current.entries.map { it.item }.asReversed())
+    fun open(item: JSONObject, source: SharedList) {
+        if (hasFile(item)) files.open(item, source.entries.map { it.item }.asReversed())
         else fetch(item)?.invoke() ?: showInChat(item.string("item_id"))
     }
     link?.let { (address, server) -> DoubtfulLink(address, server) { link = null } }
@@ -235,7 +235,7 @@ internal fun SharedMedia(chat: String, title: String, first: SharedKind, ready: 
                 horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 for ((day, group) in days) {
                     item(key = "day:$day", span = { GridItemSpan(maxLineSpan) }) { SharedDay(day) }
-                    items(group, key = { it.key }) { entry -> SharedPicture(entry.item, { files.choices(entry.item) }, { open(entry.item) }) { showInChat(entry.item.string("item_id")) } }
+                    items(group, key = { it.key }) { entry -> SharedPicture(entry.item, { files.choices(entry.item) }, { open(entry.item, list) }) { showInChat(entry.item.string("item_id")) } }
                 }
                 // Without a key: it is there first, and the list would stay with it at the bottom when the rest comes.
                 item(span = { GridItemSpan(maxLineSpan) }) { end() }
@@ -256,7 +256,7 @@ internal fun SharedMedia(chat: String, title: String, first: SharedKind, ready: 
                                     VoiceContent(item, false, oneTap(item), fetch(item))
                                 }
                             }
-                            else -> SharedFile(item, line, { files.choices(item) }, { open(item) }, inChat)
+                            else -> SharedFile(item, line, { files.choices(item) }, { open(item, list) }, inChat)
                         }
                     }
                 }

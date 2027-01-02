@@ -148,10 +148,17 @@ object FriendsHost : SZFriends.Listener {
     data class ListProfile(val account: String, val generation: Long)
     private val _listProfile = MutableStateFlow<ListProfile?>(null)
     val listProfile: StateFlow<ListProfile?> = _listProfile.asStateFlow()
+    private var profileList: JSONObject? = null
+
+    /** Whether a collected inbox belongs to the current helper connection. */
+    fun isCurrentList(profile: ListProfile, snapshot: JSONObject?): Boolean = synchronized(lock) {
+        snapshot != null && snapshot === profileList && profile == _listProfile.value
+    }
 
     // Called under lock while routing the current host list subscription.
     private fun updateListProfile(frame: JSONObject) {
-        val account = frame.optJSONObject("data")?.optJSONObject("footer")?.opt("friends_id") as? String
+        profileList = frame.optJSONObject("data")
+        val account = profileList?.optJSONObject("footer")?.opt("friends_id") as? String
         _listProfile.value = account?.takeIf { it.isNotBlank() }?.let { ListProfile(it, _connectionGeneration.value) }
     }
 
@@ -299,6 +306,7 @@ object FriendsHost : SZFriends.Listener {
         synchronized(lock) {
             unavailable = true
             linkState = "unavailable"
+            profileList = null
             _listProfile.value = null
             _connectionGeneration.value++
         }
@@ -334,6 +342,7 @@ object FriendsHost : SZFriends.Listener {
 
     /** The connection closed or a new one opened: subscriptions are void and waiting intents answer as lost. */
     private fun connectionLost() {
+        profileList = null
         _listProfile.value = null
         _connectionGeneration.value++
         _ready.value = false

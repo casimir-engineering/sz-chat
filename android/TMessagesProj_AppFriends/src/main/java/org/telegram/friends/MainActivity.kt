@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.shenzhen.friends.home.FriendsHome
 import app.shenzhen.friends.plugin.*
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.conflate
 import org.json.JSONObject
@@ -146,6 +147,8 @@ private data class Shown(val page: Page, val over: String?) {
         else -> null
     }
 }
+
+private class PendingAppConnection(val source: String)
 
 private sealed interface Page {
     data object Chats : Page
@@ -345,11 +348,14 @@ private fun MessengerScreens() {
     var scanning by remember { mutableStateOf(false) }
     var scanned by remember(account) { mutableStateOf<String?>(null) }
     var scannedId by remember(account) { mutableStateOf<String?>(null) }
-    var connecting by remember(account) { mutableStateOf<String?>(null) }
+    var connecting by remember(account) { mutableStateOf<PendingAppConnection?>(null) }
     val scan = remember { { scanning = true } }
     var found by remember(account) { mutableStateOf<JSONObject?>(null) }
     val looks = rememberCoroutineScope()
+    var contactScan by remember(account) { mutableStateOf<Job?>(null) }
+    DisposableEffect(account) { onDispose { contactScan?.cancel() } }
     fun use(code: Scanned) {
+        contactScan?.cancel()
         val friend = readScan(code.text) as? Scan.Friend
         fun add(id: String) {
             scannedId = id
@@ -357,7 +363,7 @@ private fun MessengerScreens() {
         }
         if (friend == null) scanned = code.text
         else if (!canCompare()) add(friend.id)
-        else looks.launch {
+        else contactScan = looks.launch {
             val said = scanContact(code)
             val chat = said?.string("conversation_id").orEmpty()
             when (said?.string("result")) {
@@ -369,8 +375,10 @@ private fun MessengerScreens() {
     }
     found?.let { ScanOutcome(it) { found = null } }
     if (scanning) FriendsScanner(onCancel = { scanning = false }, anyCode = true) {
-        scanning = false
-        use(it)
+        if (scanning) {
+            scanning = false
+            use(it)
+        }
     }
     val openedLink by ScanLinks.opened.collectAsState()
     LaunchedEffect(openedLink, account) {
@@ -385,16 +393,30 @@ private fun MessengerScreens() {
         val channel = remember(text) { readScan(text) as? Scan.Channel }
         if (channel != null && (!ready || list == null || feedback)) {
             ReadChannel(channel.name, text, feedback, channels, {
+                if (scanned == text) {
+                    scanned = null
+                    page = if (it == null) Page.Chats else Page.Chat(it)
+                }
+            }) { if (scanned == text) scanned = null }
+        } else ScannedCode(text, ready, plugins, { source ->
+            if (scanned == text) {
                 scanned = null
-                page = if (it == null) Page.Chats else Page.Chat(it)
-            }) { scanned = null }
-        } else ScannedCode(text, ready, plugins, { scanned = null; connecting = it }) { scanned = null }
+                connecting = PendingAppConnection(source)
+            }
+        }) { if (scanned == text) scanned = null }
     }
-    connecting?.let { source ->
-        AppConnection(source, plugins, scan, { connecting = null; folders.openApp(it); page = Page.Chats }) { connecting = null }
+    connecting?.let { pending ->
+        AppConnection(pending.source, plugins, scan, { appId ->
+            if (connecting === pending) {
+                connecting = null
+                folders.openApp(appId)
+                page = Page.Chats
+            }
+        }) { if (connecting === pending) connecting = null }
     }
     val linkedPluginPeers = remember(plugins.apps, plugins.connections) { plugins.carrierPeers }
-    val visibleList = remember(list, linkedPluginPeers) { shownChats(list, linkedPluginPeers) }
+    val routeSnapshot = list
+    val visibleList = remember(routeSnapshot, linkedPluginPeers) { shownChats(routeSnapshot, linkedPluginPeers) }
     val carriers = when {
         // After a failed first load, nothing is known yet.
         plugins.loaded && (plugins.failure == null || plugins.apps.isNotEmpty()) &&
@@ -517,11 +539,24 @@ private fun MessengerScreens() {
     // The tab that Contacts opens with, when something led to it.
     var contactsTab by remember(account) { mutableStateOf<String?>(null) }
     LaunchedEffect(page) { if (page != Page.Contacts) contactsTab = null }
+    // The animated outgoing page still owns its focused EditText during
+    // the slide. Dismiss it on navigation, never on a message submission.
+    val activity = androidx.activity.compose.LocalActivity.current
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val dismissInput = {
+        focus.clearFocus(force = true)
+        activity?.window?.let { window ->
+            androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+        }
+    }
     val target by MessageNotifications.target.collectAsState()
-    LaunchedEffect(target, ready, list, groupList?.data, plugins.loaded, plugins.connectionsLoaded) {
+    LaunchedEffect(target, ready, listProfile, routeSnapshot, visibleList, groupList?.data, groupList?.failure, plugins.apps,
+        plugins.loaded, plugins.connectionsLoaded) {
         val route = target ?: return@LaunchedEffect
-        if (!ready || account.isBlank() || (supportsPlugins && !plugins.loaded) ||
-            (appChats && !plugins.connectionsLoaded)) return@LaunchedEffect
+        val routeProfile = listProfile ?: return@LaunchedEffect
+        if (!ready || account.isBlank() || routeProfile.account != account || !FriendsHost.isCurrentList(routeProfile, routeSnapshot) ||
+            (supportsPlugins && !plugins.loaded) || (appChats && !plugins.connectionsLoaded)) return@LaunchedEffect
         val direct = visibleList?.entries("rows")?.firstOrNull {
             route == noticeTag(account, it.string("conversation_id"))
         }
@@ -546,6 +581,14 @@ private fun MessengerScreens() {
             else -> Page.Chats
         }
         discardSearchReturn()
+        dismissInput()
+        scanning = false
+        scanned = null
+        scannedId = null
+        connecting = null
+        contactScan?.cancel()
+        contactScan = null
+        found = null
         preview = null
         MessageNotifications.target.compareAndSet(route, null)
     }
@@ -593,17 +636,6 @@ private fun MessengerScreens() {
             }
             discardSearchReturn()
             FriendsHost.pendingOpen.compareAndSet(it, null)
-        }
-    }
-    // The animated outgoing page still owns its focused EditText during
-    // the slide. Dismiss it on navigation, never on a message submission.
-    val activity = androidx.activity.compose.LocalActivity.current
-    val focus = androidx.compose.ui.platform.LocalFocusManager.current
-    val dismissInput = {
-        focus.clearFocus(force = true)
-        activity?.window?.let { window ->
-            androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-                .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
         }
     }
     val home = {
@@ -810,7 +842,7 @@ private fun MessengerScreens() {
                                 }
                             },
                             { page = Page.FriendsSee(current) }, { page = Page.Notifications },
-                            { connecting = it }, info@ { ref ->
+                            { connecting = PendingAppConnection(it) }, info@ { ref ->
                                 if (!inboxRowsActive()) return@info
                                 val id = ref.substringAfter(':')
                                 page = when {
