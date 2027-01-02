@@ -974,7 +974,6 @@ private:
 	ChatUi::Elided *selfName = nullptr;
 	ChatUi::Elided *selfId = nullptr;
 	QWidget *mainMenu = nullptr;
-	QAbstractButton *menuApps = nullptr;
 	QAbstractButton *nightLine = nullptr;
 	std::function<void()> openMenu, closeMenu;
 	QPushButton *menuButton = nullptr;

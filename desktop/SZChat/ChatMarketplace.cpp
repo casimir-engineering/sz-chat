@@ -180,6 +180,19 @@ void ChatWindow::State::openMarketplace(QWidget *parent) {
 	entries->addWidget(entry);
 	const auto status = label({}, u"meta"_q, true);
 	entries->addWidget(status);
+	if (online && !plugin.apps.isEmpty()) {
+		const auto linked = button(tr("Linked apps"), u"marketplaceLinkedApps"_q);
+		entries->addWidget(linked);
+		connect(linked, &QPushButton::clicked, popup, [this, popup, settings = QPointer<QWidget>(parent)] {
+			connect(popup, &QObject::destroyed, this, [this, settings] {
+				if (!settings || dialog.data() != settings.data()) return;
+				for (const auto &entry : settingsTable()) {
+					if (entry.place == SettingsPlace::Apps && entry.at.isEmpty()) return openSetting(entry);
+				}
+			}, Qt::QueuedConnection);
+			popup->accept();
+		});
+	}
 	entries->addStretch();
 	const auto detail = panel();
 	views->addWidget(detail);

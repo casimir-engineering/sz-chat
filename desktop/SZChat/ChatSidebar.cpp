@@ -60,7 +60,6 @@ void ChatWindow::State::refreshList() {
 	addCount->move(st::button - addCount->width(), 0);
 	addCount->setVisible(requests);
 	createButton->setEnabled(online && groups);
-	menuApps->setVisible(online && !plugin.apps.isEmpty());
 	updateTabs();
 	folderButton->setText(tabApp().isEmpty() ? tr("Folders") : tr("New folder"));
 	folderButton->setVisible(supportsFolders && (nestedFolders || tabApp().isEmpty() || !sourceApp().isEmpty()));
