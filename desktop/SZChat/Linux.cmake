@@ -3,7 +3,7 @@ include(FetchContent)
 find_package(PkgConfig REQUIRED)
 
 # This Linux preview is installed manually and has its own build number.
-set(SZCHAT_BUILD 103)
+set(SZCHAT_BUILD 104)
 
 # Reads and writes QR codes, the same as on Windows.
 set(ZXING_READERS ON CACHE BOOL "" FORCE)

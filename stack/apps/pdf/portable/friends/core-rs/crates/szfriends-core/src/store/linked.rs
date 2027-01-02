@@ -198,11 +198,29 @@ pub(crate) fn note_mute_end(conn: &Connection, name: &str, end: &[u8]) -> super:
 /// Chats whose time is over are heard again. Every device of the person's says so with the same mark, next after the
 /// mute's own: whatever they said later stands, and older devices hear it too. Whether there was one.
 pub fn end_mutes(conn: &Connection) -> super::Result<bool> {
+    // Keep the active deadlines until the store changes. Expired or superseded
+    // end records remain available to sync without being re-read on every tick.
+    let (earliest, active) = super::memo::kept(conn, "active_mute_ends", &[], || {
+        let mut active = Vec::new();
+        for (name, value) in states_with_prefix(conn, MUTE_END)? {
+            let Value::Blob(end) = value else { continue };
+            let name = name.replacen(MUTE_END, MUTE, 1);
+            let Value::Integer(at) = super::sync_log::state(conn, &name)? else { continue };
+            if at & 1 == 1 && mark_time(&end) == at {
+                let until = mark_time(end.get(8..).unwrap_or_default());
+                active.push((name, at, until));
+            }
+        }
+        let earliest = active.iter().map(|(_, _, until)| *until).min();
+        Ok((earliest, std::sync::Arc::new(active)))
+    })?;
+    if earliest.is_none_or(|until| until > now_ms()) {
+        return Ok(false);
+    }
     let mut ended = false;
-    for (name, end) in mute_ends(conn) {
-        let name = name.replacen(MUTE_END, MUTE, 1);
-        if said_end(conn, &name).is_some_and(|until| until <= now_ms()) {
-            ended |= mark_read(conn, &name, mark_time(&end) + 1)?;
+    for (name, at, until) in active.iter() {
+        if *until <= now_ms() {
+            ended |= mark_read(conn, name, *at + 1)?;
         }
     }
     Ok(ended)
