@@ -96,7 +96,9 @@ bool ChatWindow::State::bitchatForeground() const {
 
 void ChatWindow::State::refreshBitchatContext() {
 	if (bitchat) {
-		bitchat->setContext(bitchatCapability && online && obj(inbox, "removed").isEmpty(), bitchatForeground());
+		bitchat->setContext(
+			bitchatCapability && online && !account.isEmpty() && obj(inbox, "removed").isEmpty(),
+			bitchatForeground());
 	}
 }
 
@@ -125,8 +127,9 @@ void ChatWindow::State::renderBitchat() {
 	bitchatSend->setEnabled(joined && bitchat->peers() && !bitchat->sending() && ChatBitchat::valid(bitchatDraft->toPlainText(), 96, true));
 	const auto &lines = bitchat->lines();
 	bitchatHistory->setVisible(supported || !lines.isEmpty());
-	if (lines.isEmpty() || lines.last().id == lastBitchatLine) return;
-	lastBitchatLine = lines.last().id;
+	const auto last = lines.isEmpty() ? QString() : lines.last().id;
+	if (last == lastBitchatLine) return;
+	lastBitchatLine = last;
 	const auto bar = bitchatHistory->verticalScrollBar();
 	const auto scroll = bar->value();
 	const auto atEnd = scroll == bar->maximum();
@@ -139,10 +142,17 @@ void ChatWindow::State::renderBitchat() {
 	else bar->setValue(scroll);
 }
 
+void ChatWindow::State::discardBitchatDraft(bool accountChanged) {
+	bitchat->leave(accountChanged);
+	bitchatDraft->clear();
+	if (accountChanged) bitchatNickname->setText({});
+}
+
 void ChatWindow::State::setBitchatInstalled(bool installed) {
 	if (bitchatInstalled == installed) return;
 	bitchatInstalled = installed;
 	bitchatWasInstalled = true;
+	if (!installed) discardBitchatDraft();
 	QSettings().setValue(kBitchatPreference, installed ? u"enabled"_q : u"disabled"_q);
 	if (!installed && pages->currentWidget() == bitchatPage) chooseFolder();
 	else updateTabs();

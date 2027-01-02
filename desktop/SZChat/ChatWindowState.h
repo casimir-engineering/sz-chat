@@ -236,6 +236,7 @@ private:
 	bool bitchatForeground() const;
 	void refreshBitchatContext();
 	void renderBitchat();
+	void discardBitchatDraft(bool accountChanged = false);
 	void openMarketplace(QWidget *parent);
 	void setBitchatInstalled(bool installed);
 	static constexpr auto kBitchatTab = QLatin1StringView("plugin:bitchat");

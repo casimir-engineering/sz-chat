@@ -411,7 +411,8 @@ private:
 		if (!link->ready) {
 			// Some peripherals notify their announcement while the CCCD result
 			// is still returning. Preserve that order until subscription succeeds.
-			if (link->early.size() == 4) return drop(id);
+			// Allow one full 16-piece public announce and its following message.
+			if (link->early.size() >= 17) return drop(id);
 			link->early.push_back(std::move(packet));
 		} else if (const auto receive = _session.receive) {
 			receive(std::move(packet));
