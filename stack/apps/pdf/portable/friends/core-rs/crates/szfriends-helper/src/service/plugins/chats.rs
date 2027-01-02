@@ -371,6 +371,18 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
                 _ if facts.cancelled => Shown::Cancelled,
                 Some(OutboxState::Delivered) => Shown::Delivered,
                 Some(OutboxState::Failed) => Shown::Failed,
+                _ if row.result.is_empty() && row.twin.is_empty() && row.withdrawal.is_none()
+                    && (facts.transfer_state == Some(Shown::Declined)
+                        || facts.transfer_state == Some(Shown::Failed)
+                            && facts.failure_reason.as_deref() == Some(szfriends_core::presentation::failure::SOURCE_MISSING))
+                    && file["id"].as_str().is_some_and(|id| {
+                        state.store.mailbox_may_hold_file(id).is_ok_and(|committed| !committed)
+                    }) =>
+                {
+                    // These byte-transfer outcomes are already known locally, before a connector reply.
+                    facts.outbox_state = Some(OutboxState::Failed);
+                    facts.state()
+                }
                 _ => {
                     // The view waits for the linked app even after the underlying byte transfer has ended.
                     let can_cancel_bytes = file["id"].as_str().is_some_and(|id| {
