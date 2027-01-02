@@ -78,7 +78,8 @@ void ChatWindow::State::updateTabs() {
 		if (i==appTabs->count()) appTabs->addTab({});
 		if (appTabs->tabText(i)!=entry.text) appTabs->setTabText(i,entry.text);
 		appTabs->setTabData(i,entry.key);
-		appTabs->setTabIcon(i,entry.source.isEmpty() ? QIcon() : appIcon(entry.source,entry.name,entry.link));
+		appTabs->setTabIcon(i, entry.key == kBitchatTab ? QIcon(QStringLiteral(":/szchat/bitchat.png"))
+			: entry.source.isEmpty() ? QIcon() : appIcon(entry.source,entry.name,entry.link));
 		auto words=QStringList{entry.name}+entry.unread.words();
 		if (!entry.link.isEmpty()) words.append(linkWords(entry.link));
 		appTabs->setAccessibleTabName(i,entry.name.isEmpty() ? QString() : words.join(u", "_q));
