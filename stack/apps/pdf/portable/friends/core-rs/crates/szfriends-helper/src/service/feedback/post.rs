@@ -595,7 +595,12 @@ impl State {
             };
             let _ = input.send(Input::Deferred(Box::new(back)));
         };
-        std::thread::Builder::new().name("szfriends-feedback".into()).spawn(work).ok();
+        if std::thread::Builder::new().name("szfriends-feedback".into()).spawn(work).is_err() {
+            let rests = self.at_rest();
+            let posts = &mut self.feedback.channels[at].posts;
+            posts.run = None;
+            posts.pace.failed("", (0, None, false), rests);
+        }
     }
 
     fn post_answered(&mut self, at: usize, id: &str, tried: Tried, unreadable: bool) {

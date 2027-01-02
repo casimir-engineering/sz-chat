@@ -440,6 +440,7 @@ impl State {
             return;
         }
         let mut asked = HashSet::new();
+        let mut refill = HashSet::new();
         // One flush for what goes again, before any of it does.
         let _ = self.store.begin_batch();
         for (head, wire) in due {
@@ -460,9 +461,14 @@ impl State {
             let Some(conv) = s.conversation.clone() else { continue };
             let entry = match self.store.outbox_entry(&token) {
                 Ok(Some(e)) if e.state == OutboxState::Sending && e.conversation_id == conv => e,
-                Ok(_) => {
+                Ok(other) => {
                     s.in_flight.remove(&token);
                     s.expecting.remove(&wire);
+                    // Mailbox or mesh delivery can free the last slot without
+                    // any more direct ACKs to wake the waiting outbox.
+                    if s.meta.more_waits && other.is_some_and(|e| e.state == OutboxState::Delivered && e.conversation_id == conv) {
+                        refill.insert(head);
+                    }
                     continue;
                 }
                 Err(_) => {
@@ -536,7 +542,11 @@ impl State {
             }
             self.sessions.map.get_mut(&head).unwrap().receipts.insert(wire, receipt);
         }
-        self.end_store_batch();
+        if self.end_store_batch() {
+            for head in refill {
+                self.deliver_more(head);
+            }
+        }
     }
 
     /// Every session with `head`'s device that has said nothing for `quiet`, when a session with another device of the

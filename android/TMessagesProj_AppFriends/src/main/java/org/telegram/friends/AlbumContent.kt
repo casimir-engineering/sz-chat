@@ -28,8 +28,9 @@ import org.json.JSONObject
 private const val MOST = 10
 private const val SOON = 60_000L
 
-private fun fits(item: JSONObject, first: Boolean = false) = item.string("kind") == "transfer" && isPhotoOrVideo(item) && !isSticker(item) &&
-    messagePicture(item, thumbnailSizeFirst = true) != null && (first || item.optJSONObject("quote") == null) && item.optJSONObject("done") == null && item.optJSONObject("feedback") == null
+private fun albumCandidate(item: JSONObject, first: Boolean = false) = item.string("kind") == "transfer" &&
+    (first || item.optJSONObject("quote") == null) && item.optJSONObject("done") == null &&
+    item.optJSONObject("feedback") == null && isPhotoOrVideo(item) && !isSticker(item)
 
 /** Whether [newer] goes on with the album that [older] is in. Where the library doesn't say, photos sent within a minute do. */
 private fun together(older: JSONObject, newer: JSONObject): Boolean {
@@ -49,10 +50,14 @@ internal fun withAlbums(history: List<JSONObject>): List<JSONObject> {
     while (at >= 0) {
         val first = history[at--]
         var photos = mutableListOf(first)
-        if (fits(first, true)) while (at >= 0 && photos.size < MOST) {
+        while (at >= 0 && photos.size < MOST) {
             val next = history[at]
-            if (writer(next) != writer(first) || !fits(next) || !together(photos.last(), next) ||
+            if (!albumCandidate(next) || writer(next) != writer(first) || !together(photos.last(), next) ||
                 next.string("caption").isNotBlank() && photos.any { it.string("caption").isNotBlank() }) break
+            // Probe pictures only after the lightweight album checks pass.
+            if (photos.size == 1 && (!albumCandidate(first, first = true) ||
+                    messagePicture(first, thumbnailSizeFirst = true) == null)) break
+            if (messagePicture(next, thumbnailSizeFirst = true) == null) break
             photos += next
             at--
         }
