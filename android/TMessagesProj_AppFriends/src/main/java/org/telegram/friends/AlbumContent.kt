@@ -192,7 +192,6 @@ internal fun PlaceToGet(item: JSONObject, doubleTap: (() -> Unit)?, menu: () -> 
 @Composable
 internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Unit)?, open: (() -> Unit)?, retryLabel: String?,
     doubleTap: (() -> Unit)?, choices: ReactionChoices, react: ReactTo?, menu: () -> Unit) {
-    val shown = remember(item) { messagePicture(item, thumbnailSizeFirst = true) }
     val state = item.string("state")
     val video = isVideo(item)
     val waiting = item.optJSONObject("get") != null || item.entries("actions").any { it.string("action") in downloads }
@@ -205,7 +204,7 @@ internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Uni
             else -> "Open"
         },
         onLongClickLabel = "Message options", onLongClick = menu, onDoubleClick = doubleTap, onClick = open ?: {}), Alignment.Center) {
-        val picture = if (shown == null) null else rememberMessageImage(item, shown)
+        val picture = rememberMessageImage(item)
         if (picture != null) Image(picture, mediaName(item).ifBlank { if (video) "Video" else "Photo" }, Modifier.fillMaxSize(), ContentScale.Crop)
         val progress = item.optJSONObject("progress")
         val sign = when {

@@ -259,6 +259,10 @@ impl State {
             let conversation = self.again_session_conversation(id)?;
             AgainFile::asked(&self.store, &conversation).into_iter().find(|f| !waiting(&f.transfer_id))
         });
+        // Without a fast own-device exchange no file in the catalogue can be fetched.
+        if !self.devices.exchanges.keys().any(|&id| self.pulls_copies(id)) {
+            return (again, None);
+        }
         let own = self.devices.engine.files_wanted(&self.store).into_iter().find(|file| {
             !waiting(&file.transfer_id)
                 && self

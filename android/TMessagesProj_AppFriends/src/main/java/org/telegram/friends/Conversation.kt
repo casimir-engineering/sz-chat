@@ -43,7 +43,10 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     val found = rememberFound(search)
     val pins = rememberPins(ownerId, id)
     val firstRow = remember(id, inbox) {
-        inbox?.entries("rows")?.firstOrNull { it.string("conversation_id") == id }
+        val rows = inbox?.optJSONArray("rows") ?: return@remember null
+        (0 until rows.length()).firstNotNullOfOrNull { index ->
+            rows.optJSONObject(index)?.takeIf { it.string("conversation_id") == id }
+        }
     }
     // Opening the chat marks it read, so this is what the list says before.
     val place = rememberChatPlace(id, if (highlight != null) 0 else firstRow?.optInt("unread_count") ?: 0)
@@ -163,9 +166,14 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     val files = rememberFileActions({ forward = listOf(it) }) { error = it }
     val stickers = rememberStickerActions(id) { error = it }
     files.sticker = { stickers.making(it, context) }
-    VoiceStops(id) { data?.entries("items").orEmpty() }
+    VoiceStops(id) { liveRows.orEmpty() }
     fun can(feature: String) = feature in features || !linked && feature == "quote"
-    val chosen = remember(picked, data) { liveRows.orEmpty().filter { it.string("item_id") in picked } }
+    val chosen = remember(picked, liveRows) {
+        if (picked.isEmpty()) emptyList() else liveRows.orEmpty().filter { it.string("item_id") in picked }
+    }
+    val draftQueueEmpty by remember(draft) {
+        derivedStateOf(structuralEqualityPolicy()) { draft.value.pending.isEmpty() }
+    }
     BackHandler(picked.isNotEmpty()) { picked = emptySet() }
     fun run(kind: String, fields: JSONObject, failure: String) {
         scope.launch {
@@ -255,7 +263,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     channel.openOnly = !openOnly
                     sent++
                 }, { Text("Open") }, Modifier.padding(horizontal = 4.dp))
-                SearchAndTranslate(id, translate, ready && request == null, draft.value.pending.isEmpty(),
+                SearchAndTranslate(id, translate, ready && request == null, draftQueueEmpty,
                     if (ready) directCall(firstRow) else null) { search.edit("") }
             }
         }
@@ -318,7 +326,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 extra = translateChoices(id, item, translate) + if (data == null) emptyList() else pins.choices(item) + stickers.choices(item) + files.choices(item) + channel?.choices(item).orEmpty(),
                                 footer = channel?.footer(item, answer),
                                 place = places[item.string("item_id")] ?: Place.ALONE,
-                                onFile = if (data == null) null else files.tap(item) { data.entries("items") },
+                                onFile = if (data == null) null else files.tap(item) { liveRows.orEmpty() },
                                 chat = if (linked) "" else id,
                                 oneTap = linked,
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
@@ -394,9 +402,15 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
         OverChatColumn(over) {
             error?.let { Text(it, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(12.dp), color = MaterialTheme.colorScheme.error) }
             Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
-                if (!search.visible && change == null) channel?.AnswerNote(remember(data, draft.value.quoted) {
-                    draft.value.quoted?.let { quoted -> data?.entries("items")?.firstOrNull { it.string("item_id") == quoted } }
-                }, answer)
+                if (!search.visible && change == null && channel != null) {
+                    val quoteId by remember(draft) {
+                        derivedStateOf(structuralEqualityPolicy()) { draft.value.quoted }
+                    }
+                    val quoted = remember(liveRows, quoteId) {
+                        quoteId?.let { id -> liveRows?.firstOrNull { it.string("item_id") == id } }
+                    }
+                    channel.AnswerNote(quoted, answer)
+                }
                 if (!search.visible) {
                     NeedsYouLine(id)
                     CompareLine(data?.optJSONObject("compare_waiting")) { compare(id, header?.string("title").orEmpty()) }

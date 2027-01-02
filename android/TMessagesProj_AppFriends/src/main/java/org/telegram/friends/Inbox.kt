@@ -513,6 +513,10 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                         userScrollEnabled = keys.size > 1 && search == null && localIds.isEmpty()) { place ->
                     if (hasNearby && place == tabs.size) {
                         if (nearby) nearbyRoom()
+                        else Box(Modifier.fillMaxSize().clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+                            // A partial swipe must not expose room history, drafts or the nickname.
+                            Text(BundledPlugin.BITCHAT.summary, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         return@HorizontalPager
                     }
                     Column(Modifier.fillMaxSize()) {

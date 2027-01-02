@@ -140,14 +140,15 @@ private suspend fun readPicture(key: PictureKey): ImageBitmap? {
 
 /** Hold the thumbnail independently while the original is loading or could not be decoded. */
 @Composable
-internal fun rememberMessageImage(item: JSONObject, shown: MessagePicture, most: Int = LONGEST): ImageBitmap? = key(item.string("item_id")) {
-    val thumbnail = item.optJSONObject("thumbnail")?.string("path").orEmpty()
-    val file = item.optJSONObject("file")?.string("path").orEmpty()
-    val original = file.takeIf { formOf(it) in pictureForms || formOf(it) in videoForms } ?: shown.path
-    val full = rememberPicture(original.takeUnless { it == thumbnail }.orEmpty(), most)
-    val small = rememberPicture(if (full == null) thumbnail else "", most)
-    full ?: small
-}
+internal fun rememberMessageImage(item: JSONObject, most: Int = LONGEST): ImageBitmap? =
+    if (item.string("kind") != "transfer" || isVoice(item)) null else key(item.string("item_id")) {
+        val thumbnail = item.optJSONObject("thumbnail")?.string("path").orEmpty()
+        val file = item.optJSONObject("file")?.string("path").orEmpty()
+        val original = file.takeIf { formOf(it) in pictureForms || formOf(it) in videoForms }.orEmpty()
+        val full = rememberPicture(original.takeUnless { it == thumbnail }.orEmpty(), most)
+        val small = rememberPicture(if (full == null) thumbnail else "", most)
+        full ?: small
+    }
 
 /** A small picture from this app's own storage. Null until it is read, or when it can't be. */
 @Composable
@@ -181,7 +182,7 @@ internal fun pictureSize(shown: MessagePicture): Modifier {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PictureContent(item: JSONObject, shown: MessagePicture, open: (() -> Unit)?, doubleTap: (() -> Unit)?, menu: () -> Unit) {
-    val picture = rememberMessageImage(item, shown)
+    val picture = rememberMessageImage(item)
     val video = isVideo(item)
     val progress = item.optJSONObject("progress")
     val waiting = progress == null && !hasFile(item) &&

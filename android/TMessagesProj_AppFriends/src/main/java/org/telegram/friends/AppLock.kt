@@ -45,6 +45,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import java.util.Collections
 import java.util.WeakHashMap
@@ -283,14 +284,16 @@ private fun LockScreen(activity: Activity) {
     val focus = LocalFocusManager.current
     fun unlock() = AppLock.ask(activity, "Unlock SZ Chat", AppLock::open)
     BackHandler { activity.moveTaskToBack(true) }
-    LaunchedEffect(Unit) {
+    val real = LocalLifecycleOwner.current
+    LaunchedEffect(activity, real) {
         focus.clearFocus(force = true)
         androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView).hide(androidx.core.view.WindowInsetsCompat.Type.ime())
-        // Something may still open under the lock, as the answer to what was tapped before.
-        while (true) { AppLock.cover(activity); delay(100) }
+        real.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // A delayed dialog can open while the lock screen is visible.
+            while (true) { AppLock.cover(activity); delay(100) }
+        }
     }
     // Not over a call that is being answered or going on.
-    val real = LocalLifecycleOwner.current
     val calling = inCall
     if (!calling) LifecycleResumeEffect(Unit, lifecycleOwner = real) {
         if (AppLock.offer()) unlock()
