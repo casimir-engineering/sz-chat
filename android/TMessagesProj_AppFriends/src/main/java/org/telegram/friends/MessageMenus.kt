@@ -180,7 +180,8 @@ internal fun ForwardDialog(messages: List<Forwarded>, close: () -> Unit, success
     var sending by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val targets = remember(chats, groups, query) { targets(chats, query) }
+    val namesReady by SpokenNames.ready.collectAsState()
+    val targets = remember(chats, groups, query, namesReady) { targets(chats, query) }
     val total = remember(chats, groups) { targets(chats).size }
     val destination = targets.firstOrNull { it.string("conversation_id") == selected }
     // One attempt per destination, including retry after a lost acknowledgment.

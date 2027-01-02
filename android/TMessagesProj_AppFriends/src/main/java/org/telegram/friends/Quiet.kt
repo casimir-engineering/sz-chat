@@ -190,23 +190,37 @@ internal object Quiet {
         since(maxOf(getLong("came", 0), getLong("asked", 0))) > 3 * 60 * MINUTE }
 
     // Its number is a new one with every connection, so another Wi-Fi counts too.
-    fun network(context: Context): String {
-        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return "null null"
-        val route = manager.activeNetwork
-        val vpn = route?.let(manager::getNetworkCapabilities).vpnForInternet()
-        return "$vpn ${route?.networkHandle}"
+    private data class Route(val vpn: Boolean?, val handle: Long?) {
+        val key get() = "$vpn $handle"
     }
 
+    private fun route(context: Context): Route {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return Route(null, null)
+        val network = manager.activeNetwork
+        return Route(network?.let(manager::getNetworkCapabilities).vpnForInternet(), network?.networkHandle)
+    }
+
+    fun network(context: Context): String = route(context).key
+
     /** Time to try whether pushes get through: another way to the Internet, or none came for hours. */
-    fun tries(context: Context) = !testing && !always(context) && vpn(context) != null && !(prefs(context).run {
+    fun tries(context: Context): Boolean {
+        if (testing || always(context)) return false
+        val here = route(context)
+        return here.vpn != null && triesOn(context, here.key)
+    }
+
+    private fun triesOn(context: Context, here: String) = !(prefs(context).run {
         // The host was out of reach a moment ago: not at every look, but soon again while the person has the app open.
-        since(getLong("tried", 0)) < (if (BackgroundCalls.visible) 5 else 60) * MINUTE && getString("tried_on", null) == network(context)
+        since(getLong("tried", 0)) < (if (BackgroundCalls.visible) 5 else 60) * MINUTE && getString("tried_on", null) == here
     }) && if (doubts(context)) since(prefs(context).getLong("doubt", 0)) > 2 * MINUTE
-        else testDue(context) || network(context) != prefs(context).getString("network", null)
+        else testDue(context) || here != prefs(context).getString("network", null)
 
     suspend fun attempt(context: Context) {
-        if (testing || vpn(context) == null || doubts(context) && !tries(context)) return
-        val here = network(context)
+        if (testing) return
+        val route = route(context)
+        if (route.vpn == null) return
+        val here = route.key
+        if (doubts(context) && (always(context) || !triesOn(context, here))) return
         prefs(context).edit { putLong("tried", now()); putString("tried_on", here) }
         if (test(context)) prefs(context).edit { putString("network", here); remove("tried"); remove("tried_on") }
     }

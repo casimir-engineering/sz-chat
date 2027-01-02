@@ -294,10 +294,14 @@ internal class CallDecoder(
     private var configuration: List<ByteArray> = emptyList()
     private val free = ArrayDeque<Int>()
     // Pictures that arrived together wait here in order. Each needs the one before it.
-    private val pending = ArrayDeque<ByteArray>()
+    private data class Picture(val bytes: ByteArray, val degrees: Int)
+    private val pending = ArrayDeque<Picture>()
+    // The codec may delay or reorder output. Keep the turn with its input timestamp.
+    private val inFlightTurns = linkedMapOf<Long, Int>()
+    private var lastInputTimeUs = 0L
+    private var lastQueuedDegrees = 0
     private var needsKey = true
     private var size: Pair<Int, Int>? = null
-    private var rotation = 0
     private var rendered = false
     private var invalid = 0
     private var expected: Coding? = null
@@ -417,8 +421,7 @@ internal class CallDecoder(
                 lost()
                 return
             }
-            rotation = frame.degrees
-            pending.addLast(unit.bytes)
+            pending.addLast(Picture(unit.bytes, frame.degrees))
             feed()
         } catch (_: Exception) { fallback(frame.coding, "configure_or_input") }
     }
@@ -429,12 +432,18 @@ internal class CallDecoder(
         if (!authorized(coding ?: return)) return
         val instance = codec ?: return
         while (pending.isNotEmpty() && free.isNotEmpty()) {
-            val bytes = pending.removeFirst()
+            val picture = pending.removeFirst()
             val index = free.removeFirst()
             val buffer = requireNotNull(instance.getInputBuffer(index))
             buffer.clear()
-            buffer.put(bytes)
-            instance.queueInputBuffer(index, 0, bytes.size, System.nanoTime() / 1000, 0)
+            buffer.put(picture.bytes)
+            val timeUs = maxOf(lastInputTimeUs + 1, System.nanoTime() / 1000)
+            instance.queueInputBuffer(index, 0, picture.bytes.size, timeUs, 0)
+            lastInputTimeUs = timeUs
+            lastQueuedDegrees = picture.degrees
+            // A codec can consume a picture without producing output. Bound stale metadata.
+            if (inFlightTurns.size >= 64) inFlightTurns.remove(inFlightTurns.keys.first())
+            inFlightTurns[timeUs] = picture.degrees
             if (BuildConfig.DEBUG) queued++
             startupProgress.queued(SystemClock.elapsedRealtime())
         }
@@ -456,13 +465,15 @@ internal class CallDecoder(
                 codec.releaseOutputBuffer(index, false)
                 return
             }
+            // If a codec rewrites timestamps, keep displaying with its newest queued turn.
+            val degrees = inFlightTurns.remove(info.presentationTimeUs) ?: lastQueuedDegrees
             codec.releaseOutputBuffer(index, true)
             if (!rendered) {
                 rendered = true
                 clearStartup()
                 progress(type, "first_picture")
             }
-            size?.let { show(VideoShape(it.first, it.second, rotation)) }
+            size?.let { show(VideoShape(it.first, it.second, degrees)) }
         } catch (_: Exception) { fallback(type, "output") }
     }
     override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) = Unit
@@ -501,6 +512,9 @@ internal class CallDecoder(
     private fun releaseCodec() {
         free.clear()
         pending.clear()
+        inFlightTurns.clear()
+        lastInputTimeUs = 0L
+        lastQueuedDegrees = 0
         size = null
         needsKey = true
         rendered = false

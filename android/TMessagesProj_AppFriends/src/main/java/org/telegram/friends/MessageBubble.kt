@@ -106,6 +106,7 @@ internal fun messageDetail(item: JSONObject, told: Boolean = true): String {
         .let { if (status.isBlank() || status in interfaceWords) it.asLabel() else it }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MessageBubble(
     item: JSONObject,
@@ -286,9 +287,12 @@ internal fun MessageBubble(
         "retry_item" -> notSent(item) // Under it.
         else -> false
     }
+    // Native sticker artwork has no tap-to-get action. Keep its explicit acceptance visible.
+    val stickerNeedsAccept = sticker && waits && !outgoing && !hasFile(item) && live && selected == null
     val primary = actions.filter {
         val name = it.string("action")
-        canRunInline(it) && !waits && !byTap(it) && !(pictured && (name == "open" || name == "open_file"))
+        canRunInline(it) && (!waits || stickerNeedsAccept && name == "accept_offer") &&
+            !byTap(it) && !(pictured && (name == "open" || name == "open_file"))
     }
     // What every sent message can do needs no sign. A long press shows it.
     val offers = supported.count {
@@ -390,7 +394,18 @@ internal fun MessageBubble(
                     if (voice && chat.isNotEmpty()) VoiceLine(chat, item)
                     // Keep the main task visible. Destructive choices stay in
                     // the menu and go through the same confirmation logic.
-                    if (primary.isNotEmpty()) {
+                    if (stickerNeedsAccept && primary.isNotEmpty()) {
+                        val accept = primary.first()
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FilledTonalButton(onClick = { onAction(accept) }) { Text(actionLabel(item, accept)) }
+                            supported.firstOrNull { it.string("action") == "decline_offer" }?.let { decline ->
+                                OutlinedButton(onClick = { onAction(decline) }, colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = colors.surface, contentColor = colors.onSurface)) {
+                                    Text(actionLabel(item, decline))
+                                }
+                            }
+                        }
+                    } else if (primary.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                             primary.forEach { entry ->
                                 Text(actionLabel(item, entry), fontWeight = FontWeight.SemiBold,

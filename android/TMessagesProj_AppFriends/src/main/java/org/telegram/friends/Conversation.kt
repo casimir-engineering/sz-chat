@@ -322,7 +322,8 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                             val under: (@Composable () -> Unit)? = unsent[row.string("item_id")]?.let { { NotSentLine(it, again, chosen.isEmpty()) } }
                             AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE,
                             Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
-                            if (isAppRef(id)) ({ showPerson(PersonRef(id, it.string("sender_id"), it.string("sender"), it.optJSONObject("sender_avatar"))) }) else null, jump, quotes?.let { it::find }, under, quoteUnavailable) { item, inAlbum ->
+                            if (isAppRef(id)) ({ showPerson(PersonRef(id, it.string("sender_id"), it.string("sender"), it.optJSONObject("sender_avatar"))) }) else null, jump, quotes?.let { it::find }, under, quoteUnavailable,
+                                useQuote = { picked.isEmpty() }) { item, inAlbum ->
                             MessageBubble(
                                 item, { advancedItem = item.string("item_id") }, data != null, change == null && composer?.optBoolean("enabled") == true && can("quote"),
                                 modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),

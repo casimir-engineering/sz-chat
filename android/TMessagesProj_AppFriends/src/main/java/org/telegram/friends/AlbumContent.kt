@@ -15,6 +15,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -134,7 +138,7 @@ internal fun mosaic(ratios: List<Float>, gap: Float): List<Rect> {
 @Composable
 internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender: ((JSONObject) -> Unit)?, onQuote: (String) -> Unit,
                      findQuote: (suspend (JSONObject) -> String?)? = null, under: (@Composable () -> Unit)? = null,
-                     quoteUnavailable: (() -> Unit)? = null, bubble: @Composable (JSONObject, Boolean) -> Unit) {
+                     quoteUnavailable: (() -> Unit)? = null, useQuote: () -> Boolean = { true }, bubble: @Composable (JSONObject, Boolean) -> Unit) {
     if (row.string("kind") != "album") return bubble(row, false)
     val photos = remember(row) { row.entries("items") }
     val outgoing = row.string("direction") == "out"
@@ -159,9 +163,13 @@ internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender
                 val held = remember { mutableStateOf<MessagePlace?>(null) }
                 photos.firstOrNull { it.optJSONObject("quote") != null }?.let { answer ->
                     val quote = answer.getJSONObject("quote")
-                    val options = { menu.value = answer.string("item_id") }
+                    val options = { if (useQuote()) menu.value = answer.string("item_id") }
+                    val open = if (useQuote()) quoteTap(answer, { if (useQuote()) onQuote(it) }, findQuote) {
+                        if (useQuote()) (quoteUnavailable ?: options).invoke()
+                    } else null
                     Box(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp)) {
-                        QuotedText(quote.string("text"), sender = quote.string("sender"), outgoing = outgoing, open = quoteTap(answer, onQuote, findQuote, quoteUnavailable ?: options), menu = options)
+                        QuotedText(quote.string("text"), sender = quote.string("sender"), outgoing = outgoing,
+                            open = open?.let { jump -> { if (useQuote()) jump() } }, menu = options)
                     }
                 }
                 Layout({ CompositionLocalProvider(LocalAlbumMenu provides menu, LocalAlbumPlace provides held) { for (photo in photos) key(photo.string("item_id")) { bubble(photo, true) } } }, Modifier.clip(RoundedCornerShape(12.dp))) { parts, room ->
@@ -215,42 +223,48 @@ internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Uni
     val video = isVideo(item)
     val waiting = item.optJSONObject("get") != null || item.entries("actions").any { it.string("action") in downloads }
     val size = if (waiting) item.optJSONObject("file")?.string("size_label").orEmpty() else ""
-    Box(Modifier.fillMaxSize().background(LocalContentColor.current.copy(alpha = .08f)).combinedClickable(
+    val description = mediaName(item).ifBlank { if (video) "Video" else "Photo" }
+    val actions = if (selected != null) Modifier else Modifier.combinedClickable(
         onClickLabel = when {
             open == null -> null
             retryLabel != null -> retryLabel
             waiting -> if (video) "Get this video" else "Get this photo"
             else -> "Open"
         },
-        onLongClickLabel = "Message options", onLongClick = menu, onDoubleClick = doubleTap, onClick = open ?: {}), Alignment.Center) {
-        val picture = rememberMessageImage(item)
-        if (picture != null) Image(picture, mediaName(item).ifBlank { if (video) "Video" else "Photo" }, Modifier.fillMaxSize(), ContentScale.Crop)
-        val progress = item.optJSONObject("progress")
-        val sign = when {
-            retryLabel != null -> R.drawable.msg_retry
-            waiting -> R.drawable.msg_download
-            // Those have a mark of their own.
-            notSent(item) -> if (video) R.drawable.ic_play else null
-            state == "failed" -> if (item.string("direction") != "out" && item.entries("actions").isEmpty()) R.drawable.msg_cancel else R.drawable.msg_retry
-            video -> R.drawable.ic_play
-            else -> null
-        }
-        if (progress != null || sign != null) Surface(shape = RoundedCornerShape(20.dp), color = Color.Black.copy(alpha = .5f), contentColor = Color.White) {
-            if (progress != null) CircularProgressIndicator(Modifier.padding(8.dp).size(24.dp), color = Color.White, strokeWidth = 2.dp)
-            else Row(Modifier.padding(8.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
-                Icon(painterResource(sign!!), when {
-                    retryLabel != null -> item.string("status_label").ifBlank { "Didn’t arrive" }
-                    waiting -> "Not here yet"
-                    state == "failed" && !notSent(item) -> "Didn’t arrive"
-                    else -> null
-                }, Modifier.size(24.dp))
-                if (size.isNotEmpty()) Text(size, Modifier.padding(end = 3.dp), fontSize = 13.sp)
+        onLongClickLabel = "Message options", onLongClick = menu, onDoubleClick = doubleTap, onClick = open ?: {})
+    val artwork = if (selected == null) Modifier else Modifier.clearAndSetSemantics {}
+    Box(Modifier.fillMaxSize().background(LocalContentColor.current.copy(alpha = .08f)).then(actions), Alignment.Center) {
+        Box(Modifier.matchParentSize().then(artwork), Alignment.Center) {
+            val picture = rememberMessageImage(item)
+            if (picture != null) Image(picture, description, Modifier.fillMaxSize(), ContentScale.Crop)
+            val progress = item.optJSONObject("progress")
+            val sign = when {
+                retryLabel != null -> R.drawable.msg_retry
+                waiting -> R.drawable.msg_download
+                // Those have a mark of their own.
+                notSent(item) -> if (video) R.drawable.ic_play else null
+                state == "failed" -> if (item.string("direction") != "out" && item.entries("actions").isEmpty()) R.drawable.msg_cancel else R.drawable.msg_retry
+                video -> R.drawable.ic_play
+                else -> null
             }
+            if (progress != null || sign != null) Surface(shape = RoundedCornerShape(20.dp), color = Color.Black.copy(alpha = .5f), contentColor = Color.White) {
+                if (progress != null) CircularProgressIndicator(Modifier.padding(8.dp).size(24.dp), color = Color.White, strokeWidth = 2.dp)
+                else Row(Modifier.padding(8.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+                    Icon(painterResource(sign!!), when {
+                        retryLabel != null -> item.string("status_label").ifBlank { "Didn’t arrive" }
+                        waiting -> "Not here yet"
+                        state == "failed" && !notSent(item) -> "Didn’t arrive"
+                        else -> null
+                    }, Modifier.size(24.dp))
+                    if (size.isNotEmpty()) Text(size, Modifier.padding(end = 3.dp), fontSize = 13.sp)
+                }
+            }
+            ReactionChips(item, choices, react.takeIf { selected == null }, Modifier.align(Alignment.BottomStart).padding(4.dp), photo = true)
         }
-        ReactionChips(item, choices, react, Modifier.align(Alignment.BottomStart).padding(4.dp), photo = true)
         if (selected != null) Box(Modifier.matchParentSize().background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .3f) else Color.Transparent)
-            .toggleable(selected) { select?.invoke() }) {
-            if (selected) Icon(painterResource(R.drawable.msg_check_s), "Selected", Modifier.align(Alignment.TopEnd).padding(5.dp)
+            .semantics { contentDescription = description }
+            .toggleable(selected, role = Role.Checkbox) { select?.invoke() }) {
+            if (selected) Icon(painterResource(R.drawable.msg_check_s), null, Modifier.align(Alignment.TopEnd).padding(5.dp)
                 .background(MaterialTheme.colorScheme.primary, CircleShape).size(22.dp), tint = MaterialTheme.colorScheme.onPrimary)
         }
     }

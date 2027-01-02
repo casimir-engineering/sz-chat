@@ -4,6 +4,8 @@ import app.shenzhen.friends.plugin.FriendsHost
 import java.util.Arrays
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
 /** Finds Chinese names by how they are spoken, the same as the library's `names.rs`: "zhangsan", "zs" and "zhangs" find 张三. */
@@ -11,13 +13,16 @@ internal object SpokenNames {
     /** Every character with its readings, in the order of the characters. */
     private class Table(val signs: IntArray, val said: Array<Array<String>>)
     @Volatile private var table: Table? = null
+    private val loaded = MutableStateFlow(false)
+    val ready = loaded.asStateFlow()
 
     /** Once per start. Until then, and with a library that doesn't know it, names are found as they are written. */
     suspend fun load() {
         if (table != null) return
         try {
             val lines = FriendsHost.call("name_readings").getString("readings")
-            withContext(Dispatchers.Default) { table = read(lines) }
+            table = withContext(Dispatchers.Default) { read(lines) }
+            loaded.value = true
         } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
 

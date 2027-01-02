@@ -30,6 +30,7 @@ import app.shenzhen.friends.plugin.FriendsException
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.math.BigInteger
@@ -193,6 +194,7 @@ internal object PushWake {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var wanted: Wanted? = null
     private var job: Job? = null
+    private var lateRegistration: Job? = null
     private var answer: CompletableDeferred<String?>? = null
 
     private fun registration(context: Context) =
@@ -335,30 +337,42 @@ internal object PushWake {
         manager.registerDefaultNetworkCallback(callback)
     }
 
+    private suspend fun registrationProfile(account: String): FriendsHost.ListProfile? =
+        FriendsHost.listProfile.filterNotNull().first().takeIf { it.account == account }
+
+    private fun checkRegistrationProfile(profile: FriendsHost.ListProfile) {
+        if (FriendsHost.listProfile.value != profile) throw FriendsException("connection_lost")
+    }
+
     /** Null once the host has confirmed the present address, otherwise what stood in the way. */
     private suspend fun synchronize(context: Context, wanted: Wanted): String? {
         FriendsHost.ready.first { it }
+        val profile = FriendsHost.listProfile.value ?: return "host: profile not ready"
+        if (profile.account != wanted.account) return "host: profile changed"
         val local = registration(context)
-        val hostKey = FriendsHost.call("push_key", timeoutMs = 5_000).optString("key")
+        val hostKey = FriendsHost.callOnConnection(profile.generation, "push_key", JSONObject(), 5_000).optString("key")
+        checkRegistrationProfile(profile)
         if (hostKey.length !in 80..100) return "host: not connected"
-        if (!local.matches(wanted.account, hostKey)) local.create(wanted.account, hostKey)
+        if (!local.matches(profile.account, hostKey)) local.create(profile.account, hostKey)
         // Google can retire an address at any time and tells only the sender. Use the known one right away, then ask
         // for the current one each time the app starts and daily.
         val known = local.token
-        if (known != null) register(local, wanted)
+        if (known != null) register(local, wanted, profile)
         refusal = null
         val token = requestToken(context, local)
+        checkRegistrationProfile(profile)
         missing = token == null && known == null
         if (token == null) return "google: " + (refusal ?: "no answer")
         if (token != known) {
             local.setToken(token)
-            register(local, wanted)
+            register(local, wanted, profile)
         }
         return null
     }
 
-    private suspend fun register(local: Registration, wanted: Wanted) {
-        FriendsHost.call("push_register", JSONObject()
+    private suspend fun register(local: Registration, wanted: Wanted, profile: FriendsHost.ListProfile) {
+        checkRegistrationProfile(profile)
+        FriendsHost.callOnConnection(profile.generation, "push_register", JSONObject()
             .put("target", local.target)
             .put("environment", "webpush")
             .put("wake_key", Base64.encodeToString(local.wakeKey, Base64.NO_WRAP))
@@ -368,6 +382,7 @@ internal object PushWake {
                 if (wanted.calls) put("voip_token", local.token)
                 put("message_token", local.token)
             }, 10_000)
+        checkRegistrationProfile(profile)
         local.known = true
     }
 
@@ -447,16 +462,26 @@ internal object PushWake {
         // Our own kid from the request, a colon, then the address. An answer to an older request is not ours.
         val local = registration(context)
         if (direct != null && direct != local.channel) return
-        val prefix = "0:" + local.channel + ":"
-        val token = intent.getStringExtra("registration_id")?.takeIf { direct != null || it.startsWith(prefix) }?.removePrefix(prefix)
-            ?.takeIf { Regex("[A-Za-z0-9_:-]{32,1024}").matches(it) }
+        val channel = local.channel
+        val prefix = "0:$channel:"
+        val address = intent.getStringExtra("registration_id")
+        if (direct == null && address != null && !address.startsWith(prefix)) return
+        val token = address?.removePrefix(prefix)?.takeIf { Regex("[A-Za-z0-9_:-]{32,1024}").matches(it) }
         if (token == null) refusal = intent.getStringExtra("error")?.takeLast(60) ?: "unknown answer"
         val waiting = answer
         if (waiting != null) waiting.complete(token)
-        else if (token != null && !local.known) {
-            // Slow, but here: the next attempt begins with it, also in an app that only this answer has started.
+        else if (token != null && !local.known && channel.isNotBlank()) {
+            val account = local.account ?: return
+            val owner = FriendsHost.listProfile.value
+            if (owner != null && owner.account != account) return
+            // Keep the token across a process restart. Its host registration needs the headless helper too.
             local.setToken(token)
-            BackgroundCalls.testing(context) { attempt(context) }
+            if (lateRegistration?.isActive == true) return
+            lateRegistration = BackgroundCalls.testing(context) {
+                val profile = registrationProfile(account)
+                if (profile != null && registration(context).channel == channel) attempt(context)
+            }
+            if (wanted == null && !FriendsHost.ready.value) BackgroundCalls.work(context)
         }
     }
 

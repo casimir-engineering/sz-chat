@@ -404,11 +404,11 @@ internal object BackgroundCalls {
     }
 
     /** Whether pushes get through takes longer to tell than fetching. */
-    fun testing(context: Context, task: suspend () -> Unit) {
+    fun testing(context: Context, task: suspend () -> Unit): Job {
         attach(context)
         tasks++
         val lock = PushWake.awake(app, 100_000)
-        scope.launch {
+        return scope.launch {
             try {
                 withTimeoutOrNull(95_000) {
                     FriendsHost.ready.first { it }

@@ -218,7 +218,8 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                             if (isNewLine(row)) { NewMessagesLine(); return@items }
                             val under: (@Composable () -> Unit)? = unsent[row.string("item_id")]?.let { { NotSentLine(it, again, chosen.isEmpty()) } }
                             AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE, Modifier.animateItem(null, tween(160), null),
-                                { showPerson(PersonRef("group:$id", it.string("sender_id"), it.string("sender"), null)) }, jump, quotes?.let { it::find }, under) { item, inAlbum ->
+                                { showPerson(PersonRef("group:$id", it.string("sender_id"), it.string("sender"), null)) }, jump, quotes?.let { it::find }, under,
+                                useQuote = { picked.isEmpty() }) { item, inAlbum ->
                             MessageBubble(item, info, true, send && change == null, inAlbum = inAlbum, under = under,
                                 onFile = files.tap(item) { messages.asReversed() },
                                 onQuote = jump,

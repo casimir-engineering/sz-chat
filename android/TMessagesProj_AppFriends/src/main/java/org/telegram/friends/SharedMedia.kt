@@ -73,6 +73,19 @@ private fun sharedAnchor(key: Any?): String? {
     return android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
 }
 
+private fun sharedAnchorIndex(days: List<Pair<String, List<SharedItem>>>, anchor: String): Int {
+    var index = 0
+    for ((day, entries) in days) {
+        if (sharedAnchor("day:$day") == anchor) return index
+        index++
+        for (entry in entries) {
+            if (sharedAnchor(entry.key) == anchor) return index
+            index++
+        }
+    }
+    return -1
+}
+
 /** One entry for each file, or for each address in a message. */
 private fun sharedItems(kind: SharedKind, items: List<JSONObject>) = items.flatMap { item ->
     val day = chatDay(item.optLong("timestamp_ms"))?.let(::dayLabel).orEmpty()
@@ -121,19 +134,38 @@ internal class SharedList(private val chat: String, private val kind: SharedKind
             .onEach { it.put("timestamp_ms", times[it.string("history_id")] ?: 0L) }
     }
 
-    suspend fun further(active: () -> Boolean = { true }) = asking.withLock {
+    suspend fun further(restore: SharedPosition? = null, active: () -> Boolean = { true }) = asking.withLock {
         failed = false
+        val collected = items.orEmpty().associateByTo(LinkedHashMap()) { it.string("item_id") }
+        val target = restore?.loaded?.coerceAtLeast(1) ?: (collected.size + 1)
+        var cursor = next
+        var canLoad = more
+        var received = false
+        var checkedAnchor = false
         try {
-            val before = seen
-            while (active() && more && (items == null || seen == before)) {
-                val (found, cursor) = page(next, 60)
+            while (active() && canLoad) {
+                if (collected.size >= target) {
+                    val anchor = restore?.anchor
+                    if (anchor == null || checkedAnchor) break
+                    checkedAnchor = true
+                    val days = sharedItems(kind, collected.values.toList()).groupBy { it.day }.toList()
+                    if (sharedAnchorIndex(days, anchor) >= 0) break
+                    // New arrivals can put the former anchor just beyond the old loaded count.
+                }
+                val (found, after) = page(cursor, 60)
                 if (!active()) return@withLock
-                items = (items.orEmpty() + found).distinctBy { it.string("item_id") }
-                next = cursor
-                more = cursor != null
+                for (item in found) collected.putIfAbsent(item.string("item_id"), item)
+                received = true
+                cursor = after
+                canLoad = after != null
             }
         } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { failed = true }
+        catch (_: Exception) { if (active()) failed = true }
+        if (received && active()) {
+            items = collected.values.toList()
+            next = cursor
+            more = canLoad
+        }
     }
 
     /** What is there already as it is now: something is being downloaded, was deleted, or came in. */
@@ -188,9 +220,7 @@ internal fun SharedMedia(chat: String, title: String, first: SharedKind, restore
     var freshlyRestored by remember(restoreList, restore) { mutableStateOf(false) }
     val routeActive = LocalGalleryRouteActive.current
     if (ready && routeActive() && restore != null && restoreList != null && !restored) LaunchedEffect(restoreList, restore) {
-        while (routeActive() && restoreList.more && !restoreList.failed && restoreList.seen < restore.loaded.coerceAtLeast(1)) {
-            restoreList.further(routeActive)
-        }
+        restoreList.further(restore, routeActive)
         if (routeActive()) {
             freshlyRestored = restoreList.asked
             restored = true
@@ -262,19 +292,19 @@ internal fun SharedMedia(chat: String, title: String, first: SharedKind, restore
         HorizontalPager(pager, Modifier.fillMaxWidth().weight(1f)) { index ->
             val shown = kinds[index]
             val list = lists.getValue(shown)
-            val entries = list.entries
-            val end: @Composable () -> Unit = { SharedEnd(list, shown, entries.isEmpty(), ready) }
-            val days = remember(entries) { entries.groupBy { it.day }.toList() }
             val position = restore?.takeIf { it.kind == shown }
             if (position != null && !restored) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 return@HorizontalPager
             }
+            val entries = list.entries
+            val end: @Composable () -> Unit = { SharedEnd(list, shown, entries.isEmpty(), ready) }
+            val days = remember(entries) { entries.groupBy { it.day }.toList() }
             val (start, offset) = remember(list, position) {
                 if (position == null) 0 to 0 else {
-                    val keys = days.flatMap { (day, group) -> listOf("day:$day") + group.map { it.key } }
-                    val found = position.anchor?.let { anchor -> keys.indexOfFirst { sharedAnchor(it) == anchor } } ?: -1
-                    if (found >= 0) found to position.offset else position.index.coerceIn(0, keys.lastIndex.coerceAtLeast(0)) to 0
+                    val found = position.anchor?.let { sharedAnchorIndex(days, it) } ?: -1
+                    if (found >= 0) found to position.offset
+                    else position.index.coerceIn(0, (entries.size + days.size - 1).coerceAtLeast(0)) to 0
                 }
             }
             if (shown == SharedKind.MEDIA) {
