@@ -1079,7 +1079,11 @@ private fun MessengerScreens(savedChat: RecreatedChat?, chatRecreation: ChatRecr
                         DraftScreen(current.id, library) { draft ->
                             InChat(current.id, current) {
                                 Conversation(current.id, current.highlight, draft, ready && library.loaded, { leaveChat(current) }, {
-                                    if (it.chat.isNotBlank()) page = Page.Chat(it.chat) else { scannedId = it.id; page = Page.AddFriends }
+                                    if (page == current && !AppLock.locked && mediaRouteCurrent(current)) {
+                                        dismissInput()
+                                        if (it.chat.isNotBlank()) page = Page.Chat(it.chat)
+                                        else { scannedId = it.id; page = Page.AddFriends }
+                                    }
                                 }) { request ->
                                     dismissInput()
                                     page = Page.Details(current, account, request)

@@ -267,7 +267,7 @@ internal fun MessageBubble(
                 picture != null && tap != null && item.string("state") == "failed" && !notSent(item) && it.string("action") in downloads
             }?.let { actionLabel(item, it) }
             AlbumPhoto(item, selected, onSelect, tap, retryLabel, doubleTap, choices, onReact) { menu = hasMenu }
-            if (notSent(item)) FailedMark(Modifier.align(Alignment.TopEnd).padding(6.dp), resend, remove)
+            if (selected == null && notSent(item)) FailedMark(Modifier.align(Alignment.TopEnd).padding(6.dp), resend, remove)
             ActionMenu(menu || hasMenu && asked?.value == key, { menu = false; asked?.value = null; place?.value = null }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect, extra, choices,
                 place?.value)
         }

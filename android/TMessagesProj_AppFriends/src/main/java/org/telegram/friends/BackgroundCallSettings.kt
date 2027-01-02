@@ -74,6 +74,7 @@ private fun HideConnection(close: () -> Unit) {
 internal fun LateMessages(help: () -> Unit) {
     val context = LocalContext.current
     var shown by remember { mutableStateOf(Quiet.tell(context)) }
+    if (remember(context, shown) { !shown && Quiet.wasTold(context) }) return
     LaunchedEffect(Unit) {
         while (true) {
             delay(10_000)

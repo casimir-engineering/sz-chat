@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -111,14 +112,19 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
             store.search = null
         }
     }
-    var restored by remember(history) { mutableStateOf<InboxSearchPosition?>(null) }
+    var restored by remember(history) { mutableStateOf<Pair<Int, InboxSearchPosition>?>(null) }
     LaunchedEffect(store.resumedSearch, active, data != null, history) {
         val resume = store.resumedSearch
         if (active && data != null && resume != null && resume.over == over && resume.under == store.under) {
             history.restore(resume.history)
-            restored = resume
+            restored = history.revision to resume
             store.resumedSearch = null
         }
+    }
+    val pendingRestore = restored
+    val restorePosition = pendingRestore?.takeIf { it.first == history.revision }?.second
+    if (pendingRestore != null && restorePosition == null) SideEffect {
+        if (restored === pendingRestore) restored = null
     }
     val search = history.input
     val tagHits = matchingTags(search, searchTagNames(ready, active && !search.isNullOrBlank()))
@@ -648,11 +654,11 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 if (history.page.more || history.failed) add("search:more")
                             }
                         }
-                        val resume = restored.takeIf { place == tab && !history.loading && it?.history?.query == search }
+                        val resume = restorePosition.takeIf { place == tab }
                         // A new list for each order: it stands at its top at once, and no row slides over another.
                         val list = key(ChatOrder.unreadFirst) {
-                            rememberChatList(searchKeys, first, search, resume) {
-                                restored = null
+                            rememberChatList(searchKeys, first, search, resume, resume == null || !history.loading) {
+                                if (restored === pendingRestore) restored = null
                             }
                         }
                         fun returnToSearch(): InboxSearchPosition? = history.returnState()?.let { saved ->
@@ -852,18 +858,24 @@ internal fun tabPages(tab: Int, tabs: List<String?>, swiped: (Int) -> Unit): Pag
  *  keeps their place, also when they come back from a chat. */
 @Composable
 private fun rememberChatList(keys: List<String>, unread: Set<String>?, search: String?,
-    resumed: InboxSearchPosition?, resumedAt: () -> Unit): LazyListState {
+    resumed: InboxSearchPosition?, resultsReady: Boolean, resumedAt: () -> Unit): LazyListState {
     val list = rememberLazyListState()
     val place = rememberSaveable(saver = listSaver(
         save = { place: ListPlace -> place.saveable().flatMap { listOf(it.key, it.index, it.offset) } },
         restore = { saved -> ListPlace(list, saved.chunked(3) { Seen(it[0] as String, it[1] as Int, it[2] as Int) }) },
     )) { ListPlace(list, emptyList()) }
-    // Before the new rows are laid out, so that no other position shows in between.
+    val moved = remember(resumed, list) { mutableStateOf(false) }
+    if (resumed != null) LaunchedEffect(resumed, list) {
+        snapshotFlow { list.isScrollInProgress }.first { it }
+        moved.value = true
+    }
+    // Before the new rows are laid out. A scroll during Back's reload takes over from the saved anchor.
     SideEffect {
-        if (resumed != null && keys.isNotEmpty()) {
-            place.restore(keys, unread, resumed)
+        val anchor = resumed == null || (!moved.value && !list.isScrollInProgress)
+        if (resumed != null && resultsReady && keys.isNotEmpty()) {
+            place.restore(keys, unread, resumed, anchor)
             resumedAt()
-        } else place.follow(keys, unread, search)
+        } else place.follow(keys, unread, search, anchor)
     }
     return list
 }
@@ -881,15 +893,17 @@ private class ListPlace(private val list: LazyListState, private var before: Lis
 
     fun saveable() = if (search == null) seen() else emptyList()
 
-    fun restore(next: List<String>, first: Set<String>?, resumed: InboxSearchPosition) {
-        val index = resumed.key?.let(next::indexOf)?.takeIf { it >= 0 } ?: resumed.index.coerceIn(next.indices)
-        list.requestScrollToItem(index, resumed.offset)
+    fun restore(next: List<String>, first: Set<String>?, resumed: InboxSearchPosition, anchor: Boolean) {
+        if (anchor) {
+            val index = resumed.key?.let(next::indexOf)?.takeIf { it >= 0 } ?: resumed.index.coerceIn(next.indices)
+            list.requestScrollToItem(index, resumed.offset)
+        }
         keys = next
         unread = first
         search = resumed.history.query
     }
 
-    fun follow(next: List<String>, first: Set<String>?, words: String?) {
+    fun follow(next: List<String>, first: Set<String>?, words: String?, anchor: Boolean) {
         val typed = words != search && !words.isNullOrBlank()
         search = words
         val read = if (first == null) emptySet() else unread.orEmpty() - first
@@ -898,7 +912,7 @@ private class ListPlace(private val list: LazyListState, private var before: Lis
         if (typed) {
             before = seen()
             keys = next.ifEmpty { null }
-            list.requestScrollToItem(0)
+            if (anchor) list.requestScrollToItem(0)
             return
         }
         if (next == keys) return
@@ -906,6 +920,7 @@ private class ListPlace(private val list: LazyListState, private var before: Lis
         val seen = seen()
         before = seen
         keys = next.ifEmpty { null }
+        if (!anchor) return
         val top = seen.firstOrNull() ?: return
         if (next.isEmpty()) return
         if (top.index == 0) {

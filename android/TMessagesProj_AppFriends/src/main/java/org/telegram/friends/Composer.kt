@@ -26,8 +26,40 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.telegram.ui.Components.EditTextSuggestionsFix
 
+/** One explicitly requested editor focus, owned by the chat across composer remounts. */
+internal class ComposerFocus {
+    class Request(val stillApplies: () -> Boolean)
+
+    var request by mutableStateOf<Request?>(null)
+        private set
+    private var handled: Request? = null
+
+    fun show(stillApplies: () -> Boolean) { request = Request(stillApplies) }
+
+    fun reply(draft: State<Draft>) {
+        val selected = draft.value
+        val quote = selected.reply?.quote ?: return
+        val item = selected.quoted?.takeIf(String::isNotBlank)
+        show {
+            val current = draft.value
+            // Native group replies carry an excerpt without a source item ID.
+            // Keep those requests tied to the exact draft made by the action.
+            if (item == null) current === selected
+            else current.quoted == item && current.reply?.quote == quote
+        }
+    }
+    fun cancel() { request = null }
+
+    fun take(ticket: Request): Boolean {
+        if (request !== ticket || handled === ticket) return false
+        handled = ticket
+        return true
+    }
+}
+
 @Composable
-internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONObject, onSent: () -> Unit, group: GroupSession? = null,
+internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONObject, onSent: () -> Unit,
+                      focus: ComposerFocus, group: GroupSession? = null,
                       features: Set<String>? = null, most: Int = 20, page: List<JSONObject> = emptyList(), translate: JSONObject? = null, deliver: (suspend (Draft) -> Unit)? = null,
                       change: Changing? = null, show: (String) -> Unit = {}, report: (String?) -> Unit) {
     var draft by draftState
@@ -65,11 +97,17 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     val emoji = remember(id) { EmojiPanelState() }
     val writer = rememberWriteTranslated(id, draftState)
     WriteTranslatedQuestions(writer, draft.own, translate)
-    LaunchedEffect(draft.reply?.quote, change) {
-        if (draft.reply == null && change == null) return@LaunchedEffect
+    val focusTicket = focus.request
+    val routeActive by rememberUpdatedState(LocalGalleryRouteActive.current)
+    LaunchedEffect(focusTicket, editor, writes) {
+        val ticket = focusTicket ?: return@LaunchedEffect
         val field = editor ?: return@LaunchedEffect
-        // Chosen in the message's menu: that is still closing, and the keyboard only comes to the window in front.
-        kotlinx.coroutines.withTimeoutOrNull(1000) { while (!field.hasWindowFocus()) kotlinx.coroutines.delay(16) }
+        if (!writes || !routeActive() || !ticket.stillApplies() || !focus.take(ticket)) return@LaunchedEffect
+        // A message menu can still own the window as the editor attaches.
+        kotlinx.coroutines.withTimeoutOrNull(1000) {
+            while (!field.isAttachedToWindow || !field.hasWindowFocus()) kotlinx.coroutines.delay(16)
+        } ?: return@LaunchedEffect
+        if (focus.request !== ticket || !routeActive() || !ticket.stillApplies() || !field.isEnabled) return@LaunchedEffect
         if (emoji.open) emoji.toggle(field) else {
             field.requestFocus()
             field.context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)

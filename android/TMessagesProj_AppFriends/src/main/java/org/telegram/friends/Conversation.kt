@@ -63,6 +63,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     var advancedItem by remember(id, ownerId, ready) { mutableStateOf<String?>(null) }
     var forward by remember(id, ownerId, ready) { mutableStateOf<List<Forwarded>?>(null) }
     val change = Changes.of(ownerId, id)
+    val composerFocus = remember(id, ownerId) { ComposerFocus() }
     var deleting by remember(id, ownerId, ready) { mutableStateOf<Set<String>?>(null) }
     var picked by remember(id, ownerId, ready) { mutableStateOf(emptySet<String>()) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -265,7 +266,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     sent++
                 }, { Text("Open") }, Modifier.padding(horizontal = 4.dp))
                 SearchAndTranslate(id, translate, ready && request == null, draftQueueEmpty,
-                    if (ready) directCall(firstRow) else null) { search.edit("") }
+                    if (ready) directCall(firstRow) else null) { composerFocus.cancel(); search.edit("") }
             }
         }
         PinnedLine(pins, liveRows, jump)
@@ -329,7 +330,10 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
                                 inAlbum = inAlbum, under = under,
                                 onInfo = if (data != null && !linked) messageInfoAction(HistoryScope(direct = id), item) else null,
-                                onReply = { draft.value = draft.value.replyingTo(it, item.string("item_id")) },
+                                onReply = {
+                                    draft.value = draft.value.replyingTo(it, item.string("item_id"))
+                                    composerFocus.reply(draft)
+                                },
                                 onForward = { forward = listOf(it) },
                                 extra = translateChoices(id, item, translate) + if (data == null) emptyList() else pins.choices(item) + stickers.choices(item) + files.choices(item) + channel?.choices(item).orEmpty(),
                                 footer = channel?.footer(item, answer),
@@ -365,7 +369,13 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                     val command = messageCommand(item, action)
                                     when {
                                         ranOut(item, action) -> error = tooLate(action.string("action"))
-                                        action.string("action") == "edit_message" -> { search.edit(null); Changes.begin(ownerId, id, item) }
+                                        action.string("action") == "edit_message" -> {
+                                            search.edit(null)
+                                            Changes.begin(ownerId, id, item)
+                                            Changes.of(ownerId, id)?.let { editing ->
+                                                composerFocus.show { Changes.of(ownerId, id) === editing }
+                                            }
+                                        }
                                         action.string("action") == "load_item" -> scope.launch {
                                             try { FriendsHost.call("load_item", JSONObject().put("conversation_id", id).put("item_id", item.string("item_id"))) }
                                             catch (cancel: CancellationException) { throw cancel }
@@ -436,7 +446,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                 // This send returns to the tail, so it no longer needs the first unread position.
                 if (channel == null) place.show()
                 sent++
-            }, features = features.takeIf { linked }, page = liveRows.orEmpty(),
+            }, composerFocus, features = features.takeIf { linked }, page = liveRows.orEmpty(),
                 translate = translate, change = change, show = jump) { error = it }
             if (search.visible) SearchControls(search)
         }

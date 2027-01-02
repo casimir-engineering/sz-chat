@@ -60,6 +60,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     }
     val account = (feed as? GroupFeed)?.account.orEmpty()
     val change = Changes.of(account, id)
+    val composerFocus = remember(id, account) { ComposerFocus() }
     var pending by remember { mutableStateOf<PendingAction?>(null) }
     var picked by remember(id) { mutableStateOf(emptySet<String>()) }
     val context = LocalContext.current
@@ -189,7 +190,10 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
         } else SearchHeader(search) {
             // The members and everything else about the group are behind its picture and name.
             ChatHeader(title, summary?.let(::groupSummary).orEmpty(), home, onTitleClick = info.takeIf { data != null }, face = { HeaderFace(face) }) {
-                SearchAndTranslate(id, data?.optJSONObject("translate"), available, draft.value.pending.isEmpty(), groupCall(id, feed)) { search.edit("") }
+                SearchAndTranslate(id, data?.optJSONObject("translate"), available, draft.value.pending.isEmpty(), groupCall(id, feed)) {
+                    composerFocus.cancel()
+                    search.edit("")
+                }
             }
         }
         if (ended == null) groupNotice(summary)?.let { ChatNote(it) }
@@ -226,7 +230,10 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                 findQuote = quotes?.let { it::find },
                                 found = found,
                                 onInfo = messageInfoAction(HistoryScope(group = id), item),
-                                onReply = { draft.value = draft.value.replyingTo(it) },
+                                onReply = {
+                                    draft.value = draft.value.replyingTo(it)
+                                    composerFocus.reply(draft)
+                                },
                                 onSender = item.string("sender_id").takeIf { it.isNotBlank() }?.let { member ->
                                     ({ showPerson(PersonRef("group:$id", member, item.string("sender"), null)) })
                                 },
@@ -247,7 +254,13 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                 onAction = { action ->
                                     val command = messageCommand(item, action)
                                     if (ranOut(item, action)) error = tooLate(action.string("action"))
-                                    else if (action.string("action") == "edit_message") { search.edit(null); Changes.begin(account, id, item) }
+                                    else if (action.string("action") == "edit_message") {
+                                        search.edit(null)
+                                        Changes.begin(account, id, item)
+                                        Changes.of(account, id)?.let { editing ->
+                                            composerFocus.show { Changes.of(account, id) === editing }
+                                        }
+                                    }
                                     else if (action.string("action") in setOf("open", "open_file")) files.open(item, messages.asReversed())
                                     // Only gets what the person tapped.
                                     else if (command?.name == "accept_offer") transfer(command, "Couldn’t download this. Try again.")
@@ -280,7 +293,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
             if (!search.visible && send && feed != null) Composer(id, draft, composer, {
                 place.show()
                 sent++
-            }, feed, sendable, page = history, translate = data?.optJSONObject("translate"), change = change, show = jump) { error = it }
+            }, composerFocus, feed, sendable, page = history, translate = data?.optJSONObject("translate"), change = change, show = jump) { error = it }
             else if (!search.visible) ended?.let { ChatNote(it, Modifier.keepClear()) }
         if (invited) Row(Modifier.fillMaxWidth().keepClear().padding(Sizes.fieldSide).floating(RoundedCornerShape(Sizes.capsuleCorner)).padding(horizontal = 10.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {

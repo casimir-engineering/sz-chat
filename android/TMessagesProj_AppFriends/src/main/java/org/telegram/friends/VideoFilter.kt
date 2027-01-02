@@ -52,9 +52,6 @@ private const val VIDEO_FRAGMENT = """
         }
         float confidence = max(max(weights.x, weights.y), max(weights.z, weights.w));
         if (constrainedCamera) {
-            vec4 masks = vec4(faceDetail(faces[0]), faceDetail(faces[1]),
-                              faceDetail(faces[2]), faceDetail(faces[3])) * weights;
-            float keep = max(max(masks.x, masks.y), max(masks.z, masks.w));
             // Quiet fine detail and sensor noise while face tracking starts or
             // temporarily loses the subject, while retaining the whole scene.
             vec2 d = 2.5 * pixel;
@@ -63,6 +60,13 @@ private const val VIDEO_FRAGMENT = """
                          texture2D(source, uv + vec2(-d.x,  d.y)).rgb +
                          texture2D(source, uv + vec2( d.x,  d.y)).rgb) * 0.25;
             vec3 quiet = desaturate(mix(rgb, near, loss.y), loss.x * 0.72);
+            if (confidence == 0.0) {
+                gl_FragColor = vec4(quiet, 1.0);
+                return;
+            }
+            vec4 masks = vec4(faceDetail(faces[0]), faceDetail(faces[1]),
+                              faceDetail(faces[2]), faceDetail(faces[3])) * weights;
+            float keep = max(max(masks.x, masks.y), max(masks.z, masks.w));
             // A heavily blurred, mostly neutral background costs few bits even
             // with camera motion. Fade the effect with the detector's confidence.
             vec3 broad = (texture2D(source, uv + vec2(-0.07, -0.07)).rgb +

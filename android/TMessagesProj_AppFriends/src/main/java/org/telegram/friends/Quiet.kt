@@ -129,7 +129,8 @@ internal object Quiet {
     }
 
     /** Told once, when nothing suggests that it changes by itself. */
-    fun tell(context: Context) = !prefs(context).getBoolean("told", false) &&
+    fun wasTold(context: Context) = prefs(context).getBoolean("told", false)
+    fun tell(context: Context) = !wasTold(context) &&
         standing(context) in setOf(Standing.ABSENT, Standing.OFF, Standing.UNREACHED, Standing.HELD)
     fun told(context: Context) = prefs(context).edit { putBoolean("told", true) }
 

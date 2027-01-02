@@ -221,6 +221,7 @@ internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Uni
     doubleTap: (() -> Unit)?, choices: ReactionChoices, react: ReactTo?, menu: () -> Unit) {
     val state = item.string("state")
     val video = isVideo(item)
+    val failed = notSent(item)
     val waiting = item.optJSONObject("get") != null || item.entries("actions").any { it.string("action") in downloads }
     val size = if (waiting) item.optJSONObject("file")?.string("size_label").orEmpty() else ""
     val description = mediaName(item).ifBlank { if (video) "Video" else "Photo" }
@@ -242,7 +243,7 @@ internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Uni
                 retryLabel != null -> R.drawable.msg_retry
                 waiting -> R.drawable.msg_download
                 // Those have a mark of their own.
-                notSent(item) -> if (video) R.drawable.ic_play else null
+                failed -> if (video) R.drawable.ic_play else null
                 state == "failed" -> if (item.string("direction") != "out" && item.entries("actions").isEmpty()) R.drawable.msg_cancel else R.drawable.msg_retry
                 video -> R.drawable.ic_play
                 else -> null
@@ -262,10 +263,14 @@ internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Uni
             ReactionChips(item, choices, react.takeIf { selected == null }, Modifier.align(Alignment.BottomStart).padding(4.dp), photo = true)
         }
         if (selected != null) Box(Modifier.matchParentSize().background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .3f) else Color.Transparent)
-            .semantics { contentDescription = description }
+            .semantics { contentDescription = if (failed) "$description, not sent" else description }
             .toggleable(selected, role = Role.Checkbox) { select?.invoke() }) {
-            if (selected) Icon(painterResource(R.drawable.msg_check_s), null, Modifier.align(Alignment.TopEnd).padding(5.dp)
-                .background(MaterialTheme.colorScheme.primary, CircleShape).size(22.dp), tint = MaterialTheme.colorScheme.onPrimary)
+            Column(Modifier.align(Alignment.TopEnd).padding(5.dp), verticalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalAlignment = Alignment.End) {
+                if (selected) Icon(painterResource(R.drawable.msg_check_s), null,
+                    Modifier.background(MaterialTheme.colorScheme.primary, CircleShape).size(22.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                if (failed) FailedMark(Modifier.clearAndSetSemantics {}, null, null)
+            }
         }
     }
 }
