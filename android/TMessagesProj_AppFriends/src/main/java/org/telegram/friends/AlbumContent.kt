@@ -54,10 +54,10 @@ internal fun withAlbums(history: List<JSONObject>): List<JSONObject> {
             val next = history[at]
             if (!albumCandidate(next) || writer(next) != writer(first) || !together(photos.last(), next) ||
                 next.string("caption").isNotBlank() && photos.any { it.string("caption").isNotBlank() }) break
-            // Probe pictures only after the lightweight album checks pass.
+            // Check picture availability only after the lightweight album checks pass.
             if (photos.size == 1 && (!albumCandidate(first, first = true) ||
-                    messagePicture(first, thumbnailSizeFirst = true) == null)) break
-            if (messagePicture(next, thumbnailSizeFirst = true) == null) break
+                    !hasAlbumPicture(first))) break
+            if (!hasAlbumPicture(next)) break
             photos += next
             at--
         }

@@ -433,7 +433,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
             if (!search.visible && composer != null && (change != null || composer.optBoolean("visible"))) Composer(id, draft, composer, {
                 anchor = null
                 // This send returns to the tail, so it no longer needs the first unread position.
-                if (linked) place.show()
+                if (channel == null) place.show()
                 sent++
             }, features = features.takeIf { linked }, page = liveRows.orEmpty(),
                 translate = translate, change = change, show = jump) { error = it }

@@ -409,8 +409,12 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 }
                                 if (canMarkRead) {
                                     MenuAction(R.drawable.msg_markread, "Mark as read") {
+                                        val account = store.account
+                                        if (!inboxBatchAccount(account)) return@MenuAction
+                                        val marked = id in library.state.reminders
                                         finish()
                                         scope.launch {
+                                            if (!inboxBatchAccount(account)) return@launch
                                             try {
                                                 if (groupFeed != null) {
                                                     val group = row.string("group_id")
@@ -419,6 +423,9 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                                     MessageNotifications.withdraw(context, "group:$group")
                                                 } else {
                                                     FriendsHost.call("mark_read", JSONObject().put("conversation_id", id))
+                                                    if (!inboxBatchAccount(account)) return@launch
+                                                    val latest = library.state
+                                                    if (marked) library.update(latest.copy(reminders = latest.reminders - id))
                                                 }
                                             } catch (cancel: CancellationException) { throw cancel }
                                             catch (_: Exception) {

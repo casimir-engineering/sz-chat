@@ -6,6 +6,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import app.shenzhen.friends.notify.Notifications
 import android.os.Bundle
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -120,12 +124,17 @@ class MainActivity : ComponentActivity() {
             SharedIn.open(this, intent)
         }
         addOnNewIntentListener { MessageNotifications.open(it); ScanLinks.open(it); SharedIn.open(this, it) }
+        val chatRecreation = ViewModelProvider(this, viewModelFactory {
+            initializer { ChatRecreation() }
+        })[ChatRecreation::class.java]
+        val savedChat = chatRecreation.chat.takeIf { savedInstanceState != null }
+        chatRecreation.chat = null
         enableEdgeToEdge()
         setContent {
             TelegramTheme {
                 LaunchedEffect(Unit) { FriendsHost.start() }
                 PatternAhead()
-                Lockable { MessengerScreens() }
+                Lockable { MessengerScreens(savedChat, chatRecreation) }
             }
         }
     }
@@ -149,6 +158,8 @@ private data class Shown(val page: Page, val over: String?) {
 }
 
 private class PendingAppConnection(val source: String)
+
+private class SharedReturn(val profile: FriendsHost.ListProfile, val position: SharedPosition)
 
 private sealed interface Page {
     data object Chats : Page
@@ -180,16 +191,23 @@ private sealed interface Page {
     data object Cities : Page
     data object ChatBackground : Page
     data class NewGroup(val account: String) : Page
-    data class Group(val account: String, val id: String, val highlight: String? = null) : Page
-    data class Chat(val id: String, val highlight: String? = null) : Page
+    data class Group(val account: String, val id: String, val highlight: String? = null, val returnToMedia: Shared? = null) : Page
+    data class Chat(val id: String, val highlight: String? = null, val returnToMedia: Shared? = null) : Page
     data class Details(val chat: Chat, val account: String, val request: JSONObject?, val from: Page = chat) : Page
     data class GroupInfo(val account: String, val id: String, val from: Page) : Page
     data class Person(val account: String, val from: Page, val person: PersonRef, val begin: Boolean = false) : Page
     data class AddContact(val account: String, val app: String) : Page
     data class Request(val account: String, val id: String, val from: Page) : Page
-    data class Shared(val account: String, val chat: String, val title: String, val kind: SharedKind, val from: Page) : Page
+    data class Shared(val account: String, val chat: String, val title: String, val kind: SharedKind, val from: Page,
+                      val restored: SharedReturn? = null) : Page
     data class Compare(val account: String, val chat: String, val title: String, val from: Page) : Page
     data class ShareTo(val given: SharedIn) : Page
+
+    val mediaOrigin: Shared? get() = when (this) {
+        is Chat -> returnToMedia
+        is Group -> returnToMedia
+        else -> null
+    }
 
     /** For a feedback: which screen it is, never whose. */
     val label get() = when (this) {
@@ -234,14 +252,32 @@ private sealed interface Page {
     }
 }
 
+private data class RecreatedChat(val profile: FriendsHost.ListProfile, val page: Page) {
+    fun currentPage(): Page = if (FriendsHost.ready.value && FriendsHost.isCurrentList(profile, FriendsHost.list.value) &&
+        FriendsHome.notice == null && !AppLock.locked && MessageNotifications.target.value == null &&
+        FriendsHost.pendingOpen.value == null && ScanLinks.opened.value == null && SharedIn.arrived.value == null) page
+    else Page.Chats
+}
+
+/** Non-configuration memory only. The chat draft remains in the account vault. */
+private class ChatRecreation : ViewModel() {
+    var chat: RecreatedChat? = null
+}
+
 /** Cancel unfinished nearby joins before the room starts its outgoing animation. */
-private class MessengerPage(private val cancelPendingBitchat: () -> Unit) : MutableState<Page> {
-    private val backing = mutableStateOf<Page>(Page.Chats)
+private class MessengerPage(initial: Page, initialProfile: FriendsHost.ListProfile?,
+                            private val currentProfile: () -> FriendsHost.ListProfile?,
+                            private val cancelPendingBitchat: () -> Unit) : MutableState<Page> {
+    private val backing = mutableStateOf(initial)
+    var enteredProfile = initialProfile
+        private set
 
     override var value: Page
         get() = backing.value
         set(page) {
+            if (backing.value == page) return
             if (backing.value == Page.Bitchat && page != Page.Bitchat) cancelPendingBitchat()
+            enteredProfile = currentProfile()
             backing.value = page
         }
 
@@ -250,9 +286,18 @@ private class MessengerPage(private val cancelPendingBitchat: () -> Unit) : Muta
 }
 
 @Composable
-private fun MessengerScreens() {
+private fun MessengerScreens(savedChat: RecreatedChat?, chatRecreation: ChatRecreation) {
+    val list by FriendsHost.list.collectAsState()
+    val listProfile by FriendsHost.listProfile.collectAsState()
+    val currentProfile by rememberUpdatedState<() -> FriendsHost.ListProfile?> {
+        listProfile?.takeIf { FriendsHost.ready.value && FriendsHost.isCurrentList(it, list) }
+    }
     val bitchatAccess = remember { BitchatAccess() }
-    val pageState: MutableState<Page> = remember { MessengerPage(bitchatAccess::cancelPending) }
+    val pageState = remember {
+        val restored = savedChat?.currentPage() ?: Page.Chats
+        MessengerPage(restored, savedChat?.profile?.takeIf { restored != Page.Chats },
+            { currentProfile() }, bitchatAccess::cancelPending)
+    }
     var page: Page by pageState
     // A home can revoke access while this activity is in the foreground. Hide its last
     // snapshot and show the account notice immediately.
@@ -269,9 +314,21 @@ private fun MessengerScreens() {
     DisposableEffect(toShare) { onDispose { toShare?.drop() } }
     val application = LocalContext.current.applicationContext as Application
     val marketplace = remember(application) { PluginMarketplace(application) }
-    val list by FriendsHost.list.collectAsState()
     val account = list?.optJSONObject("footer")?.string("friends_id").orEmpty()
-    val listProfile by FriendsHost.listProfile.collectAsState()
+    val currentPage = page
+    SideEffect {
+        val profile = pageState.enteredProfile?.takeIf {
+            it.account == account && it == currentProfile() && FriendsHome.notice == null && !AppLock.locked
+        }
+        chatRecreation.chat = when (currentPage) {
+            // Gallery returns and one-time jumps belong to the current activity.
+            is Page.Chat -> profile?.takeIf { currentPage.highlight == null && currentPage.mediaOrigin == null &&
+                !isChannelRef(currentPage.id) }?.let { RecreatedChat(it, currentPage) }
+            is Page.Group -> profile?.takeIf { currentPage.highlight == null && currentPage.mediaOrigin == null &&
+                it.account == currentPage.account }?.let { RecreatedChat(it, currentPage) }
+            else -> null
+        }
+    }
     val nearbyProfile = listProfile?.takeIf { it.account == account && notice == null }
     val nearbyUnavailable = notice != null || AppLock.locked || !marketplace.bitchatEnabled
     val joinBitchat = bitchatAccess.bind(application, nearbyProfile) {
@@ -492,9 +549,18 @@ private fun MessengerScreens() {
             window?.let { Feedback.open(it, "Assistant") }
         }
     }
-    LaunchedEffect(page, account) {
+    fun sameMediaOwner(profile: FriendsHost.ListProfile) =
+        !AppLock.locked && FriendsHome.notice == null && account == profile.account && FriendsHost.listProfile.value == profile
+    fun mediaRouteCurrent(value: Page): Boolean {
+        val restore = ((value as? Page.Shared) ?: value.mediaOrigin)?.restored ?: return true
+        return sameMediaOwner(restore.profile)
+    }
+    LaunchedEffect(page, account, listProfile, AppLock.locked) {
         val current = page
-        if ((current is Page.Group && current.account != account) ||
+        if (!mediaRouteCurrent(current)) {
+            discardSearchReturn()
+            page = Page.Chats
+        } else if ((current is Page.Group && current.account != account) ||
             (current is Page.AddContact && current.account != account) ||
             (current is Page.Request && current.account != account) ||
             (current is Page.GroupInfo && current.account != account) ||
@@ -605,7 +671,7 @@ private fun MessengerScreens() {
     }
     // GroupContent manages focus while the newest message is visible.
     val windowFocused = LocalWindowInfo.current.isWindowFocused
-    val currentThread = if (windowFocused) (page as? Page.Chat)?.id else null
+    val currentThread = if (windowFocused && mediaRouteCurrent(page)) (page as? Page.Chat)?.id else null
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(currentThread, ready, account, lifecycleOwner) {
         if (ready && account.isNotEmpty() && currentThread != null) {
@@ -617,7 +683,7 @@ private fun MessengerScreens() {
     OverLock { CallOverlay(ready, account) }
     LaunchedEffect(page, library.loaded) {
         val selected = (page as? Page.Chat)?.id ?: (page as? Page.Group)?.let { groupKey(it.id) }
-        if (selected != null && selected in library.state.reminders) library.update(library.state.remind(selected))
+        if (mediaRouteCurrent(page) && selected != null && selected in library.state.reminders) library.update(library.state.remind(selected))
     }
     LaunchedEffect(pending) {
         pending?.let {
@@ -644,6 +710,14 @@ private fun MessengerScreens() {
         searchVisit = null
         if (origin != null) folders.resumeSearch(origin)
         page = Page.Chats
+    }
+    fun leaveChat(current: Page) {
+        if (page != current) return
+        val origin = current.mediaOrigin
+        if (origin != null && mediaRouteCurrent(current)) {
+            dismissInput()
+            page = origin
+        } else home()
     }
     val shared by SharedIn.arrived.collectAsState()
     LaunchedEffect(shared, account) {
@@ -706,7 +780,8 @@ private fun MessengerScreens() {
             is Page.Person -> page = current.from
             is Page.Request -> if (searchVisit?.first == current) home() else page = current.from
             is Page.AddContact -> { dismissInput(); page = Page.Contacts }
-            is Page.Shared -> page = current.from
+            is Page.Shared -> if (mediaRouteCurrent(current)) page = current.from else home()
+            is Page.Chat, is Page.Group -> leaveChat(current)
             is Page.Compare -> page = current.from
             is Page.Devices -> page = current.from
             is Page.FriendsSee -> page = current.from
@@ -752,7 +827,21 @@ private fun MessengerScreens() {
         LocalFolderName provides { id -> folders.state?.named(id)?.name },
         LocalFolderAround provides { chat -> folders.state?.around(if (chat.startsWith("group/")) "group:" + chat.removePrefix("group/") else chat)?.name },
         LocalCarriers provides carriers, LocalGroups provides groupList?.data,
-        LocalShowShared provides { chat, title, kind -> dismissInput(); page = Page.Shared(account, chat, title, kind, page) },
+        LocalShowShared provides { chat, title, kind ->
+            dismissInput()
+            val parent = when (val current = page) {
+                is Page.Details -> if (current.chat.returnToMedia == null) current else {
+                    val chatPage = current.chat.copy(returnToMedia = null)
+                    current.copy(chat = chatPage, from = if (current.from == current.chat) chatPage else current.from)
+                }
+                is Page.GroupInfo -> {
+                    val group = current.from as? Page.Group
+                    if (group?.returnToMedia == null) current else current.copy(from = group.copy(returnToMedia = null))
+                }
+                else -> current
+            }
+            page = Page.Shared(account, chat, title, kind, parent)
+        },
         LocalBringOlder provides { app, chat -> dismissInput(); page = Page.BringOlder(account, app, chat, page) },
         LocalCompare provides { chat, title -> dismissInput(); page = Page.Compare(account, chat, title, page) },
         LocalShowPerson provides { person -> dismissInput(); page = Page.Person(account, page, person) }) { Surface(Modifier.fillMaxSize()) {
@@ -780,6 +869,7 @@ private fun MessengerScreens() {
                     (to == (from as? Page.Person)?.from) ||
                     (to == (from as? Page.Request)?.from) ||
                     (to == (from as? Page.Shared)?.from) ||
+                    to == from.mediaOrigin ||
                     (to == (from as? Page.Compare)?.from) ||
                     (to == (from as? Page.Devices)?.from) ||
                     (to == (from as? Page.FriendsSee)?.from) ||
@@ -793,7 +883,9 @@ private fun MessengerScreens() {
             }, "Navigation", { if (it.tab == null) it else MainTab.CHATS }, chatSlide = { from, to, back ->
                 if (back) from.isChat && !to.isChat else to.isChat && !from.isChat
             }) { place ->
-                CompositionLocalProvider(LocalGalleryRouteActive provides { page == place.page && !AppLock.locked }) {
+                CompositionLocalProvider(LocalGalleryRouteActive provides {
+                    page == place.page && !AppLock.locked && mediaRouteCurrent(place.page)
+                }) {
                 // An open chat goes to the edges of the screen, all other pages keep clear of them.
                 Box(if (place.isChat) Modifier else Modifier.safeDrawingPadding()) {
                 MainTabs(place.tab, unread, list?.optJSONObject("footer")?.optJSONObject("avatar"), {
@@ -955,20 +1047,27 @@ private fun MessengerScreens() {
                     is Page.Request -> if (current.account == account) key(account, current.id) {
                         SentRequest(current.id, list, ready, { if (page == current) back() }) { if (page == current) page = Page.Chat(it) }
                     }
-                    is Page.Shared -> if (current.account == account) key(account, current.chat) {
-                        SharedMedia(current.chat, current.title, current.kind, ready, back) { item ->
-                            page = if (current.chat.startsWith("group:")) Page.Group(account, current.chat.removePrefix("group:"), item) else Page.Chat(current.chat, item)
+                    is Page.Shared -> if (current.account == account && mediaRouteCurrent(current)) key(current) {
+                        SharedMedia(current.chat, current.title, current.kind, current.restored?.position, ready, { if (page == current) back() }) { item, position ->
+                            val profile = listProfile
+                            if (page == current && profile != null && sameMediaOwner(profile)) {
+                                dismissInput()
+                                val origin = current.copy(kind = position.kind, restored = SharedReturn(profile, position))
+                                page = if (current.chat.startsWith("group:")) {
+                                    Page.Group(account, current.chat.removePrefix("group:"), item, origin)
+                                } else Page.Chat(current.chat, item, origin)
+                            }
                         }
                     }
                     is Page.Compare -> if (current.account == account) key(account, current.chat) { ComparePage(current.chat, current.title, back) }
                     is Page.NewGroup -> if (current.account == account) {
                         NewGroup(groupList, leave, { page = Page.AddFriends }) { page = Page.Group(account, it) }
                     }
-                    is Page.Group -> if (current.account == account) {
+                    is Page.Group -> if (current.account == account && mediaRouteCurrent(current)) {
                         holder.SaveableStateProvider(groupPlace(current)) {
                             DraftScreen(groupKey(current.id), library) { draft ->
                                 InChat("group:${current.id}", current) {
-                                    GroupConversation(current.id, current.highlight, groupList, draft, library.loaded, { page = Page.GroupInfo(account, current.id, current) }, home)
+                                    GroupConversation(current.id, current.highlight, groupList, draft, library.loaded, { page = Page.GroupInfo(account, current.id, current) }) { leaveChat(current) }
                                 }
                             }
                         }
@@ -976,10 +1075,10 @@ private fun MessengerScreens() {
                     is Page.GroupInfo -> if (current.account == account) key(account, current.id) {
                         GroupInfo(current.id, groupList, back, home) { page = current.from as? Page.Group ?: Page.Group(account, current.id) }
                     }
-                    is Page.Chat -> holder.SaveableStateProvider("chat:$account:${current.id}:${current.highlight.orEmpty()}") {
+                    is Page.Chat -> if (mediaRouteCurrent(current)) holder.SaveableStateProvider("chat:$account:${current.id}:${current.highlight.orEmpty()}") {
                         DraftScreen(current.id, library) { draft ->
                             InChat(current.id, current) {
-                                Conversation(current.id, current.highlight, draft, ready && library.loaded, home, {
+                                Conversation(current.id, current.highlight, draft, ready && library.loaded, { leaveChat(current) }, {
                                     if (it.chat.isNotBlank()) page = Page.Chat(it.chat) else { scannedId = it.id; page = Page.AddFriends }
                                 }) { request ->
                                     dismissInput()

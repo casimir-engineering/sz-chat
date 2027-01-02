@@ -7,10 +7,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -40,6 +42,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 
 // The photos, files, links and voice messages of one chat, on pages of their own.
 // Looking at them marks nothing as read.
@@ -59,6 +62,15 @@ internal fun sharedKinds(chat: String) = if (chat.startsWith("group:") && "group
 
 internal class SharedItem(val item: JSONObject, val day: String, val link: String = "") {
     val key = item.string("item_id") + "|" + link
+}
+
+/** The visible row's identity and offset, without retaining media contents or link addresses. */
+internal data class SharedPosition(val kind: SharedKind, val anchor: String?, val index: Int, val offset: Int, val loaded: Int)
+
+private fun sharedAnchor(key: Any?): String? {
+    val value = key as? String ?: return null
+    val bytes = MessageDigest.getInstance("SHA-256").digest(value.encodeToByteArray())
+    return android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
 }
 
 /** One entry for each file, or for each address in a message. */
@@ -109,12 +121,13 @@ internal class SharedList(private val chat: String, private val kind: SharedKind
             .onEach { it.put("timestamp_ms", times[it.string("history_id")] ?: 0L) }
     }
 
-    suspend fun further() = asking.withLock {
+    suspend fun further(active: () -> Boolean = { true }) = asking.withLock {
         failed = false
         try {
             val before = seen
-            while (more && (items == null || seen == before)) {
+            while (active() && more && (items == null || seen == before)) {
                 val (found, cursor) = page(next, 60)
+                if (!active()) return@withLock
                 items = (items.orEmpty() + found).distinctBy { it.string("item_id") }
                 next = cursor
                 more = cursor != null
@@ -159,8 +172,8 @@ internal fun SharedMediaRow(chat: String, title: String) {
 }
 
 @Composable
-internal fun SharedMedia(chat: String, title: String, first: SharedKind, ready: Boolean, back: () -> Unit,
-                               showInChat: (String) -> Unit) {
+internal fun SharedMedia(chat: String, title: String, first: SharedKind, restore: SharedPosition?, ready: Boolean,
+                         back: () -> Unit, showInChat: (String, SharedPosition) -> Unit) {
     val kinds = remember(chat) { sharedKinds(chat) }
     val lists = remember(chat, ready) { kinds.associateWith { SharedList(chat, it) } }
     val pager = rememberPagerState(kinds.indexOf(first).coerceAtLeast(0)) { kinds.size }
@@ -170,9 +183,24 @@ internal fun SharedMedia(chat: String, title: String, first: SharedKind, ready: 
     var pending by remember { mutableStateOf<PendingAction?>(null) }
     var link by remember { mutableStateOf<Pair<String, String>?>(null) }
     val current = lists.getValue(kinds[pager.settledPage.coerceIn(kinds.indices)])
+    val restoreList = restore?.let { lists[it.kind] }
+    var restored by remember(restoreList, restore) { mutableStateOf(restoreList == null) }
+    var freshlyRestored by remember(restoreList, restore) { mutableStateOf(false) }
+    val routeActive = LocalGalleryRouteActive.current
+    if (ready && routeActive() && restore != null && restoreList != null && !restored) LaunchedEffect(restoreList, restore) {
+        while (routeActive() && restoreList.more && !restoreList.failed && restoreList.seen < restore.loaded.coerceAtLeast(1)) {
+            restoreList.further(routeActive)
+        }
+        if (routeActive()) {
+            freshlyRestored = restoreList.asked
+            restored = true
+        }
+    }
     VoiceStops(chat) { current.entries.map { it.item } }
-    if (ready) LaunchedEffect(current) {
-        current.refresh()
+    if (ready && restored) LaunchedEffect(current) {
+        val refresh = !freshlyRestored || current !== restoreList
+        freshlyRestored = false
+        if (refresh) current.refresh()
         launch { FriendsHost.list.drop(1).collectLatest { delay(700); current.refresh() } }
         snapshotFlow { current.moving }.collectLatest { moving ->
             if (moving) while (true) {
@@ -202,9 +230,15 @@ internal fun SharedMedia(chat: String, title: String, first: SharedKind, ready: 
             else pending = PendingAction(item.string("item_id"), command, action.optJSONObject("confirm"))
         }
     }
-    fun open(item: JSONObject, source: SharedList) {
+    fun open(item: JSONObject, source: SharedList, inChat: () -> Unit) {
         if (hasFile(item)) files.open(item, source.entries.map { it.item }.asReversed())
-        else fetch(item)?.invoke() ?: showInChat(item.string("item_id"))
+        else fetch(item)?.invoke() ?: inChat()
+    }
+    fun showMessage(item: JSONObject, kind: SharedKind, loaded: Int, index: Int, offset: Int, key: Any?) {
+        val id = item.string("item_id")
+        if (ready && routeActive() && id.isNotBlank()) {
+            showInChat(id, SharedPosition(kind, sharedAnchor(key), index, offset, loaded))
+        }
     }
     link?.let { (address, server) -> DoubtfulLink(address, server) { link = null } }
     pending?.let { operation ->
@@ -231,36 +265,64 @@ internal fun SharedMedia(chat: String, title: String, first: SharedKind, ready: 
             val entries = list.entries
             val end: @Composable () -> Unit = { SharedEnd(list, shown, entries.isEmpty(), ready) }
             val days = remember(entries) { entries.groupBy { it.day }.toList() }
-            if (shown == SharedKind.MEDIA) LazyVerticalGrid(GridCells.Adaptive(108.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(2.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                for ((day, group) in days) {
-                    item(key = "day:$day", span = { GridItemSpan(maxLineSpan) }) { SharedDay(day) }
-                    items(group, key = { it.key }) { entry -> SharedPicture(entry.item, { files.choices(entry.item) }, { open(entry.item, list) }) { showInChat(entry.item.string("item_id")) } }
-                }
-                // Without a key: it is there first, and the list would stay with it at the bottom when the rest comes.
-                item(span = { GridItemSpan(maxLineSpan) }) { end() }
+            val position = restore?.takeIf { it.kind == shown }
+            if (position != null && !restored) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                return@HorizontalPager
             }
-            else LazyColumn(Modifier.fillMaxSize()) {
-                for ((day, group) in days) {
-                    item(key = "day:$day") { SharedDay(day) }
-                    items(group, key = { it.key }) { entry ->
-                        val item = entry.item
-                        val from = if (item.string("direction") == "out") "You" else item.string("sender").ifBlank { title }
-                        val line = listOf(from, item.string("time_label")).filter { it.isNotBlank() }.joinToString(" · ")
-                        val inChat = { showInChat(item.string("item_id")) }
-                        when (shown) {
-                            SharedKind.LINKS -> SharedLink(entry.link, item, line, { doubtful(entry.link)?.let { link = entry.link to it } ?: openLink(context, entry.link) }, inChat)
-                            SharedKind.VOICE -> SharedRow("Show in chat", inChat, inChat, { files.choices(item) }) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(line, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    VoiceContent(item, false, oneTap(item), fetch(item))
-                                }
+            val (start, offset) = remember(list, position) {
+                if (position == null) 0 to 0 else {
+                    val keys = days.flatMap { (day, group) -> listOf("day:$day") + group.map { it.key } }
+                    val found = position.anchor?.let { anchor -> keys.indexOfFirst { sharedAnchor(it) == anchor } } ?: -1
+                    if (found >= 0) found to position.offset else position.index.coerceIn(0, keys.lastIndex.coerceAtLeast(0)) to 0
+                }
+            }
+            if (shown == SharedKind.MEDIA) {
+                val scroll = rememberLazyGridState(start, offset)
+                LazyVerticalGrid(GridCells.Adaptive(108.dp), Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    for ((day, group) in days) {
+                        item(key = "day:$day", span = { GridItemSpan(maxLineSpan) }) { SharedDay(day) }
+                        items(group, key = { it.key }) { entry ->
+                            val inChat = {
+                                val at = scroll.firstVisibleItemIndex
+                                showMessage(entry.item, shown, list.seen, at, scroll.firstVisibleItemScrollOffset,
+                                    scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.index == at }?.key)
                             }
-                            else -> SharedFile(item, line, { files.choices(item) }, { open(item, list) }, inChat)
+                            SharedPicture(entry.item, { files.choices(entry.item) }, { open(entry.item, list, inChat) }, inChat)
                         }
                     }
+                    // Without a key: it is there first, and the list would stay with it at the bottom when the rest comes.
+                    item(span = { GridItemSpan(maxLineSpan) }) { end() }
                 }
-                item { end() }
+            } else {
+                val scroll = rememberLazyListState(start, offset)
+                LazyColumn(Modifier.fillMaxSize(), state = scroll) {
+                    for ((day, group) in days) {
+                        item(key = "day:$day") { SharedDay(day) }
+                        items(group, key = { it.key }) { entry ->
+                            val item = entry.item
+                            val from = if (item.string("direction") == "out") "You" else item.string("sender").ifBlank { title }
+                            val line = listOf(from, item.string("time_label")).filter { it.isNotBlank() }.joinToString(" · ")
+                            val inChat = {
+                                val at = scroll.firstVisibleItemIndex
+                                showMessage(item, shown, list.seen, at, scroll.firstVisibleItemScrollOffset,
+                                    scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.index == at }?.key)
+                            }
+                            when (shown) {
+                                SharedKind.LINKS -> SharedLink(entry.link, item, line, { doubtful(entry.link)?.let { link = entry.link to it } ?: openLink(context, entry.link) }, inChat)
+                                SharedKind.VOICE -> SharedRow("Show in chat", inChat, inChat, { files.choices(item) }) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(line, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        VoiceContent(item, false, oneTap(item), fetch(item))
+                                    }
+                                }
+                                else -> SharedFile(item, line, { files.choices(item) }, { open(item, list, inChat) }, inChat)
+                            }
+                        }
+                    }
+                    item { end() }
+                }
             }
         }
         error?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }

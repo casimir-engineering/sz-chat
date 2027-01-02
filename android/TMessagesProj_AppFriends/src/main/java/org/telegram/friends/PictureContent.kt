@@ -95,13 +95,21 @@ internal fun isPhotoOrVideo(item: JSONObject) = item.string("media") in setOf("p
 internal fun isVideo(item: JSONObject) = item.string("media") == "video" ||
     item.string("media").isEmpty() && formOf(item.optJSONObject("file")?.string("name").orEmpty()) in videoForms
 
+// A Mac sends a picture of a note along with a voice message.
+private fun pictureTransfer(item: JSONObject) = item.string("kind") == "transfer" && !isVoice(item)
+
+private fun pictureThumbnail(item: JSONObject): MessagePicture? = item.optJSONObject("thumbnail")
+    ?.let { MessagePicture(it.string("path"), it.optInt("width"), it.optInt("height")) }
+    ?.takeIf { it.path.isNotBlank() || it.width > 0 }
+
+/** Grouping only needs availability. The visible album resolves the original dimensions for its mosaic. */
+internal fun hasAlbumPicture(item: JSONObject): Boolean = pictureTransfer(item) &&
+    (pictureThumbnail(item) != null || localPicture(item.optJSONObject("file")?.string("path").orEmpty()) != null)
+
 /** The picture itself once it is on this phone. A bubble can use advertised dimensions for its layout. */
 internal fun messagePicture(item: JSONObject, thumbnailSizeFirst: Boolean = false): MessagePicture? {
-    // A Mac sends a picture of a note along with a voice message.
-    if (item.string("kind") != "transfer" || isVoice(item)) return null
-    val thumbnail = item.optJSONObject("thumbnail")
-        ?.let { MessagePicture(it.string("path"), it.optInt("width"), it.optInt("height")) }
-        ?.takeIf { it.path.isNotBlank() || it.width > 0 }
+    if (!pictureTransfer(item)) return null
+    val thumbnail = pictureThumbnail(item)
     val path = item.optJSONObject("file")?.string("path").orEmpty()
     // The linked helper uses a 320×320 square when it does not know the photo's dimensions.
     if (thumbnailSizeFirst && thumbnail != null && thumbnail.width > 0 && thumbnail.height > 0 &&
