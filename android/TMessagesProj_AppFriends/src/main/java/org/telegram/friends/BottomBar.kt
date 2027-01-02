@@ -42,7 +42,6 @@ import org.json.JSONObject
 internal enum class MainTab(val title: String, val icon: Int, val filled: Int) {
     CHATS("Chats", R.drawable.tab_chats, R.drawable.tab_chats_filled),
     CONTACTS("Contacts", R.drawable.tab_contacts, R.drawable.tab_contacts_filled),
-    BITCHAT("bitchat", R.drawable.msg_link, R.drawable.msg_link),
     SETTINGS("Settings", R.drawable.tab_settings, R.drawable.tab_settings_filled),
     PROFILE("Profile", 0, 0),
 }
@@ -68,7 +67,7 @@ internal val barSpace: Dp @Composable get() = if (LocalBar.current == null) 0.dp
 
 /** The main pages beside each other, with the bar over them. [tab] is null for any other page, which is shown alone. */
 @Composable
-internal fun MainTabs(tab: MainTab?, unread: Int, me: JSONObject?, bitchat: Boolean, choose: (MainTab) -> Unit, page: @Composable (MainTab?) -> Unit) {
+internal fun MainTabs(tab: MainTab?, unread: Int, me: JSONObject?, choose: (MainTab) -> Unit, page: @Composable (MainTab?) -> Unit) {
     if (tab == null) return page(null)
     val bar = remember { BarPlace() }
     CompositionLocalProvider(LocalBar provides bar) {
@@ -78,7 +77,7 @@ internal fun MainTabs(tab: MainTab?, unread: Int, me: JSONObject?, bitchat: Bool
                 ContentTransform(slideInHorizontally(tween(TAB_MS, easing = ease)) { way * it },
                     slideOutHorizontally(tween(TAB_MS, easing = ease)) { -way * it }, sizeTransform = null)
             }, label = "Main page") { shown -> Box(Modifier.fillMaxSize()) { page(shown) } }
-            BottomBar(tab, !bar.hidden && !typing(), unread, me, bitchat, Modifier.align(Alignment.BottomCenter), choose)
+            BottomBar(tab, !bar.hidden && !typing(), unread, me, Modifier.align(Alignment.BottomCenter), choose)
         }
     }
 }
@@ -87,7 +86,7 @@ internal fun MainTabs(tab: MainTab?, unread: Int, me: JSONObject?, bitchat: Bool
 private fun typing() = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
 @Composable
-private fun BottomBar(tab: MainTab, shown: Boolean, unread: Int, me: JSONObject?, bitchat: Boolean, modifier: Modifier, choose: (MainTab) -> Unit) {
+private fun BottomBar(tab: MainTab, shown: Boolean, unread: Int, me: JSONObject?, modifier: Modifier, choose: (MainTab) -> Unit) {
     val at by animateFloatAsState(if (shown) 1f else 0f, tween(Motion.SHOW_MS, easing = Motion.easeOutQuint), label = "Bottom bar")
     if (at == 0f) return
     val page = MaterialTheme.colorScheme.surface
@@ -101,7 +100,6 @@ private fun BottomBar(tab: MainTab, shown: Boolean, unread: Int, me: JSONObject?
             .border(.5.dp, if (dark) Color(0x20FFFFFF) else Color(0x11000000), CircleShape)
             .padding(4.dp).selectableGroup()) {
             for (one in MainTab.entries) {
-                if (one == MainTab.BITCHAT && !bitchat) continue
                 key(one) {
                     BarEntry(one, one == tab, if (one == MainTab.CHATS) unread else 0, me, Modifier.weight(1f)) {
                         if (shown) choose(one)

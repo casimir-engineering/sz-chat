@@ -71,11 +71,17 @@ internal class BitchatAccess {
         private set
     val busy get() = asking || approvedJoin != null || joiningAt != null
 
-    fun leave() {
+    fun cancelPending() {
         pendingJoin = null
         approvedJoin = null
         error = null
-        stop()
+        joiningAt = null
+        BitchatSession.cancelPending()
+    }
+
+    fun leave() {
+        cancelPending()
+        BitchatSession.leave()
     }
 
     private fun stop() {
@@ -118,8 +124,6 @@ internal class BitchatAccess {
                 if (resumed()) resume(app, profile, true)
             }
         }
-        val inRoom = visible()
-        LaunchedEffect(inRoom) { if (!inRoom) leave() }
         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resume(app, profile, currentVisible()) }
         LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { stop() }
         LifecycleEventEffect(Lifecycle.Event.ON_STOP) { leave() }
@@ -155,8 +159,17 @@ internal class BitchatDraft {
 }
 
 @Composable
+internal fun BitchatHeader(profile: FriendsHost.ListProfile?, active: Boolean, settings: () -> Unit) {
+    val session by BitchatSession.state.collectAsState()
+    val snapshot = session.takeIf { profile != null && it.account == profile.account } ?: BitchatState()
+    Header("bitchat", if (snapshot.joined) "${snapshot.peers} nearby" else "Public nearby chat") {
+        if (active) TelegramButton(R.drawable.tab_settings, "bitchat settings", onClick = settings)
+    }
+}
+
+@Composable
 internal fun BitchatScreen(marketplace: PluginMarketplace, access: BitchatAccess, draft: BitchatDraft, profile: FriendsHost.ListProfile?, active: Boolean,
-                           join: (String) -> Unit, settings: () -> Unit) {
+                           join: (String) -> Unit) {
     val app = LocalContext.current.applicationContext
     val supported = remember(app) { app.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) }
     val session by BitchatSession.state.collectAsState()
@@ -183,9 +196,6 @@ internal fun BitchatScreen(marketplace: PluginMarketplace, access: BitchatAccess
 
     val keyboardShown = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Column(Modifier.fillMaxSize().background(Tones.page.now).padding(bottom = if (keyboardShown) 0.dp else barSpace)) {
-        Header("bitchat", if (snapshot.joined) "${snapshot.peers} nearby" else "Public nearby chat") {
-            if (active) TelegramButton(R.drawable.tab_settings, "bitchat settings", onClick = settings)
-        }
         if (snapshot.messages.isEmpty()) {
             Box(Modifier.fillMaxWidth().weight(1f).padding(20.dp), contentAlignment = Alignment.Center) {
                 if (snapshot.joined) Text("No messages yet", color = Tones.textGray.now, style = Texts.note)
@@ -238,6 +248,7 @@ internal fun BitchatScreen(marketplace: PluginMarketplace, access: BitchatAccess
                 Text("Bluetooth chat is unavailable on this device.", color = Tones.textGray.now, style = Texts.note)
             } else {
                 Text(BITCHAT_PUBLIC_NOTICE, style = Texts.note, color = Tones.textGray.now)
+                Text(BITCHAT_FOREGROUND_NOTICE, style = Texts.note, color = Tones.textGray.now)
                 OutlinedTextField(nickname, { nickname = it }, Modifier.fillMaxWidth(), label = { Text("Public nickname") },
                     singleLine = true, enabled = active && !access.busy,
                     supportingText = if (nicknameToSend.toByteArray().size > NICKNAME_BYTES) ({ Text("Shorten your nickname to 32 bytes.") }) else null)

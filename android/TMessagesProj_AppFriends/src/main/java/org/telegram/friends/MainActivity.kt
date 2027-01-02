@@ -138,7 +138,7 @@ private data class Shown(val page: Page, val over: String?) {
         Page.Chats -> MainTab.CHATS.takeIf { over == null }
         Page.Contacts -> MainTab.CONTACTS
         Page.Settings -> MainTab.SETTINGS
-        Page.Bitchat -> MainTab.BITCHAT
+        Page.Bitchat -> MainTab.CHATS
         Page.Profile -> MainTab.PROFILE
         else -> null
     }
@@ -228,14 +228,14 @@ private sealed interface Page {
     }
 }
 
-/** Exit the nearby room when navigation changes, before its outgoing animation. */
-private class MessengerPage(private val leaveBitchat: () -> Unit) : MutableState<Page> {
+/** Cancel unfinished nearby joins before the room starts its outgoing animation. */
+private class MessengerPage(private val cancelPendingBitchat: () -> Unit) : MutableState<Page> {
     private val backing = mutableStateOf<Page>(Page.Chats)
 
     override var value: Page
         get() = backing.value
         set(page) {
-            if (backing.value == Page.Bitchat && page != Page.Bitchat) leaveBitchat()
+            if (backing.value == Page.Bitchat && page != Page.Bitchat) cancelPendingBitchat()
             backing.value = page
         }
 
@@ -246,13 +246,16 @@ private class MessengerPage(private val leaveBitchat: () -> Unit) : MutableState
 @Composable
 private fun MessengerScreens() {
     val bitchatAccess = remember { BitchatAccess() }
-    val pageState: MutableState<Page> = remember { MessengerPage(bitchatAccess::leave) }
+    val pageState: MutableState<Page> = remember { MessengerPage(bitchatAccess::cancelPending) }
     var page: Page by pageState
     // A home can revoke access while this activity is in the foreground. Hide its last
     // snapshot and show the account notice immediately.
     var notice by remember { mutableStateOf(FriendsHome.notice) }
     DisposableEffect(Unit) {
-        val stop = FriendsHome.watchNotice { notice = it }
+        val stop = FriendsHome.watchNotice {
+            notice = it
+            if (it != null) BitchatSession.leave()
+        }
         onDispose { stop() }
     }
     // Kept as long as its page, also while the library starts again and there is no account for a moment.
@@ -264,11 +267,13 @@ private fun MessengerScreens() {
     val account = list?.optJSONObject("footer")?.string("friends_id").orEmpty()
     val listProfile by FriendsHost.listProfile.collectAsState()
     val nearbyProfile = listProfile?.takeIf { it.account == account && notice == null }
+    val nearbyUnavailable = notice != null || AppLock.locked || !marketplace.bitchatEnabled
     val joinBitchat = bitchatAccess.bind(application, nearbyProfile) {
-        marketplace.bitchatEnabled && page == Page.Bitchat && notice == null && !AppLock.locked &&
+        marketplace.bitchatEnabled && page == Page.Bitchat && FriendsHome.notice == null && !AppLock.locked &&
             nearbyProfile != null && FriendsHost.listProfile.value == nearbyProfile
     }
     SideEffect {
+        if (nearbyUnavailable) bitchatAccess.leave()
         if (notice != null) BitchatSession.useAccount("")
         else nearbyProfile?.let { BitchatSession.useAccount(it.account) }
     }
@@ -729,12 +734,11 @@ private fun MessengerScreens() {
             }, "Navigation", { if (it.tab == null) it else MainTab.CHATS }) { place ->
                 // An open chat goes to the edges of the screen, all other pages keep clear of them.
                 Box(if (place.page is Page.Chat || place.page is Page.Group) Modifier else Modifier.safeDrawingPadding().imePadding()) {
-                MainTabs(place.tab, unread, list?.optJSONObject("footer")?.optJSONObject("avatar"), marketplace.bitchatEnabled, {
+                MainTabs(place.tab, unread, list?.optJSONObject("footer")?.optJSONObject("avatar"), {
                     dismissInput()
                     page = when (it) {
                         MainTab.CHATS -> Page.Chats
                         MainTab.CONTACTS -> Page.Contacts
-                        MainTab.BITCHAT -> if (marketplace.bitchatEnabled) Page.Bitchat else Page.Chats
                         MainTab.SETTINGS -> Page.Settings
                         MainTab.PROFILE -> Page.Profile
                     }
@@ -743,7 +747,6 @@ private fun MessengerScreens() {
                     null -> place.page
                     MainTab.CHATS -> Page.Chats
                     MainTab.CONTACTS -> Page.Contacts
-                    MainTab.BITCHAT -> Page.Bitchat
                     MainTab.SETTINGS -> Page.Settings
                     MainTab.PROFILE -> Page.Profile
                 }) {
@@ -761,7 +764,24 @@ private fun MessengerScreens() {
                                     ref.startsWith("group:") -> Page.GroupInfo(account, id, current)
                                     else -> Page.Details(Page.Chat(ref), account, null, current)
                                 }
-                            }, place.over, place == shown) {
+                            }, place.over, place == shown,
+                            nearbyEnabled = marketplace.bitchatEnabled,
+                            nearbySelected = place.page == Page.Bitchat,
+                            selectNearby = { selected ->
+                                dismissInput()
+                                page = if (selected && marketplace.bitchatEnabled) Page.Bitchat else Page.Chats
+                            },
+                            nearbyHeader = {
+                                BitchatHeader(nearbyProfile, page == Page.Bitchat && !AppLock.locked) {
+                                    dismissInput()
+                                    page = Page.Plugin(BundledPlugin.BITCHAT, Page.Bitchat)
+                                }
+                            },
+                            nearbyRoom = {
+                                BitchatScreen(marketplace, bitchatAccess, bitchatDraft, nearbyProfile,
+                                    nearbyProfile != null && marketplace.bitchatEnabled &&
+                                        page == Page.Bitchat && !AppLock.locked, joinBitchat)
+                            }) {
                             id, highlight -> page = if (isAppRequest(id)) Page.Request(account, id, current) else Page.Chat(id, highlight)
                         }
                     }
@@ -792,15 +812,13 @@ private fun MessengerScreens() {
                     }
                     Page.Marketplace -> MarketplaceScreen(marketplace, back) { page = Page.Plugin(it) }
                     is Page.Plugin -> PluginDetail(current.entry, marketplace, back) { enabled ->
-                        if (!enabled && (page == Page.Bitchat || current.from == Page.Bitchat)) page = Page.Chats
+                        if (!enabled) {
+                            bitchatAccess.leave()
+                            if (page == Page.Bitchat || current.from == Page.Bitchat) page = Page.Chats
+                        }
                         marketplace.changeBitchatEnabled(enabled)
                     }
-                    Page.Bitchat -> BitchatScreen(marketplace, bitchatAccess, bitchatDraft, nearbyProfile,
-                        nearbyProfile != null && marketplace.bitchatEnabled &&
-                            page == Page.Bitchat && !AppLock.locked, joinBitchat) {
-                        dismissInput()
-                        page = Page.Plugin(BundledPlugin.BITCHAT, Page.Bitchat)
-                    }
+                    Page.Bitchat -> Unit // Rendered by the Chats pager.
                     Page.Privacy -> key(account) { PrivacySettings(settingsData, { page = Page.FriendsSee(current) }, back) }
                     is Page.FriendsSee -> key(account) { PresenceSettings(settingsData, page == current, back) }
                     Page.Lock -> AppLockSettings(account, back)

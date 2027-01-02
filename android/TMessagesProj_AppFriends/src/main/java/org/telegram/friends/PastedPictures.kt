@@ -17,6 +17,7 @@ import android.webkit.MimeTypeMap
 import android.widget.EditText
 import androidx.core.view.ContentInfoCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.doOnPreDraw
 import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
 import app.shenzhen.friends.plugin.FriendsHost
@@ -38,6 +39,31 @@ internal class MessageField(context: Context) : EditText(context) {
                 if (value == null) null else { _, content -> receive(content) })
             field = value
         }
+
+    private var revealScheduled = false
+
+    override fun onTextChanged(text: CharSequence?, start: Int, lengthBefore: Int, lengthAfter: Int) {
+        super.onTextChanged(text, start, lengthBefore, lengthAfter)
+        if (!isFocused || !isAttachedToWindow || revealScheduled) return
+        revealScheduled = true
+        doOnPreDraw {
+            revealScheduled = false
+            val lines = layout ?: return@doOnPreDraw
+            val caret = selectionEnd
+            if (!isFocused || caret != selectionStart || caret !in 0..lines.text.length) return@doOnPreDraw
+            val line = lines.getLineForOffset(caret)
+            val room = height - extendedPaddingTop - extendedPaddingBottom
+            // A wrap can move the caret even when the capped editor does not grow.
+            if (room > 0 && (lines.getLineTop(line) < scrollY || lines.getLineBottom(line) > scrollY + room)) {
+                bringPointIntoView(caret)
+            }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        revealScheduled = false
+        super.onDetachedFromWindow()
+    }
 
     /** Told where the cursor is, or -1 while text is selected. */
     var moved: ((Int) -> Unit)? = null

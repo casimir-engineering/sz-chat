@@ -55,7 +55,9 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     groups: GroupFeed?, plugins: PluginStore,
     newGroup: () -> Unit, openGroup: (String, String?) -> Unit,
     whatFriendsSee: () -> Unit, notifications: () -> Unit,
-    openConnection: (String) -> Unit = {}, info: (String) -> Unit = {}, over: String?, active: Boolean, open: (String, String?) -> Unit) {
+    openConnection: (String) -> Unit = {}, info: (String) -> Unit = {}, over: String?, active: Boolean,
+    nearbyEnabled: Boolean, nearbySelected: Boolean, selectNearby: (Boolean) -> Unit,
+    nearbyHeader: @Composable () -> Unit, nearbyRoom: @Composable () -> Unit, open: (String, String?) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val data = snapshot.takeIf { ready }
@@ -288,10 +290,16 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     val hidden = remember(combined, index) { index.rows(combined, null, true) }
     val matches = history.hits
     val tabs = if (over == null) listOf(null) + linkedApps else listOf(null)
-    val tab = tabs.indexOfFirst { it?.id == app?.id }
-    val pager = tabPages(tab, tabs.map { it?.id }) { place ->
+    val hasNearby = nearbyEnabled && over == null
+    val nearby = hasNearby && nearbySelected
+    val keys = tabs.map { it?.id } + if (hasNearby) listOf("bitchat") else emptyList()
+    val tab = if (nearby) tabs.size else tabs.indexOfFirst { it?.id == app?.id }
+    val pager = tabPages(tab, keys) { place ->
         // A folder that is open, or just opens, has no tabs beside it.
-        if (active && over == null && place in tabs.indices) store.tab = tabs[place]?.let { appTab(it.id) }
+        if (active && over == null && place in keys.indices) {
+            if (place in tabs.indices) store.tab = tabs[place]?.let { appTab(it.id) }
+            if (nearby != (place == tabs.size)) selectNearby(!nearby)
+        }
     }
     val alert = data?.optJSONObject("removed") ?: data?.optJSONObject("banner")?.takeIf { updateBanner(data) == null }
     val count = data?.optJSONArray("join_requests")?.length() ?: 0
@@ -404,7 +412,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                         }
                     }
                 }
-            } else SearchHeader(history, (app?.name ?: folder?.name)?.let { "Search $it" }) {
+            } else if (nearby) nearbyHeader() else SearchHeader(history, (app?.name ?: folder?.name)?.let { "Search $it" }) {
                 if (folder != null) Header(folder.name, listOfNotNull(base?.path(folder)?.ifEmpty { null }, base?.muteLine(folder)).joinToString(" · "), back = { store.leave(folder) }) {
                     OrderButton()
                     TelegramButton(R.drawable.msg_search, "Search chats") { history.edit("") }
@@ -429,17 +437,19 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                 }
             }
             if (search == null && !archive && folder == null && localIds.isEmpty()) {
-                if (linkedApps.isNotEmpty()) {
+                if (linkedApps.isNotEmpty() || hasNearby) {
                     PrimaryScrollableTabRow(tab, Modifier.keepClear(), edgePadding = 4.dp, containerColor = MaterialTheme.colorScheme.surface) {
-                        Tab(tab == 0, { store.tab = null }, text = { Text("Chats") }, selectedContentColor = nearbyInk())
+                        Tab(tab == 0, { store.tab = null; if (nearby) selectNearby(false) }, text = { Text("Chats") }, selectedContentColor = nearbyInk())
                         linkedApps.forEach { item ->
                             val link = links[item.id].takeIf { needs.none { need -> need.app == item.id } }
                             // From another tab the green dot has nothing to explain, so there it is a part of the tab.
                             val about = if (link == null || app?.id != item.id && link.shown == LinkState.Shown.OK) null else ({
+                                if (nearby) selectNearby(false)
                                 if (app?.id != item.id) store.openApp(item.id)
                                 aboutLink = item.id
                             })
-                            Tab(app?.id == item.id, {
+                            Tab(!nearby && app?.id == item.id, {
+                                if (nearby) selectNearby(false)
                                 store.openApp(item.id)
                                 if (item.contactCode.isNotEmpty()) codeHint(context)
                             }, (if (item.contactCode.isEmpty()) Modifier else Modifier.held { ownCode = item.id }).then(if (about == null) Modifier else Modifier.semantics {
@@ -455,10 +465,12 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 }
                             })
                         }
+                        if (hasNearby) Tab(nearby, { if (!nearby) selectNearby(true) },
+                            text = { Text("bitchat") }, selectedContentColor = nearbyInk())
                     }
                 }
                 val connecting = plugins.pending
-                if (connecting.isNotEmpty()) {
+                if (!nearby && connecting.isNotEmpty()) {
                     androidx.compose.foundation.lazy.LazyRow(
                         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -484,6 +496,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
             }
             Box(Modifier.weight(1f)) {
                 Column(Modifier.fillMaxSize()) {
+                    if (!nearby) {
                     UpdateNotice()
                     if (alert != null || count > 0) {
                         TextButton(onClick = accountRequests) {
@@ -495,8 +508,14 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                     if (question != null && search == null && !archive && folder == null && app == null && localIds.isEmpty()) PresenceQuestion(question, whatFriendsSee)
                     if (question == null && search == null && !archive && folder == null && app == null && localIds.isEmpty()) LateMessages(notifications)
                     library.warning?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
-                    HorizontalPager(pager, Modifier.weight(1f), key = { tabs.getOrNull(it)?.id ?: "chats:$it" },
-                        userScrollEnabled = tabs.size > 1 && search == null && localIds.isEmpty()) { place -> Column(Modifier.fillMaxSize()) {
+                    }
+                    HorizontalPager(pager, Modifier.weight(1f), key = { keys.getOrNull(it) ?: "chats:$it" },
+                        userScrollEnabled = keys.size > 1 && search == null && localIds.isEmpty()) { place ->
+                    if (hasNearby && place == tabs.size) {
+                        if (nearby) nearbyRoom()
+                        return@HorizontalPager
+                    }
+                    Column(Modifier.fillMaxSize()) {
                     val app = tabs.getOrNull(place)
                     val rows = rowsOf(app)
                     val folderRows = remember(base, combined, index, app?.id, folder, search, archive, waiting, appIds) {
@@ -641,6 +660,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                 }
             }
         }
+        if (nearby) return@Box
         if (active && swiped == null) FolderChangeBar(store, Modifier.align(Alignment.BottomCenter)
             .padding(start = 12.dp, end = 12.dp, bottom = if (archive) 12.dp else if (base != null) UnderAssistant + barSpace else maxOf(90.dp, barSpace)))
         swiped?.let { id ->

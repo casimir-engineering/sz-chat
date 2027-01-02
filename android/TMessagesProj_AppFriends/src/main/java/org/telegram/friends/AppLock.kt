@@ -101,6 +101,7 @@ internal object AppLock {
         secure = hasScreenLock(app)
         if (on && !closed && left > 0 && SystemClock.elapsedRealtime() - left >= after * 1000L) closed = true
         if (locked && !before) {
+            BitchatSession.leave()
             screen?.get()?.let(::cover)
             hideCards()
         }

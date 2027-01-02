@@ -8,6 +8,8 @@ import androidx.compose.runtime.setValue
 
 internal const val BITCHAT_PUBLIC_NOTICE = "Your nickname and messages are public. Nicknames are unverified. " +
     "Other devices can save public messages and relay them beyond Bluetooth range."
+internal const val BITCHAT_FOREGROUND_NOTICE =
+    "You stay joined when switching tabs. Tap Leave to disconnect while SZ Chat is open."
 
 internal enum class BundledPlugin(val title: String, val summary: String, val icon: Int) {
     BITCHAT("bitchat", "Public chat over nearby Bluetooth", R.drawable.msg_link)
@@ -62,6 +64,7 @@ internal fun PluginDetail(plugin: BundledPlugin, marketplace: PluginMarketplace,
         SettingsNote(BITCHAT_PUBLIC_NOTICE)
         SettingsNote("bitchat uses its own nickname and keeps your SZ Chat account separate.")
         SettingsNote("Open the bitchat tab and tap Join to start. Help people nearby has its own settings.")
+        SettingsNote(BITCHAT_FOREGROUND_NOTICE)
         SettingsCard {
             val action = when {
                 marketplace.bitchatEnabled -> "Disable"

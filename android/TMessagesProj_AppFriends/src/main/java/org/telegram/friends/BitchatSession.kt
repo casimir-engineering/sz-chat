@@ -109,6 +109,12 @@ internal object BitchatSession {
         }
     }
 
+    fun cancelPending() {
+        synchronized(gate) {
+            if (!mutableState.value.joined) active?.let { finish(it, null) }
+        }
+    }
+
     fun leave() {
         synchronized(gate) { active?.let { finish(it, null) } }
     }
