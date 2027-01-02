@@ -176,6 +176,7 @@ void ChatWindow::State::openMarketplace(QWidget *parent) {
 	entries->setContentsMargins(0, 0, 0, 0);
 	entries->setSpacing(st::inset);
 	const auto entry = button(tr("bitchat"), u"bitchatPlugin"_q);
+	entry->setIcon(QIcon(QStringLiteral(":/szchat/bitchat.png")));
 	entries->addWidget(entry);
 	const auto status = label({}, u"meta"_q, true);
 	entries->addWidget(status);

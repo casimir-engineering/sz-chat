@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   helper:
-    if: ${{ github.event_name != 'push' || github.event.head_commit.message != 'Prepare Windows 110 maintenance opt-in' }}
+    if: ${{ github.event_name != 'push' || github.event.head_commit.message != 'Prepare Windows 111 maintenance opt-in' }}
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
