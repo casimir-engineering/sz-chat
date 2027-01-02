@@ -162,8 +162,8 @@ internal object MessageNotifications : NotificationPresenter {
     private suspend fun redraw(context: Context, tag: String, card: Shown) {
         val faces = card.faces + faces(context, tag, card.requests, 5_000, card.faces)
         // Meanwhile a message may have come, or the person dismissed or answered the card.
-        val there = context.notifier().activeNotifications.firstOrNull { it.id == CHILD && it.tag == tag }?.notification
         if (shown[tag] !== card || tag in pending) return
+        val there = context.notifier().activeNotifications.firstOrNull { it.id == CHILD && it.tag == tag }?.notification
         if (there == null) shown.remove(tag)
         else if (there.flags and ANSWERED == 0 && there.extras.containsKey(Notification.EXTRA_MESSAGES) && Notifications.allowed(context))
             runCatching { display(context, tag, card.requests, faces, again = true, count = there.number, follow = false) }

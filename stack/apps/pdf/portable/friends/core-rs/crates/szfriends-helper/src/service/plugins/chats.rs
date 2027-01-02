@@ -301,7 +301,10 @@ fn message_of(state: &State, app: &str, thread: &str, event: &str) -> Option<(St
     .flatten()
 }
 
-fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat: &LinkedChat, row: Row, look: Look) -> Option<LinkedItem> {
+fn item(
+    state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat: &LinkedChat, row: Row,
+    look: Look, include_reactions: bool,
+) -> Option<LinkedItem> {
     let carrier = item_row_at(&state.store, row.seq)?;
     let mut facts = state.item_facts(carrier);
     let extra = &row.extra;
@@ -474,9 +477,11 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
             actions.push(("load_item", builder.linked_coming("again", "")));
         }
     }
-    let reactions = reactions(state, &app.facts.id, thread, name);
-    if !reactions.is_empty() {
-        more.insert("reactions".into(), json!(reactions));
+    if include_reactions {
+        let reactions = reactions(state, &app.facts.id, thread, name);
+        if !reactions.is_empty() {
+            more.insert("reactions".into(), json!(reactions));
+        }
     }
     if let Some(shown) = ends::shown(state, &app.facts.id, thread, [&row.event, &row.twin]) {
         more.insert("expires".into(), shown);
@@ -695,7 +700,7 @@ pub(super) fn shelf(state: &State, builder: &SnapshotBuilder, id: &str, shelf: &
         let place = (row.ts as f64, row.seq);
         if kinds != 0 && shelf.takes(kinds, place) {
             // As before the app was linked: a missing preview is asked for, never the file itself.
-            items.extend(item(state, builder, &app, &thread, &chat, row, Look::Old));
+            items.extend(item(state, builder, &app, &thread, &chat, row, Look::Old, true));
         }
         if shelf.is_full() {
             break;
@@ -727,7 +732,7 @@ pub(in crate::service) fn view(state: &State, builder: &SnapshotBuilder, shown: 
         .filter_map(|row| {
             let look = if row.extra["history"] == true { Look::Old } else { Look::New };
             let look = if shown.view == ViewKind::ConversationPreview { Look::Row } else { look };
-            item(state, builder, &app, &thread, &chat, row, look)
+            item(state, builder, &app, &thread, &chat, row, look, true)
         })
         .collect();
     let mut data = builder.linked_conversation(&chat, &items, earlier, later, highlight, elsewhere, now);
@@ -810,7 +815,7 @@ fn rows(state: &State, builder: &SnapshotBuilder, shown: &Subscription, time: f6
             }
             listed += 1;
             let newest = page(state, id, &thread, 1, None)?.0.pop();
-            let newest = newest.and_then(|row| item(state, builder, &app, &thread, &chat, row, Look::Row));
+            let newest = newest.and_then(|row| item(state, builder, &app, &thread, &chat, row, Look::Row, true));
             #[cfg(feature = "translate")]
             let newest = newest.map(|mut item| {
                 state.translate_linked(Some(&builder.new_message()), &chat.id, &mut item);
@@ -2152,7 +2157,7 @@ pub(in crate::service) fn note(state: &State, builder: &SnapshotBuilder, seq: i6
     let row = c.often(&format!("{ROW} WHERE i.seq=?1"), [seq], row).ok()?;
     let sender = row.sender.clone();
     let quiet = seen || chat.muted || row.own() || needs::covers(state, &app.facts.id, &thread);
-    let item = item(state, builder, &app, &thread, &chat, row, Look::Row)?;
+    let item = item(state, builder, &app, &thread, &chat, row, Look::Row, false)?;
     #[cfg(feature = "translate")]
     let item = {
         let mut item = item;

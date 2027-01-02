@@ -61,6 +61,7 @@ internal class CallAudio(private val context: Context, private val videoShown: (
     private companion object {
         val audioSession = Mutex()
         const val CAPTURE_FRAMES = 4
+        const val CAPTURE_STALL_MS = 2_500L
     }
 
     data class Capture(val bytes: ByteArray, val version: Int, val at: Long)
@@ -277,7 +278,7 @@ internal class CallAudio(private val context: Context, private val videoShown: (
                     } catch (lost: CaptureDeviceLost) {
                         currentCoroutineContext().ensureActive()
                         if (recreated || stopped.get() || silent) throw lost
-                        // A dead recorder must be recreated. Give the selected source one chance first.
+                        // Give an invalidated or stalled recorder one chance on the selected source.
                         recreated = true
                         record(source)
                     }
@@ -314,6 +315,7 @@ internal class CallAudio(private val context: Context, private val videoShown: (
             var version = -1
             var bytes = ByteArray(FRAME_BYTES)
             var offset = 0
+            var lastReadAt = 0L
             while (currentCoroutineContext().isActive && !stopped.get()) {
                 if (version != muteVersion) {
                     if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
@@ -324,15 +326,24 @@ internal class CallAudio(private val context: Context, private val videoShown: (
                 if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                     recorder.startRecording()
                     check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+                    lastReadAt = SystemClock.elapsedRealtime()
                 }
                 val count = recorder.read(bytes, offset, FRAME_BYTES - offset, AudioRecord.READ_NON_BLOCKING)
                 if (count == AudioRecord.ERROR_DEAD_OBJECT) throw CaptureDeviceLost()
                 check(count >= 0)
-                if (count == 0) { delay(3); continue }
+                val now = SystemClock.elapsedRealtime()
+                if (count == 0) {
+                    if (now - lastReadAt >= CAPTURE_STALL_MS && !silent && version == muteVersion) {
+                        throw CaptureDeviceLost()
+                    }
+                    delay(3)
+                    continue
+                }
+                lastReadAt = now
                 offset += count
                 if (offset == FRAME_BYTES) {
                     if (!silent && version == muteVersion) {
-                        val frame = Capture(bytes, version, SystemClock.elapsedRealtime())
+                        val frame = Capture(bytes, version, now)
                         if (captured.trySend(frame).isSuccess) counts?.capturedFrame()
                     }
                     bytes = ByteArray(FRAME_BYTES)

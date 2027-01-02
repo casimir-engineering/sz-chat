@@ -27,13 +27,23 @@ import org.json.JSONObject
 
 /** Those that didn't go out, oldest first, by the row under which they are spoken of: the newest of those that follow each other. [rows]: newest first. */
 internal fun notSentRuns(rows: List<JSONObject>): Map<String, List<JSONObject>> {
-    val runs = mutableMapOf<String, List<JSONObject>>()
-    var under: String? = null
+    val runs = mutableMapOf<String, MutableList<JSONObject>>()
+    var run: MutableList<JSONObject>? = null
     for (row in rows) {
-        val failed = messagesIn(row).filter(::notSent)
-        under = if (failed.isEmpty()) null else under ?: row.string("item_id")
-        under?.let { runs[it] = failed + runs[it].orEmpty() }
+        val messages = messagesIn(row)
+        var failed = false
+        // Accumulate newest first, including within an album, then reverse the run once.
+        for (index in messages.indices.reversed()) {
+            val item = messages[index]
+            if (!notSent(item)) continue
+            val current = run ?: runs.getOrPut(row.string("item_id")) { mutableListOf() }
+            current.add(item)
+            run = current
+            failed = true
+        }
+        if (!failed) run = null
     }
+    runs.values.forEach { it.reverse() }
     return runs
 }
 
