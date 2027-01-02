@@ -746,6 +746,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	tabFolders = capabilities.contains(u"chat.folders.tabs"_q);
 	nestedFolders = capabilities.contains(u"chat.folders.nested"_q);
 	groupSearch = capabilities.contains(u"groups.search"_q);
+	quoteOriginal = capabilities.contains(u"chats.quote_original"_q);
 	ownerGroups = capabilities.contains(u"groups.owner"_q);
 	changesGroups = capabilities.contains(u"groups.change"_q);
 	translation.supported = capabilities.contains(u"translate.v1"_q);
