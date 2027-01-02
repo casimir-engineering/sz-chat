@@ -846,8 +846,9 @@ private:
 
 class PictureBox final : public QAbstractButton, public ChatHide::Personal {
 public:
-	PictureBox(QPixmap picture, QSize size, const QString &name, bool clear, Place place = {}, bool play = false, const QString &about = {}, const QString &small = {})
-	: _picture(std::move(picture)), _clear(clear), _place(std::move(place)), _play(play), _about(about), _small(small) {
+	PictureBox(QPixmap picture, QSize size, const QString &name, bool clear, bool sticker,
+		Place place = {}, bool play = false, const QString &about = {}, const QString &small = {})
+	: _picture(std::move(picture)), _clear(clear), _sticker(sticker), _place(std::move(place)), _play(play), _about(about), _small(small) {
 		setObjectName(u"messagePicture"_q);
 		setAccessibleName(name);
 		setFixedSize(size);
@@ -910,16 +911,19 @@ protected:
 	void paintEvent(QPaintEvent *) override {
 		auto p = QPainter(this);
 		p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+		const auto empty = _picture.isNull();
+		// Keep the corners of visible sticker artwork while the original is receiving.
+		const auto squareArtwork = _sticker && !empty && _place.state == Place::State::Busy;
 		auto shape = QPainterPath();
 		shape.addRoundedRect(rect(), _tile ? st::unit : st::gap, _tile ? st::unit : st::gap);
-		p.setClipPath(shape);
+		if (!squareArtwork) p.setClipPath(shape);
 		// Dark parts of a transparent picture would vanish in the dark theme.
 		if (_clear && QColor(window()->property("surface").toString()).lightness() < 128) p.fillRect(rect(), QColor(0xCFD8E0));
-		const auto empty = _picture.isNull();
 		const auto comes = empty && _place.state != Place::State::Here && _place.state != Place::State::Failed;
 		if (empty) drawEmpty(p, rect(), comes);
 		else if (_tile) p.drawPixmap(rect(), _picture, middle());
 		else p.drawPixmap(rect(), _picture);
+		if (squareArtwork) p.setClipPath(shape);
 		const auto sign = signRect();
 		if (cornerSign() && sign.width() < kCornerSide) {
 			// Keep the whole symbol within a narrow sticker or album tile.
@@ -1006,7 +1010,7 @@ private:
 	}
 
 	QPixmap _picture;
-	bool _clear = false;
+	bool _clear = false, _sticker = false;
 	Place _place;
 	bool _play = false;
 	QString _about, _small;
@@ -1332,7 +1336,7 @@ QWidget *picture(const QJsonObject &item, int limit, const Place &place, bool st
 	const auto name = str(obj(item, "file"), "name");
 	const auto spoken = sticker ? QObject::tr("Sticker") : video ? QObject::tr("Video") : name.isEmpty() ? QObject::tr("Picture") : QObject::tr("Picture %1").arg(name);
 	if (sticker && (empty || place.state != Place::State::Here)) {
-		return new PictureBox(empty ? QPixmap() : image, image.size().scaled(bound, Qt::KeepAspectRatio), spoken, false, place);
+		return new PictureBox(empty ? QPixmap() : image, image.size().scaled(bound, Qt::KeepAspectRatio), spoken, false, true, place);
 	}
 	if (sticker) {
 		return new StickerBox(image, image.size().scaled(bound, Qt::KeepAspectRatio).boundedTo(full ? image.size() : bound), filePath(item));
@@ -1350,7 +1354,7 @@ QWidget *picture(const QJsonObject &item, int limit, const Place &place, bool st
 		if (place.state == Place::State::Here && flag(progress, "determinate")) about = QString::number(qRound(100 * progress[u"fraction"].toDouble())) + u'%';
 		for (const auto value : item[u"reactions"].toArray()) about += (about.isEmpty() ? QString() : u" "_q) + str(value.toObject(), "emoji");
 	}
-	const auto result = new PictureBox(empty ? QPixmap() : image, size, spoken, clear, place, video && !flag(item, "too_big"), about,
+	const auto result = new PictureBox(empty ? QPixmap() : image, size, spoken, clear, false, place, video && !flag(item, "too_big"), about,
 		full || empty || video ? QString() : str(small, "path"));
 	if (!tile.isEmpty()) result->setTile(tile);
 	return result;

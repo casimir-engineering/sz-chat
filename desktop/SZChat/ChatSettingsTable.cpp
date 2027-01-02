@@ -158,16 +158,16 @@ QList<SettingsEntry> ChatWindow::State::settingsTable() {
 
 	if (!plugin.apps.isEmpty()) {
 		const auto page = tr("Linked apps");
-		add(P::Apps, page, {}, u"connect unlink accounts history bots"_q);
+		add(P::Apps, page, { tr("Plugins") }, u"connect unlink accounts history bots"_q);
 		for (const auto value : plugin.apps) {
 			const auto app = value.toObject();
 			const auto name = str(app, "name"), key = str(app, "app_id");
 			const auto linked = flag(app, "linked");
-			add(P::Apps, (linked ? tr("Unlink %1") : tr("Link %1")).arg(name), { page }, u"connect disconnect add remove account"_q, u"linkApp-"_q + key);
-			add(P::Apps, tr("Translate all chats"), { page, name }, u"language translation automatic"_q, u"translateApp-"_q + key,
+			add(P::Apps, (linked ? tr("Unlink %1") : tr("Link %1")).arg(name), { tr("Plugins"), page }, u"connect disconnect add remove account"_q, u"linkApp-"_q + key);
+			add(P::Apps, tr("Translate all chats"), { tr("Plugins"), page, name }, u"language translation automatic"_q, u"translateApp-"_q + key,
 				linked && translation.state.contains(u"apps"_q) && !withoutAi(app));
 		}
-		add(P::Apps, tr("Scan QR code"), { page }, u"camera connect link add"_q, u"scanApp"_q, std::unique_ptr<QPushButton>(scanButton()) != nullptr);
+		add(P::Apps, tr("Scan QR code"), { tr("Plugins"), page }, u"camera connect link add"_q, u"scanApp"_q, std::unique_ptr<QPushButton>(scanButton()) != nullptr);
 	}
 
 	if (supportsFolders) {
