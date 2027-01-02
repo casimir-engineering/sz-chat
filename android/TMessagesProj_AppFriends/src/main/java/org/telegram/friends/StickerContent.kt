@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -50,16 +51,13 @@ private val corners = RoundedCornerShape(12.dp)
 @Composable
 internal fun StickerContent(item: JSONObject, shown: MessagePicture, size: DpSize, doubleTap: (() -> Unit)?, load: () -> Unit, menu: () -> Unit) {
     val edge = with(LocalDensity.current) { maxOf(size.width, size.height).roundToPx() }
-    val picture by produceState<Drawable?>(null, shown.path, edge) {
+    val preview = item.optJSONObject("thumbnail")?.string("path").orEmpty()
+    val picture by produceState<Drawable?>(null, shown.path, preview, edge) {
         value = if (shown.path.isBlank()) null else withContext(Dispatchers.IO) {
-            runCatching {
-                ImageDecoder.decodeDrawable(ImageDecoder.createSource(privateFile(shown.path))) { decoder, info, _ ->
-                    val longest = maxOf(info.size.width, info.size.height)
-                    require(longest in 1..8192)
-                    if (longest > edge) decoder.setTargetSize((info.size.width * edge / longest).coerceAtLeast(1),
-                        (info.size.height * edge / longest).coerceAtLeast(1))
-                }
-            }.getOrNull()
+            stickerDrawable(shown.path, edge) ?: preview.takeIf { it.isNotBlank() && it != shown.path }?.let {
+                ensureActive()
+                stickerDrawable(it, edge)
+            }
         }
     }
     val again = if (coming(item) == null) null else loadAgain(item)
@@ -76,3 +74,12 @@ internal fun StickerContent(item: JSONObject, shown: MessagePicture, size: DpSiz
             }
         })
 }
+
+private fun stickerDrawable(path: String, edge: Int): Drawable? = runCatching {
+    ImageDecoder.decodeDrawable(ImageDecoder.createSource(privateFile(path))) { decoder, info, _ ->
+        val longest = maxOf(info.size.width, info.size.height)
+        require(longest in 1..8192)
+        if (longest > edge) decoder.setTargetSize((info.size.width * edge / longest).coerceAtLeast(1),
+            (info.size.height * edge / longest).coerceAtLeast(1))
+    }
+}.getOrNull()

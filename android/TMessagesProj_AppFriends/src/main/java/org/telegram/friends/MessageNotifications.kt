@@ -530,12 +530,15 @@ internal object MessageNotifications : NotificationPresenter {
             val kept = open.toSet() + pending.keys + if (AppLock.locked) emptySet() else shown.keys
             withContext(Dispatchers.IO) { NoticePhotos.keepOnly(context, kept) }
             if (children.size < 2) {
+                val hasSummary = active.any { it.id == SUMMARY }
                 val survivor = children.singleOrNull()
                 if (survivor?.notification?.group == GROUP) {
                     if (!Notifications.allowed(context)) return@launch
                     manager.notify(survivor.tag, CHILD, Notification.Builder.recoverBuilder(context, survivor.notification)
                         .apply { if (rings(survivor.tag)) setGroup(null) else setGroup(ALONE).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY) }
                         .setOnlyAlertOnce(true).build())
+                    // Only wait for the regroup when the captured state has a summary to cancel.
+                    if (!hasSummary) return@launch
                     // Android can remove every remaining child when its summary is canceled.
                     // Wait until the survivor is no longer a child. A new post cancels this job.
                     val safe = withTimeoutOrNull(1_500) {
@@ -548,7 +551,7 @@ internal object MessageNotifications : NotificationPresenter {
                     }
                     if (safe != true) return@launch
                 }
-                if (active.any { it.id == SUMMARY }) manager.cancel(SUMMARY)
+                if (hasSummary) manager.cancel(SUMMARY)
                 return@launch
             }
             if (!Notifications.allowed(context)) return@launch

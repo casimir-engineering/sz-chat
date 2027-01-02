@@ -114,9 +114,10 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     BackHandler(active && folder != null && search == null) { store.leave(folder) }
     var newChat by remember { mutableStateOf(false) }
     val combined = remember(data, groups?.data) { inboxWithGroups(data, groups?.data) }
+    val activeChats = remember(combined, index) { index.rows(combined, null, false) }
     // What is unread in each app's tab: in chats that notify, and in muted ones. Both from the list, so that they change together.
     val tabsUnread = remember(linkedApps, guests, combined, index) {
-        val chats = index.rows(combined, null, false).filter { !incomingRequest(it) && it.optInt("unread_count") > 0 }
+        val chats = activeChats.filter { !incomingRequest(it) && it.optInt("unread_count") > 0 }
         linkedApps.associate { item ->
             val (own, others) = chats.partition { it.string("conversation_id").startsWith("${appTab(item.id)}:") }
             val (ownQuiet, ownHeard) = own.partition { it.optBoolean("muted") }
@@ -130,11 +131,14 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     val unread = remember(combined, index, base) {
         val chats = combined?.entries("rows").orEmpty().filter { isUnread(it, index.reminders) }
         // For a folder the same chats that its number counts.
-        val refs = index.rows(combined, null, false).filter { !incomingRequest(it) && isUnread(it, index.reminders) }
+        val refs = activeChats.filter { !incomingRequest(it) && isUnread(it, index.reminders) }
             .mapTo(hashSetOf()) { runCatching { chatRef(it) }.getOrNull() }
         chats.mapTo(hashSetOf(), ::listKey) + base?.items.orEmpty().filter { it.all.any(refs::contains) }.map { folderKey(it.id) }
     }
-    LocalContext.current.let { context -> SideEffect { ChatOrder.seen(context, combined?.entries("rows").orEmpty().size) } }
+    if (!ChatOrder.useful) {
+        val chatCount = remember(combined) { combined?.entries("rows").orEmpty().size }
+        SideEffect { ChatOrder.seen(context, chatCount) }
+    }
     val unreadFirst = ChatOrder.unreadFirst && search == null
     if (unreadFirst) {
         val now by rememberUpdatedState(unread)
@@ -173,7 +177,8 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
         // A chat in a folder shows there only. One of an app stays in its tab unless the folder is in that tab too.
         val sorted = if (search != null || archive) emptySet() else base?.items.orEmpty()
             .filter { app == null || base?.tabOf(it, appIds) == app.id }.flatMapTo(mutableSetOf()) { it.chats }
-        val chats = index.rows(combined, search, archive, tagHits.keys).filter { row ->
+        val candidates = if (search == null && !archive) activeChats else index.rows(combined, search, archive, tagHits.keys)
+        val chats = candidates.filter { row ->
             val ref = row.string("conversation_id")
             when {
                 app != null -> if (ref.startsWith("${appTab(app.id)}:")) incomingRequest(row) || ref !in sorted
@@ -209,7 +214,9 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     }
     val places = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var picked by remember(store) { mutableStateOf(emptySet<String>()) }
-    val selectedRows = remember(picked, rows) { rows.filter { it.string("conversation_id") in picked } }
+    val selectedRows = remember(picked, rows) {
+        if (picked.isEmpty()) emptyList() else rows.filter { it.string("conversation_id") in picked }
+    }
     // Folders are among the chats, and are selected in the same way.
     val selectedFolders = if (picked.isEmpty() || archive || search != null) emptyList() else base?.shown(folder, app?.id, appIds).orEmpty().filter { folderKey(it.id) in picked }
     val localIds = selectedRows.mapTo(linkedSetOf()) { it.string("conversation_id") } + selectedFolders.map { folderKey(it.id) }
@@ -524,7 +531,8 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                     val rows = rowsOf(app)
                     val folderRows = remember(base, combined, index, app?.id, folder, search, archive, waiting, appIds) {
                         if (base == null || combined == null || waiting || archive) emptyList()
-                        else index.rows(combined, null, false).let { chats -> (if (search != null) base.matching(search, folder, app?.id, appIds) else base.shown(folder, app?.id, appIds)).map { folderRow(it, chats, index, it.id in partly) } }
+                        else (if (search != null) base.matching(search, folder, app?.id, appIds) else base.shown(folder, app?.id, appIds))
+                            .map { folderRow(it, activeChats, index, it.id in partly) }
                     }
                     // A search shows the folders above the chats, in the person's own order.
                     val listed = remember(rows, folderRows, first, search != null) { if (folderRows.isEmpty()) rows else if (search != null) folderRows + rows else if (folder != null) sorted(folderRows) + rows else sorted(rows + folderRows) }

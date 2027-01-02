@@ -362,9 +362,13 @@ internal fun TranslateVisible(chat: String, list: LazyListState, items: List<JSO
         if (on) owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             try {
                 snapshotFlow {
-                    val keys = list.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.key }
-                    current.filter { it.string("item_id") in keys && !unfinished(it) }
-                        .map { it.string("item_id") to it.string("text").ifEmpty { copyText(it) } }
+                    val rows = current
+                    list.layoutInfo.visibleItemsInfo.sortedBy { it.index }.mapNotNull { place ->
+                        val row = rows.getOrNull(place.index) ?: return@mapNotNull null
+                        val id = row.string("item_id")
+                        if (id != place.key || unfinished(row)) return@mapNotNull null
+                        id to row.string("text").ifEmpty { copyText(row) }
+                    }
                 }.distinctUntilChanged().collectLatest { shown ->
                     delay(200) // Not every message that only scrolls past.
                     if (shown.isNotEmpty()) Translation.visible(chat, shown.map { it.first })
