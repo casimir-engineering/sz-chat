@@ -20,6 +20,7 @@ use szfriends_core::sync::Kind;
 pub(in crate::service) mod local;
 
 pub(in crate::service) const CAPABILITY: &str = "chats.linked";
+pub(in crate::service) const QUOTE_ORIGINAL: &str = "chats.quote_original";
 pub(super) const REQUEST: &str = "request:";
 /// Chats a list shows at first, and with every "earlier".
 const LISTED: usize = 300;
@@ -301,7 +302,10 @@ fn message_of(state: &State, app: &str, thread: &str, event: &str) -> Option<(St
     .flatten()
 }
 
-fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat: &LinkedChat, row: Row, look: Look) -> Option<LinkedItem> {
+fn item(
+    state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat: &LinkedChat, row: Row,
+    look: Look, include_reactions: bool,
+) -> Option<LinkedItem> {
     let carrier = item_row_at(&state.store, row.seq)?;
     let mut facts = state.item_facts(carrier);
     let extra = &row.extra;
@@ -474,9 +478,11 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
             actions.push(("load_item", builder.linked_coming("again", "")));
         }
     }
-    let reactions = reactions(state, &app.facts.id, thread, name);
-    if !reactions.is_empty() {
-        more.insert("reactions".into(), json!(reactions));
+    if include_reactions {
+        let reactions = reactions(state, &app.facts.id, thread, name);
+        if !reactions.is_empty() {
+            more.insert("reactions".into(), json!(reactions));
+        }
     }
     if let Some(shown) = ends::shown(state, &app.facts.id, thread, [&row.event, &row.twin]) {
         more.insert("expires".into(), shown);
@@ -612,11 +618,34 @@ fn page(state: &State, app: &str, thread: &str, limit: usize, highlight: Option<
         offset = (newer as usize).saturating_sub(PAGE / 2) + limit.saturating_sub(300);
         size = limit.min(300);
     }
-    let mut q = c
-        .prepare_cached(&format!(
+    let sql = if place.is_none() {
+        // Bundled SQLite merges these two ordered index ranges with the page limit on each arm.
+        #[cfg(not(target_os = "ios"))]
+        let page = "page AS (
+            SELECT seq,ts FROM szp_items INDEXED BY szp_recent WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0
+            UNION ALL
+            SELECT seq,ts FROM szp_items INDEXED BY szp_recent WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1
+            ORDER BY ts DESC,seq DESC LIMIT ?3
+        )";
+        // With system SQLite, bound the input of each arm explicitly.
+        #[cfg(target_os = "ios")]
+        let page = "recent AS (
+            SELECT seq,ts FROM (SELECT seq,ts FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0
+                ORDER BY ts DESC,seq DESC LIMIT ?3)
+            UNION ALL
+            SELECT seq,ts FROM (SELECT seq,ts FROM szp_items WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1
+                ORDER BY ts DESC,seq DESC LIMIT ?3)
+        ), page AS (SELECT seq FROM recent ORDER BY ts DESC,seq DESC LIMIT ?3)";
+        format!(
+            "WITH {page} {ROW} WHERE i.seq IN (SELECT seq FROM page)
+            ORDER BY i.ts DESC,i.seq DESC LIMIT ?3 OFFSET ?4"
+        )
+    } else {
+        format!(
             "{ROW} WHERE i.app=?1 AND i.thread=?2 AND i.kind=i.outgoing ORDER BY i.ts DESC,i.seq DESC LIMIT ?3 OFFSET ?4"
-        ))
-        .map_err(internal)?;
+        )
+    };
+    let mut q = c.prepare_cached(&sql).map_err(internal)?;
     let mut rows: Vec<Row> = q
         .query_map(params![app, thread, (size + 1) as i64, offset as i64], row)
         .map_err(internal)?
@@ -695,7 +724,7 @@ pub(super) fn shelf(state: &State, builder: &SnapshotBuilder, id: &str, shelf: &
         let place = (row.ts as f64, row.seq);
         if kinds != 0 && shelf.takes(kinds, place) {
             // As before the app was linked: a missing preview is asked for, never the file itself.
-            items.extend(item(state, builder, &app, &thread, &chat, row, Look::Old));
+            items.extend(item(state, builder, &app, &thread, &chat, row, Look::Old, true));
         }
         if shelf.is_full() {
             break;
@@ -727,7 +756,7 @@ pub(in crate::service) fn view(state: &State, builder: &SnapshotBuilder, shown: 
         .filter_map(|row| {
             let look = if row.extra["history"] == true { Look::Old } else { Look::New };
             let look = if shown.view == ViewKind::ConversationPreview { Look::Row } else { look };
-            item(state, builder, &app, &thread, &chat, row, look)
+            item(state, builder, &app, &thread, &chat, row, look, true)
         })
         .collect();
     let mut data = builder.linked_conversation(&chat, &items, earlier, later, highlight, elsewhere, now);
@@ -810,7 +839,7 @@ fn rows(state: &State, builder: &SnapshotBuilder, shown: &Subscription, time: f6
             }
             listed += 1;
             let newest = page(state, id, &thread, 1, None)?.0.pop();
-            let newest = newest.and_then(|row| item(state, builder, &app, &thread, &chat, row, Look::Row));
+            let newest = newest.and_then(|row| item(state, builder, &app, &thread, &chat, row, Look::Row, true));
             #[cfg(feature = "translate")]
             let newest = newest.map(|mut item| {
                 state.translate_linked(Some(&builder.new_message()), &chat.id, &mut item);
@@ -2061,7 +2090,14 @@ fn search(state: &State, client: u64, req: &Value, only: Option<(&App, &str)>) -
         apps.retain(|app| !without_ai(c, &format!("{REF}{}:", app.facts.id)));
     }
     let one_chat = only.map(|(app, thread)| format!("{REF}{}:{thread}", app.facts.id));
-    let again = state.translated_items(client, one_chat.as_deref(), &words);
+    // An Android quote without a known target is compared with the original words in this chat.
+    let quote_original = cfg!(target_os = "android") && only.is_some()
+        && req["quote_original"] == true && req["assistant"] != true;
+    let again = if quote_original {
+        HashMap::new()
+    } else {
+        state.translated_items(client, one_chat.as_deref(), &words)
+    };
     // A card's title and a file's name are looked at below: this SQLite reads no JSON.
     let has_word = "(instr(lower(i.body),?)>0 OR instr(i.extra,'\"card\":{')>0
         OR (instr(i.extra,'\"media\":{')>0 AND instr(lower(i.extra),?)>0))";
@@ -2152,7 +2188,7 @@ pub(in crate::service) fn note(state: &State, builder: &SnapshotBuilder, seq: i6
     let row = c.often(&format!("{ROW} WHERE i.seq=?1"), [seq], row).ok()?;
     let sender = row.sender.clone();
     let quiet = seen || chat.muted || row.own() || needs::covers(state, &app.facts.id, &thread);
-    let item = item(state, builder, &app, &thread, &chat, row, Look::Row)?;
+    let item = item(state, builder, &app, &thread, &chat, row, Look::Row, false)?;
     #[cfg(feature = "translate")]
     let item = {
         let mut item = item;

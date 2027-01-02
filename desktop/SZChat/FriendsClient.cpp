@@ -3,6 +3,7 @@
 #include "ChatTranslator.h"
 
 #include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QHash>
@@ -14,6 +15,8 @@
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTimer>
+
+#include <algorithm>
 
 #ifdef Q_OS_UNIX
 #include <sys/socket.h>
@@ -187,6 +190,7 @@ struct FriendsClient::Session final : QObject {
 	struct Request {
 		QString view;
 		bool cancelled = false;
+		bool transferCancel = false;
 	};
 	struct View {
 		QString token;
@@ -480,7 +484,7 @@ struct FriendsClient::Session final : QObject {
 		Q_EMIT owner->disconnected(message);
 	}
 
-	void close() {
+	void close(bool normalStop = false) {
 		if (closing) {
 			return;
 		}
@@ -488,8 +492,17 @@ struct FriendsClient::Session final : QObject {
 		ready = false;
 		Q_EMIT owner->closing();
 		deadline.stop();
+		const auto graceful = QDeadlineTimer(1200, Qt::PreciseTimer);
+		const auto cancelPending = normalStop && greeted && std::any_of(
+			pending.cbegin(), pending.cend(), [](const Request &request) { return request.transferCancel; });
+		// Quit can follow a Cancel in the same event turn, while its frame is still in Qt's write buffer.
+		if (cancelPending && socket.state() == QLocalSocket::ConnectedState) {
+			while (socket.bytesToWrite() > 0 && !graceful.hasExpired()) {
+				if (!socket.waitForBytesWritten(int(graceful.remainingTime()))) break;
+			}
+		}
 		socket.abort();
-		if (process.state() != QProcess::NotRunning && !process.waitForFinished(1200)) {
+		if (process.state() != QProcess::NotRunning && !process.waitForFinished(int(graceful.remainingTime()))) {
 			process.terminate();
 			if (!process.waitForFinished(400)) {
 				process.kill();
@@ -536,7 +549,7 @@ void FriendsClient::start() {
 
 void FriendsClient::stop() {
 	if (_session) {
-		_session->close();
+		_session->close(true);
 		_session.release()->deleteLater();
 	}
 }
@@ -592,7 +605,7 @@ QString FriendsClient::send(const QString &type, QJsonObject fields) {
 	const auto view = (type == "open_conversation")
 		? u"conversation"_q
 		: (type == "subscribe") ? fields.value("view").toString() : QString();
-	session->pending.insert(id, { view });
+	session->pending.insert(id, { view, false, type == "cancel_transfer" });
 	if (!view.isEmpty()) {
 		++session->opening;
 	}

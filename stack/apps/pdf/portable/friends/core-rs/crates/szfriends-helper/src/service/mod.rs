@@ -192,6 +192,9 @@ const CAPABILITIES: &[&str] = &[
 
 fn capabilities(bluetooth: bool) -> Vec<String> {
     let mut capabilities: Vec<String> = CAPABILITIES.iter().map(|c| (*c).to_owned()).collect();
+    if cfg!(target_os = "android") {
+        capabilities.push(plugins::chats::QUOTE_ORIGINAL.to_owned());
+    }
     if bitchat::SUPPORTED {
         capabilities.push(bitchat::CAPABILITY.to_owned());
     }
