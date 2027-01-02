@@ -10,6 +10,82 @@ pub(in crate::service) const CAPABILITY: &str = "contacts.linked";
 /// Stands where a conversation's ID does, and is never one.
 pub(super) const CONTACTS: &str = "contacts";
 const PAGE: usize = 1000;
+pub(in crate::service) const TAG_REF: &str = "contact:";
+
+// Generation lives with the row. Triggers also rotate it if an older Core processes a removal.
+pub(super) const TAG_IDENTITIES: &str = "
+ALTER TABLE szp_members ADD COLUMN tag_epoch TEXT NOT NULL DEFAULT '0';
+CREATE TRIGGER szp_member_tag_insert AFTER INSERT ON szp_members WHEN new.thread='contacts'
+BEGIN
+  UPDATE szp_members SET tag_epoch=lower(hex(randomblob(16)))
+  WHERE app=new.app AND thread=new.thread AND member=new.member;
+END;
+CREATE TRIGGER szp_member_tag_removed AFTER UPDATE OF gone,me ON szp_members
+WHEN old.thread='contacts' AND old.gone=0 AND old.me=0 AND (new.gone<>0 OR new.me<>0)
+BEGIN
+  UPDATE szp_members SET tag_epoch=lower(hex(randomblob(16)))
+  WHERE app=new.app AND thread=new.thread AND member=new.member;
+END;";
+
+fn tag_ref(app: &str, member: &str, epoch: &str) -> String {
+    format!("{TAG_REF}{app}:{member}:{epoch}")
+}
+
+pub(super) fn current_tag_ref(c: &Connection, app: &str, member: &str) -> Result<Option<String>> {
+    let mut read = c.prepare_cached(
+        "SELECT tag_epoch FROM szp_members WHERE app=?1 AND thread=?2 AND member=?3 AND gone=0 AND me=0",
+    ).map_err(internal)?;
+    let epoch: Option<String> = read.query_row([app, CONTACTS, member], |row| row.get(0)).optional().map_err(internal)?;
+    Ok(epoch.map(|epoch| tag_ref(app, member, &epoch)))
+}
+
+/// Only a currently usable app's real address-book members. An explicit incoming DM that is
+/// shown here may provide a search alias; membership itself remains on the contact ID.
+pub(in crate::service) fn tag_targets<'a>(
+    c: &Connection,
+    refs: impl IntoIterator<Item = &'a String>,
+) -> Result<HashMap<&'a str, Option<String>>> {
+    let mut refs = refs.into_iter().peekable();
+    if refs.peek().is_none() {
+        return Ok(HashMap::new());
+    }
+    let mut app = linked_app(c)?;
+    let mut member = c.prepare_cached(
+        "SELECT t.thread
+        FROM szp_members m LEFT JOIN szp_threads t
+          ON t.app=m.app AND t.thread=m.chat AND t.outgoing=0 AND t.grp=0
+          AND NOT EXISTS(SELECT 1 FROM szp_chats h WHERE h.app=t.app AND h.thread=t.thread AND h.hidden=1)
+        WHERE m.app=?1 AND m.thread=?2 AND m.member=?3 AND m.tag_epoch=?4 AND m.gone=0 AND m.me=0",
+    ).map_err(internal)?;
+    let mut usable = HashMap::new();
+    let mut found = HashMap::new();
+    for reference in refs {
+        let Some((id, person, epoch)) = reference.strip_prefix(TAG_REF).and_then(|rest| {
+            let (id, contact) = rest.split_once(':')?;
+            let (person, epoch) = contact.split_once(':')?;
+            Some((id, person, epoch))
+        }) else {
+            continue;
+        };
+        let linked = match usable.get(id) {
+            Some(linked) => *linked,
+            None => {
+                let linked = app.exists([id]).map_err(internal)?;
+                usable.insert(id, linked);
+                linked
+            }
+        };
+        if !linked {
+            continue;
+        }
+        let chat: Option<Option<String>> =
+            member.query_row([id, CONTACTS, person, epoch], |row| row.get(0)).optional().map_err(internal)?;
+        if let Some(chat) = chat {
+            found.insert(reference.as_str(), chat.map(|thread| format!("{REF}{id}:{thread}")));
+        }
+    }
+    Ok(found)
+}
 /// Rows that are on the screen, whose pictures are worth getting.
 const SHOWN: usize = 100;
 /// Starting a chat takes no longer, or it failed.
@@ -22,6 +98,7 @@ pub(super) struct Contact {
     id: String,
     /// Where the app names them: [`CONTACTS`], or a group.
     listed: String,
+    tag_epoch: Option<String>,
     pub(super) name: String,
     picture: String,
     /// The chat with them, if there is one, also one that was deleted here.
@@ -70,7 +147,7 @@ fn contacts(c: &Connection, app: &str, listed: &str, only: Option<&str>) -> Resu
     let chats = Chats::new(c, app)?;
     let mut q = c
         .prepare_cached(
-            "SELECT member,name,picture,chat,start,ts FROM szp_members
+            "SELECT member,name,picture,chat,start,ts,tag_epoch FROM szp_members
             WHERE app=?1 AND thread=?2 AND gone=0 AND me=0 AND (?3 IS NULL OR member=?3) ORDER BY member",
         )
         .map_err(internal)?;
@@ -88,6 +165,7 @@ fn contacts(c: &Connection, app: &str, listed: &str, only: Option<&str>) -> Resu
                 chat,
                 id,
                 listed: listed.to_owned(),
+                tag_epoch: if listed == CONTACTS { Some(r.get(6)?) } else { None },
             })
         })
         .and_then(Iterator::collect)
@@ -126,6 +204,7 @@ fn from_chats(c: &Connection, app: &str) -> Result<Vec<Contact>> {
         out.push(Contact {
             id: format!("chat:{thread}"),
             listed: CONTACTS.to_owned(),
+            tag_epoch: None,
             name: head.title,
             picture: String::new(),
             chat: Some(thread),
@@ -179,6 +258,9 @@ pub(super) fn list(state: &State, app: &str, req: &Value, strings: &Strings) -> 
         // Without a picture they have the colour that they have in the chat list.
         let avatar = builder.linked_avatar(&path, chat.as_ref().unwrap_or(&one.name), &one.name);
         let mut row = json!({"id":one.id,"name":one.name,"avatar":avatar});
+        if let Some(epoch) = &one.tag_epoch {
+            row["tag_ref"] = json!(tag_ref(app, &one.id, epoch));
+        }
         if start {
             row["can_start"] = json!(true);
         }

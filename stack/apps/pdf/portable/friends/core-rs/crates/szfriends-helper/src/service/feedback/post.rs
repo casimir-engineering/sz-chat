@@ -192,7 +192,7 @@ pub(super) fn tidy(store: &Store) {
             remove(&entry.path());
         }
     }
-    for (id, _) in rows.iter().filter(|(id, state)| *state == SENDING && !path(store, id).is_file()) {
+    for (id, _) in rows.iter().filter(|(id, state)| *state == SENDING && missing_payload(&path(store, id))) {
         let _ = db.execute("UPDATE feedback_posts SET state=?2 WHERE id=?1", params![id, FAILED]);
     }
 }
@@ -568,7 +568,9 @@ impl State {
         let (reader, skew, input) = (channel.reader.clone(), channel.skew, self.input.clone());
         let (channel, file) = (channel.id.clone(), path(&self.store, &id));
         let work = move || {
-            let answer = std::fs::read(file).and_then(|item| {
+            let payload = std::fs::read(file);
+            let unreadable = payload.is_err();
+            let answer = payload.and_then(|item| {
                 // An older relay does not look at the proof and counts it as feedback.
                 let proof = reader.authorization("POST", "/v1/feedback", now_ms() + skew);
                 http.call(&Call {
@@ -588,7 +590,7 @@ impl State {
                     if tried.0 == 200 && !signed {
                         let _ = set_meta(&state.store, "last_sent", now_ms());
                     }
-                    state.post_answered(at, &id, tried);
+                    state.post_answered(at, &id, tried, unreadable);
                 }
             };
             let _ = input.send(Input::Deferred(Box::new(back)));
@@ -596,8 +598,8 @@ impl State {
         std::thread::Builder::new().name("szfriends-feedback".into()).spawn(work).ok();
     }
 
-    fn post_answered(&mut self, at: usize, id: &str, tried: Tried) {
-        let gone = !path(&self.store, id).is_file();
+    fn post_answered(&mut self, at: usize, id: &str, tried: Tried, unreadable: bool) {
+        let gone = missing_payload(&path(&self.store, id));
         let rests = self.at_rest();
         let channel = &mut self.feedback.channels[at];
         let posts = &mut channel.posts;
@@ -609,7 +611,7 @@ impl State {
             400 | 413 => FAILED,
             _ if gone => FAILED,
             _ => {
-                posts.pace.failed(id, tried, rests);
+                posts.pace.upload_failed(id, tried, rests, unreadable);
                 crate::log!("feedback: a post is not sent yet (answer {status}), {} waiting", posts.waiting);
                 return;
             }

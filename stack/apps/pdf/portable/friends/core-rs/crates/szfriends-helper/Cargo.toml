@@ -18,6 +18,8 @@ path = "src/main.rs"
 # What the desktop helper ships with: online everywhere, and Bluetooth through BlueZ on Linux (the feature compiles
 # nothing elsewhere).
 default = ["online", "bluetooth", "quic"]
+# Explicit opt-in for reviewed Windows Qt dual-role Bitchat hosts.
+bitchat-windows-host = []
 # SZ Chat's feedback channel (`src/service/feedback.rs`). SZ Chat's own builds turn it on, never a default: the other
 # apps' helpers have neither its code nor its tables.
 feedback = ["online", "szfriends-online/https"]
@@ -49,6 +51,10 @@ netsim = ["szfriends-iroh?/netsim"]
 szfriends-mailbox-crypto = { path = "../szfriends-mailbox-crypto", optional = true }
 szfriends-reader = { path = "../szfriends-reader", optional = true }
 base64 = "0.22"
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+miniz_oxide = { version = "=0.9.1", default-features = false }
+x25519-dalek = { version = "3.0.0", default-features = false }
 opus = "0.4"
 chacha20poly1305 = "0.10.1"
 tempfile = { version = "3", optional = true }

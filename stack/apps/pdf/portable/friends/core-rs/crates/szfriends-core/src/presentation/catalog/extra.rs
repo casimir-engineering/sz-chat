@@ -237,6 +237,8 @@ pub(super) const JOIN: &[(&str, &str)] = &[
     // Conversations of a linked app. A message there is "Sent" once the app has sent it.
     ("linked.status.delivered", "Sent"),
     ("linked.status.failed", "Not sent"),
+    ("linked.withdrawal.requested", "Cancellation requested"),
+    ("linked.withdrawal.unconfirmed", "Cancellation unconfirmed"),
     ("linked.transfer.get", "Download"),
     ("linked.transfer.failed", "Couldn’t download this"),
     ("linked.transfer.gone", "No longer available"),

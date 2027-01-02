@@ -67,7 +67,7 @@ fn record_from_row(row: &Row) -> rusqlite::Result<TransferRecord> {
 }
 
 pub(super) fn rows(conn: &Connection, tail: &str, binds: &[&dyn rusqlite::ToSql]) -> Result<Vec<TransferRecord>> {
-    let mut statement = conn.prepare(&format!("SELECT {COLUMNS} FROM transfers {tail}"))?;
+    let mut statement = conn.prepare_cached(&format!("SELECT {COLUMNS} FROM transfers {tail}"))?;
     let records = statement.query_map(binds, record_from_row)?;
     Ok(records.collect::<std::result::Result<_, _>>()?)
 }

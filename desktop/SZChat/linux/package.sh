@@ -42,6 +42,7 @@ for language in eng chi_sim chi_tra jpn fra deu spa rus; do
     cp "$(dpkg -L "tesseract-ocr-${language//_/-}" | grep "/$language.traineddata$")" "$app/usr/share/tessdata/"
 done
 cp "$here/../../LICENSE" "$here/../../LEGAL" "$here/../licenses-linux.txt" "$app/usr/share/licenses/szchat/"
+cp "$here/../../../stack/apps/pdf/portable/friends/core-rs/BITCHAT-NOTICES.txt" "$app/usr/share/licenses/szchat/"
 id=app.shenzhen.szchat
 cat > "$app/$id.desktop" <<D
 [Desktop Entry]

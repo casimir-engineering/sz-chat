@@ -67,8 +67,8 @@ impl IntentState for World {
     fn client_capabilities(&self) -> &BTreeSet<String> {
         &self.capabilities
     }
-    fn sent_before(&self, client_token: &str) -> bool {
-        self.sent.contains(client_token)
+    fn sent_before(&self, _conversation_id: &str, client_token: &str) -> Result<bool, IntentError> {
+        Ok(self.sent.contains(client_token))
     }
 }
 

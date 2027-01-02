@@ -339,6 +339,9 @@ impl State {
     /// Files give way to a call, whomever they are for, on a connection's first moment too.
     pub(super) fn files_give_way(&mut self) {
         let call = self.calls.using_media();
+        if call {
+            self.bitchat.stop();
+        }
         #[cfg(feature = "quic")]
         szfriends_iroh::set_beside_call(call);
         for session in self.sessions.map.values_mut() {

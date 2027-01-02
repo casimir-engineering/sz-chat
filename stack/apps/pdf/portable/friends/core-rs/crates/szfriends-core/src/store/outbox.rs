@@ -295,6 +295,31 @@ impl Store {
     /// The entry and the history item it delivers, in one transaction. New entries start Queued; an existing id is
     /// refused (Constraint).
     pub fn enqueue(&mut self, entry: &OutboxEntry, item: Option<&Item>) -> Result<OutboxEntry> {
+        self.enqueue_with(entry, item, |_| Ok(()))
+    }
+
+    /// Commit the requested withdrawal and stop retrying the original in one write.
+    /// Keep the original history row for the connector's actual outcome.
+    pub fn enqueue_linked_withdrawal(&mut self, entry: &OutboxEntry, item: &Item, original: &str) -> Result<OutboxEntry> {
+        if self.in_batch() || entry.kind != OutboxKind::Message {
+            return Err(StoreError::Stale);
+        }
+        let peer = &entry.conversation_id;
+        self.enqueue_with(entry, Some(item), |conn| {
+            let known: bool = conn.often(
+                "SELECT EXISTS(SELECT 1 FROM outbox WHERE conversation_id=?1 AND item_id=?2 AND kind=?3)",
+                params![peer, original, OutboxKind::Message as i64], |row| row.get(0),
+            )?;
+            if !known {
+                return Err(StoreError::Stale);
+            }
+            withdraw(conn, original, peer, OutboxKind::Message)
+        })
+    }
+
+    fn enqueue_with(
+        &mut self, entry: &OutboxEntry, item: Option<&Item>, finish: impl FnOnce(&Connection) -> Result<()>,
+    ) -> Result<OutboxEntry> {
         let valid = is_valid_identifier(&entry.entry_id)
             && is_valid_identifier(&entry.conversation_id)
             && entry.item_id.as_deref().is_none_or(is_valid_identifier)
@@ -328,6 +353,7 @@ impl Store {
                     unix_now()
                 ],
             )?;
+            finish(conn)?;
             Ok(OutboxEntry {
                 state: OutboxState::Queued,
                 queued_at: entry.created_at,
@@ -345,6 +371,67 @@ impl Store {
     /// Every entry one intent created, oldest first.
     pub fn outbox_entries_with_client_token(&self, token: &str) -> Result<Vec<OutboxEntry>> {
         entries(&self.conn, "WHERE client_token = ?1 ORDER BY created_at, entry_id", &[&token])
+    }
+
+    /// Whether the token belongs to this conversation. Refuse reuse across chats so older readers
+    /// that look up only the token still see at most one conversation.
+    pub fn has_direct_send(&self, conversation: &str, token: &str) -> Result<bool> {
+        let (first, last): (Option<String>, Option<String>) = self.conn.often(
+            "SELECT min(conversation_id),max(conversation_id) FROM outbox WHERE client_token=?1 AND kind IN (?2,?3)",
+            params![token, OutboxKind::Message as i64, OutboxKind::Offer as i64],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        match (first.as_deref(), last.as_deref()) {
+            (None, None) => Ok(false),
+            (Some(first), Some(last)) if first == conversation && last == conversation => Ok(true),
+            _ => Err(StoreError::Stale),
+        }
+    }
+
+    /// The history of older sends for which only their token-bearing entries are available.
+    pub fn direct_send_entries(&self, conversation: &str, token: &str) -> Result<Vec<OutboxEntry>> {
+        entries(
+            &self.conn,
+            "WHERE conversation_id=?1 AND client_token=?2 AND kind IN (?3,?4) ORDER BY created_at, entry_id",
+            &[&conversation, &token, &(OutboxKind::Message as i64), &(OutboxKind::Offer as i64)],
+        )
+    }
+
+    /// Store the exact reply as part of the send's savepoint. Its outbox anchor owns the lifetime.
+    pub fn keep_direct_send_reply(&mut self, conversation: &str, token: &str, reply: &str) -> Result<()> {
+        self.write(|conn| {
+            // Rust-only local metadata. Older readers ignore the extra table and still delete its anchors.
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS local_send_replies(
+                entry_id TEXT PRIMARY KEY NOT NULL REFERENCES outbox(entry_id) ON DELETE CASCADE,
+                reply TEXT NOT NULL) WITHOUT ROWID;")?;
+            let inserted = conn.execute(
+                "INSERT INTO local_send_replies(entry_id,reply)
+                 SELECT entry_id,?1 FROM outbox WHERE conversation_id=?2 AND client_token=?3 AND kind IN (?4,?5)",
+                params![reply, conversation, token, OutboxKind::Message as i64, OutboxKind::Offer as i64],
+            )?;
+            if inserted != 1 {
+                return Err(StoreError::Invalid("send reply needs one outbox anchor"));
+            }
+            Ok(())
+        })
+    }
+
+    /// No table or no row means a legacy press. Report read errors separately from missing data.
+    pub fn direct_send_reply(&self, conversation: &str, token: &str) -> Result<Option<String>> {
+        let exists: bool = self.conn.often(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_send_replies')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(None);
+        }
+        Ok(self.conn.query_row(
+            "SELECT r.reply FROM local_send_replies r JOIN outbox o ON o.entry_id=r.entry_id
+             WHERE o.conversation_id=?1 AND o.client_token=?2 AND o.kind IN (?3,?4)",
+            params![conversation, token, OutboxKind::Message as i64, OutboxKind::Offer as i64],
+            |row| row.get(0),
+        ).optional()?)
     }
 
     /// Queued, Connecting and Sending entries for one friend, oldest first: what to send when a session goes live.

@@ -52,6 +52,12 @@ pub(super) struct Area {
     rights: Option<(u64, bool)>,
 }
 
+impl Area {
+    pub(super) fn has_reach(&self) -> bool {
+        !self.reach.is_empty()
+    }
+}
+
 impl super::group_files::Area {
     pub(super) fn refused(&mut self, session: u64, copy: &str, gone: bool) {
         let (times, until) =

@@ -79,6 +79,7 @@ void ChatWindow::State::friendInfo(QVBoxLayout *box, const QString &ref) {
 	const auto heading = ChatHide::personal(label(legible(str(known, "title")), u"heading"_q, true));
 	heading->setAlignment(Qt::AlignCenter);
 	page->addWidget(heading);
+	if (const auto tags = chatTagsButton(ref)) page->addWidget(tags, 0, Qt::AlignCenter);
 	const auto way = label(route(known), u"meta"_q, true);
 	way->setAlignment(Qt::AlignCenter);
 	// It can come later, and what is below it must not move under the pointer then.

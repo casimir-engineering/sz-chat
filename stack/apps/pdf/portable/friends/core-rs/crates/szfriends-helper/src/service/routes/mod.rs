@@ -247,6 +247,9 @@ impl State {
         self.check_iroh_bindings();
         self.close_replaced();
         self.gather_local_status(now);
+        if self.phone_in_background() {
+            self.bitchat.stop();
+        }
         self.mobile_data_pass(now);
         #[cfg(feature = "quic")]
         {

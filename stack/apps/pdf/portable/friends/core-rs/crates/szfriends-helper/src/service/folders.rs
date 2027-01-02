@@ -118,7 +118,7 @@ enum Action {
     },
 }
 
-fn name(text: &str) -> Result<String> {
+pub(super) fn name(text: &str) -> Result<String> {
     let clean = text.trim();
     if clean.is_empty() || clean.chars().count() > 80 || unsafe_text(text, false) {
         return Err(invalid());
@@ -155,7 +155,7 @@ pub(super) fn linked_chats(conn: &Connection) -> HashSet<String> {
     book.folders.into_iter().flat_map(|folder| folder.chat_ids).filter(|id| is_ref(id)).collect()
 }
 
-fn check_chats(conn: &Connection, ids: &[String], joined: bool) -> Result<()> {
+pub(super) fn check_chats(conn: &Connection, ids: &[String], joined: bool) -> Result<()> {
     let mut direct = conn
         .prepare(if joined {
             "SELECT 1 FROM friends WHERE conversation_id=?1 AND relation=2 AND key_change_pending=0 AND NOT EXISTS(SELECT 1 FROM szp_apps a WHERE a.peer=?1 AND (EXISTS(SELECT 1 FROM szp_items i WHERE i.app=a.app AND i.kind=0 AND i.outgoing=0) OR EXISTS(SELECT 1 FROM szp_threads t WHERE t.app=a.app AND t.outgoing=0)))"

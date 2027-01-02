@@ -140,7 +140,12 @@ impl SyncEngine {
     }
 
     pub fn is_file_requested(&self, store: &Store, transfer_id: &str) -> bool {
-        sync_log::state(&store.conn, &want_key(transfer_id)).is_ok_and(|v| v != Value::Null)
+        self.file_requested(store, transfer_id).unwrap_or(false)
+    }
+
+    /// Whether a request remains, preserving a store error for callers that are cancelling it.
+    pub fn file_requested(&self, store: &Store, transfer_id: &str) -> Result<bool, SyncError> {
+        Ok(sync_log::state(&store.conn, &want_key(transfer_id))? != Value::Null)
     }
 
     /// Cancel after Get: what arrived so far waits in received/.partial/ for another Get.

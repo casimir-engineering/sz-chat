@@ -50,6 +50,7 @@ const INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS szp_shown ON szp_items(app,thread,ts DESC,seq DESC) WHERE kind=outgoing",
     "CREATE INDEX IF NOT EXISTS szp_offers ON szp_items(seq) WHERE kind=1 AND outgoing=0",
     "CREATE INDEX IF NOT EXISTS outbox_waiting_since ON outbox(created_at) WHERE state IN (0,1,2)",
+    "CREATE INDEX IF NOT EXISTS transfers_incoming_wait ON transfers(conversation_id) WHERE outgoing=0 AND state IS 4",
 ];
 
 /// Makes the index with this number. False: there are no more. One that can't be made now (a full disk, no linked

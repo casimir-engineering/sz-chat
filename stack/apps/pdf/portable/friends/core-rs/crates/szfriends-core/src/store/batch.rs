@@ -78,6 +78,13 @@ impl Store {
         Ok(())
     }
 
+    /// Removes snapshots from an aborted send after the batch no longer owns them.
+    pub fn discard_uncommitted_outgoing(&self, staged: &[String]) {
+        let copies = staged.iter().filter(|id| matches!(self.transfer(id), Ok(None)))
+            .flat_map(|id| [self.state_dir().join("outgoing").join(id), self.sender_tree_path(id)]);
+        super::transfer_files::delete_private(self.state_dir(), copies);
+    }
+
     /// Whether writes now join a batch (files are then made durable by its commit).
     pub fn in_batch(&self) -> bool {
         self.batch.is_some()

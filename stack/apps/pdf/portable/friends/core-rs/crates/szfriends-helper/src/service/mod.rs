@@ -59,8 +59,11 @@ mod links;
 #[cfg(feature = "online")]
 mod mailbox;
 mod folders;
+mod tags;
 mod plugins;
 mod mesh;
+mod bitchat;
+mod bitchat_wire;
 mod message_info;
 mod meter;
 #[cfg(feature = "online")]
@@ -156,6 +159,7 @@ const CAPABILITIES: &[&str] = &[
     "groups.search",
     "mesh.relay",
     "chat.folders",
+    tags::CAPABILITY,
     "chat.folders.nested",
     folders::TABS,
     folders::MUTE,
@@ -188,6 +192,9 @@ const CAPABILITIES: &[&str] = &[
 
 fn capabilities(bluetooth: bool) -> Vec<String> {
     let mut capabilities: Vec<String> = CAPABILITIES.iter().map(|c| (*c).to_owned()).collect();
+    if bitchat::SUPPORTED {
+        capabilities.push(bitchat::CAPABILITY.to_owned());
+    }
     if bluetooth {
         capabilities.insert(1, "nearby.bluetooth".to_owned());
     }
@@ -514,6 +521,7 @@ pub(crate) struct State {
     #[cfg(feature = "translate")]
     translate: translate::Translate,
     mesh: mesh::Relay,
+    bitchat: bitchat::Session,
     pub identity: Identity,
     pub store: Store,
     pub clients: HashMap<u64, Client>,

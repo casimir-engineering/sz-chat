@@ -304,6 +304,15 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	search->setMinimumHeight(st::button);
 	search->setMaxLength(200);
 	connect(search, &QLineEdit::textChanged, this, &State::refreshList);
+	connect(search, &QLineEdit::textChanged, this, &State::queueChatTags);
+	tagsRefresh.setSingleShot(true);
+	connect(&tagsRefresh, &QTimer::timeout, this, [this] {
+		if (online && supportsChatTags) {
+			askQuietly(u"chat_tags"_q, {}, [this](bool ok, QJsonObject data) {
+				if (ok) acceptChatTags(data);
+			});
+		}
+	});
 	connect(search, &QLineEdit::returnPressed, this, [this] {
 		if (!search->text().trimmed().isEmpty()) findMessages(true);
 	});
@@ -620,6 +629,9 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	if (folderDialog) folderDialog->done(QDialog::Rejected);
 	linking.busy = false;
 	callbacks.clear();
+	tagsRefresh.stop();
+	tagsByChat.clear();
+	tagsRevision = -1;
 	goingAgain.clear();
 	if (stickers.stop) stickers.stop(!keepDrafts);
 	placing = false; // Nobody answers any more.
@@ -711,6 +723,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	channel.watched = false;
 	plugin.extended = plugin.enabled && capabilities.contains(u"chat.plugins2"_q);
 	supportsFolders = capabilities.contains(u"chat.folders"_q);
+	supportsChatTags = capabilities.contains(u"chat.tags"_q);
 	tabFolders = capabilities.contains(u"chat.folders.tabs"_q);
 	nestedFolders = capabilities.contains(u"chat.folders.nested"_q);
 	groupSearch = capabilities.contains(u"groups.search"_q);
@@ -773,6 +786,7 @@ void ChatWindow::State::onDisconnect(const QString &reason) {
 	const auto opened = id.isEmpty() ? deferredAlertThread : (grouped ? u"group:"_q : QString()) + id;
 	const auto unsent = std::exchange(sendingReplies, {});
 	online = false;
+	supportsChatTags = false;
 	focusThread.clear();
 	readThrough.clear();
 	listToken.clear();

@@ -361,16 +361,22 @@ fn client_token(frame: &Value) -> Result<String> {
 pub(super) fn parse_sending(kind: &str, frame: &Value, state: &dyn IntentState) -> Result<Intent> {
     let conversation_id = recipient(frame, state)?;
     let via_assistant = via_assistant(frame, state)?;
-    let resend = |client_token: &str| {
-        (conversation_id != YOU && state.sent_before(client_token))
-            .then(|| Intent::Resend { client_token: client_token.to_owned(), message: kind == "send_message" })
+    let resend = |client_token: &str| -> Result<Option<Intent>> {
+        if conversation_id == YOU || !state.sent_before(&conversation_id, client_token)? {
+            return Ok(None);
+        }
+        Ok(Some(Intent::Resend {
+            conversation_id: conversation_id.clone(),
+            client_token: client_token.to_owned(),
+            message: kind == "send_message",
+        }))
     };
     if kind == "send_files" {
         let client_token = client_token(frame)?;
         if frame.get("files").and_then(Value::as_array).is_none_or(|f| f.is_empty()) {
             return Err(IntentError::field("invalid_field", "files"));
         }
-        if let Some(resend) = resend(&client_token) {
+        if let Some(resend) = resend(&client_token)? {
             return Ok(resend);
         }
         let files = files(frame.get("files"), "files", FILES_PER_SEND_MAX)?;
@@ -381,7 +387,7 @@ pub(super) fn parse_sending(kind: &str, frame: &Value, state: &dyn IntentState) 
     let text = string(frame, "text").filter(|t| t.len() <= MESSAGE_BYTES_MAX && (!t.is_empty() || has_attachments));
     let text = text.ok_or_else(|| IntentError::field("invalid_field", "text"))?;
     let client_token = client_token(frame)?;
-    if let Some(resend) = resend(&client_token) {
+    if let Some(resend) = resend(&client_token)? {
         return Ok(resend);
     }
     // The friends its @ chips name, written in as mentions.

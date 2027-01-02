@@ -355,7 +355,44 @@ fn prepare(tx: &Connection) -> Result<()> {
     if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_failed'", [])? {
         tx.execute_batch(more::FAILED).map_err(internal)?;
     }
+    if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name='szp_member_tag_removed'", [])? {
+        tx.execute_batch(contacts::TAG_IDENTITIES).map_err(internal)?;
+    }
     needs::again(tx)
+}
+
+// Each slot belongs to one fixed SQL write in this drain. Keep a singleton
+// on the ordinary execute path. Reuse only from the second visit, without
+// displacing statements used by the rest of the connection.
+#[derive(Default)]
+enum ReplayWrite<'c> {
+    #[default]
+    First,
+    Again,
+    Prepared(Statement<'c>),
+}
+
+impl<'c> ReplayWrite<'c> {
+    fn execute(&mut self, c: &'c Connection, sql: &str, args: impl rusqlite::Params) -> rusqlite::Result<usize> {
+        if matches!(self, Self::First) {
+            *self = Self::Again;
+            return c.execute(sql, args);
+        }
+        if matches!(self, Self::Again) {
+            *self = Self::Prepared(c.prepare(sql)?);
+        }
+        let Self::Prepared(stmt) = self else { unreachable!() };
+        let result = stmt.execute(args);
+        stmt.clear_bindings();
+        result
+    }
+}
+
+#[derive(Default)]
+struct ReplayWrites<'c> {
+    app: ReplayWrite<'c>,
+    name: ReplayWrite<'c>,
+    item: ReplayWrite<'c>,
 }
 
 /// What came in since is put where it belongs.
@@ -366,6 +403,7 @@ fn take_pending(tx: &Connection) -> Result<()> {
     {
         let mut q=tx.prepare_cached("SELECT m.seq,m.conversation_id,m.direction,m.body FROM szp_pending p JOIN messages m ON m.seq=p.seq ORDER BY p.seq").map_err(internal)?;
         let mut rows = q.query([]).map_err(internal)?;
+        let mut writes = ReplayWrites::default();
         while let Some(r) = rows.next().map_err(internal)? {
             let body: String = r.get(3).map_err(internal)?;
             let Some((visible, raw)) = body.rsplit_once(MARK) else { continue };
@@ -383,7 +421,7 @@ fn take_pending(tx: &Connection) -> Result<()> {
                 continue;
             }
             let Ok(item) = Item::parse(&data) else { continue };
-            item.insert(tx, seq, &peer, outgoing)?;
+            item.insert(tx, seq, &peer, outgoing, &mut writes)?;
         }
     }
     tx.execute("DELETE FROM szp_pending", []).map_err(internal).map(drop)
@@ -485,17 +523,25 @@ impl<'a> Item<'a> {
             expires: ends::time(&v["expires"]),
         })
     }
-    fn insert(&self, c: &Connection, seq: i64, peer: &str, outgoing: bool) -> Result<()> {
+    fn insert<'c>(
+        &self,
+        c: &'c Connection,
+        seq: i64,
+        peer: &str,
+        outgoing: bool,
+        writes: &mut ReplayWrites<'c>,
+    ) -> Result<()> {
         let app = app_id(peer, self.source);
         // Only incoming source events can suggest a folder. The server-side
         // copy of a sent event is also indexed to authenticate reply targets.
-        c.execute(
+        writes.app.execute(
+            c,
             "INSERT OR IGNORE INTO szp_apps(app,peer,source,name) VALUES(?1,?2,?3,?4)",
             params![app, peer, self.source, self.name],
         )
         .map_err(internal)?;
         if matches!(self.kind, EVENT | RECORD) {
-            c.execute("UPDATE szp_apps SET name=?1 WHERE app=?2 AND name=source", params![self.name, app])
+            writes.name.execute(c, "UPDATE szp_apps SET name=?1 WHERE app=?2 AND name=source", params![self.name, app])
                 .map_err(internal)?;
         }
         if self.kind == RECORD {
@@ -569,7 +615,8 @@ impl<'a> Item<'a> {
         }
         let ts = if self.kind == REPLY && outgoing { self.below(c, &app)? } else { self.ts };
         // The same message read again by a newer version only gains what that version knows.
-        c.execute(
+        writes.item.execute(
+            c,
             "INSERT INTO szp_items(seq,app,thread,event,kind,outgoing,title,sender,body,ts,replyable,target,status,
             search,seen,mine,grp,rev,twin,extra)
             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)
@@ -1037,11 +1084,14 @@ fn history(c: &Connection, app: &str, thread: &str, req: &Value, head: &Head) ->
 
 // Only the dedicated source profile can consume replies to its own emitted
 // events, and only from its explicitly configured peer.
-fn requests(state: &State, req: &Value) -> Answer {
+fn requests(state: &mut State, req: &Value) -> Answer {
+    const REPLIES_PER_POLL: i64 = 256;
     let c = state.store.connection();
     let peer = field(req, "peer_id", 256)?;
     apart::gives(c, peer);
     let source = ident(req, "source")?;
+    let app = app_id(peer, source);
+    let after = state.connects.reply_scans.get(&app).copied().unwrap_or(0);
     let mut q = c
         .prepare_cached(
             "SELECT i.thread,i.target,i.event,i.body,i.ts,i.extra,i.seq FROM szp_items i
@@ -1052,12 +1102,16 @@ fn requests(state: &State, req: &Value) -> Answer {
        AND (e.seq IS NOT NULL OR t.event=i.target) AND COALESCE(t.replyable,e.replyable)=1
        AND i.kind=1 AND i.outgoing=0 AND NOT EXISTS(SELECT 1 FROM szp_items r WHERE r.app=i.app
        AND r.thread=i.thread AND r.event=i.event AND r.target=i.target AND r.kind=2 AND r.outgoing=1)
-       ORDER BY i.seq LIMIT 256",
+       AND i.seq>?3 ORDER BY i.seq LIMIT ?4",
         )
         .map_err(internal)?;
-    let mut rows = q.query(params![peer, source]).map_err(internal)?;
+    let mut rows = q.query(params![peer, source, after, REPLIES_PER_POLL]).map_err(internal)?;
     let mut items = vec![];
+    let mut visited = 0;
+    let mut last = after;
     while let Some(r) = rows.next().map_err(internal)? {
+        visited += 1;
+        last = r.get::<_, i64>(6).map_err(internal)?;
         let extra: String = r.get(5).map_err(internal)?;
         let mut one = json!({"source":source,"thread_id":r.get::<_,String>(0).map_err(internal)?,"event_id":r.get::<_,String>(1).map_err(internal)?,
             "reply_id":r.get::<_,String>(2).map_err(internal)?,"text":r.get::<_,String>(3).map_err(internal)?,
@@ -1087,8 +1141,11 @@ fn requests(state: &State, req: &Value) -> Answer {
                 }
             }
         }
-        items.push((r.get::<_, i64>(6).map_err(internal)?, one));
+        items.push((last, one));
     }
+    // A recorded path can disappear after receipt. Continue past a full page with missing files,
+    // then return to the oldest replies so newly available files can be picked up.
+    let next = (visited == REPLIES_PER_POLL && items.len() < visited as usize).then_some(last);
     let mut q = c
         .prepare_cached(
             "SELECT x.thread,x.event,x.reply,x.action,x.data,x.ts,x.seq FROM szp_actions x
@@ -1117,7 +1174,7 @@ fn requests(state: &State, req: &Value) -> Answer {
     }
     items.sort_by_key(|(seq, _)| *seq);
     let (level, can, waits_for): (i64, String, String) = c
-        .often("SELECT level,can,waits_for FROM szp_apps WHERE app=?1", [app_id(peer, source)], |r| {
+        .often("SELECT level,can,waits_for FROM szp_apps WHERE app=?1", [&app], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .optional()
@@ -1134,6 +1191,11 @@ fn requests(state: &State, req: &Value) -> Answer {
     }
     if level > 1 && some(apart::Rule { ends: false, no_ai: true }) {
         can.push("ai".into());
+    }
+    if let Some(next) = next {
+        state.connects.reply_scans.insert(app, next);
+    } else {
+        state.connects.reply_scans.remove(&app);
     }
     Ok(json!({"level":level,"can":can,"all":all,"waits_for":waits_for,"typing":notes::writing(state, peer, source),"find":adding::searches(state, peer, source),"import":importing::asked(state, peer, source),"replies":items.into_iter().map(|(_, one)| one).collect::<Vec<_>>()}))
 }

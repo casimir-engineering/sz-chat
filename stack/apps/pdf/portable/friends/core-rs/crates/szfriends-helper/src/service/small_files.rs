@@ -26,6 +26,7 @@ const GOOD_LINE: f64 = 250_000.0;
 /// The host keeps nothing for longer, and an older offer is no news.
 const DAYS: f64 = 30.0 * 86_400.0;
 const LOOK: Duration = Duration::from_millis(500);
+const LOOK_ROWS: usize = 64;
 
 /// Nobody reads a question and answers it in this time, with the file here besides.
 const BY_ITSELF: f64 = 3.0;
@@ -59,15 +60,29 @@ fn takes_by_itself(conn: &Connection, conversation: &str) -> rusqlite::Result<bo
     Ok(false)
 }
 
+/// Continue through previously queued offers even if the first batch fails the acceptance gates.
+pub(super) struct WaitCursor {
+    size: i64,
+    queued_at: f64,
+    entry: String,
+    through: f64,
+}
+
 /// Offers they have not got whole yet and that a connection had its time for, the smallest first. `one`: only that entry.
-fn waiting(conn: &Connection, one: Option<&str>) -> rusqlite::Result<Vec<String>> {
+fn waiting(
+    conn: &Connection, one: Option<&str>, after: Option<&WaitCursor>,
+) -> rusqlite::Result<(Vec<String>, Option<WaitCursor>)> {
     let now = unix_now();
+    // A finite pass also lets newly queued, smaller offers take their place on the next pass.
+    let through = after.map_or(now, |cursor| cursor.through);
     let mut waiting = conn.prepare(
-        "SELECT o.entry_id,t.state,t.file_name,o.conversation_id FROM transfers t JOIN outbox o ON o.conversation_id=t.conversation_id AND o.item_id=t.transfer_id
+        "SELECT o.entry_id,t.state,t.file_name,o.conversation_id,t.size,o.queued_at
+         FROM transfers t JOIN outbox o ON o.conversation_id=t.conversation_id AND o.item_id=t.transfer_id
          WHERE t.outgoing=1 AND t.size<=?1 AND t.staged_path IS NOT NULL AND o.kind=?2 AND o.state IN (?3,?4)
            AND (t.state IN (?5,?6) AND o.queued_at<=?8-?9 OR t.state=?7 AND o.queued_at<=?8-?9-t.size/?10)
-           AND o.queued_at>?8-?11 AND (?12 IS NULL OR o.entry_id=?12)
-         ORDER BY t.size, o.queued_at LIMIT 64",
+           AND o.queued_at>?8-?11 AND (?12 IS NULL OR o.entry_id=?12) AND o.queued_at<=?16
+           AND (?13 IS NULL OR (t.size,o.queued_at,o.entry_id)>(?13,?14,?15))
+         ORDER BY t.size, o.queued_at, o.entry_id LIMIT ?17",
     )?;
     let mut rows = waiting.query(
         params![
@@ -83,11 +98,26 @@ fn waiting(conn: &Connection, one: Option<&str>) -> rusqlite::Result<Vec<String>
             GOOD_LINE,
             DAYS,
             one,
+            after.map(|cursor| cursor.size),
+            after.map(|cursor| cursor.queued_at),
+            after.map(|cursor| cursor.entry.as_str()),
+            through,
+            LOOK_ROWS as i64 + 1,
         ],
     )?;
     let mut found = Vec::new();
     let mut friends = std::collections::HashMap::new();
+    let mut next = None;
+    let mut examined = 0;
     while let Some(row) = rows.next()? {
+        if examined == LOOK_ROWS {
+            return Ok((found, next));
+        }
+        examined += 1;
+        let entry: String = row.get(0)?;
+        if examined == LOOK_ROWS {
+            next = Some(WaitCursor { size: row.get(4)?, queued_at: row.get(5)?, entry: entry.clone(), through });
+        }
         let conversation: String = row.get(3)?;
         let taken = row.get::<_, i64>(1)? == TransferState::Sending as i64
             || comes_by_itself(&row.get::<_, String>(2)?)
@@ -95,15 +125,16 @@ fn waiting(conn: &Connection, one: Option<&str>) -> rusqlite::Result<Vec<String>
                     .entry(conversation)
                     .or_insert_with_key(|conversation| takes_by_itself(conn, conversation).unwrap_or(false));
         if taken {
-            found.push(row.get(0)?);
+            found.push(entry);
         }
     }
-    Ok(found)
+    Ok((found, None))
 }
 
 /// Whether the host gets this file too, connected or not.
 pub(super) fn waits(conn: &Connection, entry: &OutboxEntry) -> bool {
-    entry.kind == OutboxKind::Offer && waiting(conn, Some(&entry.entry_id)).is_ok_and(|all| !all.is_empty())
+    entry.kind == OutboxKind::Offer
+        && waiting(conn, Some(&entry.entry_id), None).is_ok_and(|(all, _)| !all.is_empty())
 }
 
 impl State {
@@ -113,7 +144,10 @@ impl State {
             return;
         }
         self.sessions.small_files_looked = Some(Instant::now());
-        for id in waiting(self.store.connection(), None).unwrap_or_default() {
+        let (files, after) = waiting(self.store.connection(), None, self.sessions.small_files_after.as_ref())
+            .unwrap_or_default();
+        self.sessions.small_files_after = after;
+        for id in files {
             let Ok(Some(entry)) = self.store.outbox_entry(&id) else { continue };
             // A copy of a shared folder goes over a connection only.
             if entry.item_id.as_deref().is_none_or(|file| self.shares.sent_field(file).is_some()) {

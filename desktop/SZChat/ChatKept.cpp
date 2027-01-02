@@ -263,6 +263,7 @@ void ChatWindow::State::chatMenu(const QString &ref, QPoint position) {
 		menu->addAction(tr("Mark as read"), this, [=, this] { readAlert(Alert{ 0, ref }); });
 	}
 	if (supportsFolders) folderMenu(menu, ref);
+	if (canTag(ref)) menu->addAction(tr("Tags…"), this, [=, this] { editChatTags(ref); });
 	menu->addSeparator();
 	menu->addAction(tr("Select"), this, [=, this] { choose(ref); });
 	if (ref.startsWith(u"channel:"_q)) {
