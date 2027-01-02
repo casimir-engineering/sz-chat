@@ -806,11 +806,12 @@ private fun MessengerScreens() {
                         ChatSettings(null, { page = Page.Profile }, { page = Page.Appearance },
                             { page = Page.Updates }, { page = Page.Devices(current) }, { page = Page.Notifications },
                             { page = Page.Storage }, { page = Page.Mesh },
-                            { page = Page.Folders(account, current) }, { page = Page.LinkedApps(current) }, { page = Page.Marketplace }, { launchAssistant(current, emptySet()) },
+                            { page = Page.Folders(account, current) }, { page = Page.Marketplace }, { launchAssistant(current, emptySet()) },
                             { page = Page.PhoneAssistant }, { page = Page.Translation(current) }, { page = Page.Privacy }, { page = Page.Lock }, { page = Page.Calls }, { page = Page.Licenses },
                             settingsSearch, page == current) { SettingsResults(settingsSearch, profileData, settingsData, assistant, ::openSetting) }
                     }
-                    Page.Marketplace -> MarketplaceScreen(marketplace, back) { page = Page.Plugin(it) }
+                    Page.Marketplace -> MarketplaceScreen(marketplace, back,
+                        linkedApps = { page = Page.LinkedApps(current) }) { page = Page.Plugin(it) }
                     is Page.Plugin -> PluginDetail(current.entry, marketplace, back) { enabled ->
                         if (!enabled) {
                             bitchatAccess.leave()

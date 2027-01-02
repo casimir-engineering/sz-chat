@@ -75,8 +75,11 @@ internal class PluginMarketplace(context: Context) {
 }
 
 @Composable
-internal fun MarketplaceScreen(marketplace: PluginMarketplace, back: () -> Unit, open: (BundledPlugin) -> Unit) {
+internal fun MarketplaceScreen(marketplace: PluginMarketplace, back: () -> Unit, linkedApps: () -> Unit, open: (BundledPlugin) -> Unit) {
     SettingsPage("Plugins", back) {
+        if ("chat.folders" in app.shenzhen.friends.plugin.FriendsHost.helperCapabilities()) SettingsCard {
+            SettingsRow("Linked apps", R.drawable.settings_apps, Tile.PURPLE, open = linkedApps)
+        }
         SettingsCard {
             BundledPlugin.entries.forEach { plugin ->
                 Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { open(plugin) }
