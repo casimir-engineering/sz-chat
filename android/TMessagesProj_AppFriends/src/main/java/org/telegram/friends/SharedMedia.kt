@@ -174,7 +174,12 @@ internal fun SharedMedia(chat: String, title: String, first: SharedKind, ready: 
     if (ready) LaunchedEffect(current) {
         current.refresh()
         launch { FriendsHost.list.drop(1).collectLatest { delay(700); current.refresh() } }
-        while (true) { delay(1200); if (current.moving) current.refresh() }
+        snapshotFlow { current.moving }.collectLatest { moving ->
+            if (moving) while (true) {
+                delay(1200)
+                if (current.moving) current.refresh()
+            }
+        }
     }
 
     val files = rememberFileActions { error = it }

@@ -35,7 +35,8 @@ internal fun coming(item: JSONObject): JSONObject? = item.optJSONObject("coming"
 internal fun unfinished(item: JSONObject) = coming(item) != null || item.optJSONObject("partial") != null
 
 /** What asks once more for the part that didn't come. */
-internal fun loadAgain(item: JSONObject): JSONObject? = item.entries("actions").firstOrNull { it.string("action") == "load_item" && canRunInline(it) }
+internal fun loadAgain(item: JSONObject, actions: List<JSONObject> = item.entries("actions")): JSONObject? =
+    actions.firstOrNull { it.string("action") == "load_item" && canRunInline(it) }
 
 /** An empty place as large as what will stand there. It moves quietly while that is on its way. */
 @Composable

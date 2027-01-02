@@ -175,8 +175,10 @@ internal fun MessageBubble(
     val forward = forwarded(item).takeIf { live }
     val replyAction: (() -> Unit)? = if (canReply && excerpt.isNotBlank()) ({ onReply(excerpt) }) else null
     val forwardAction: (() -> Unit)? = forward?.let { { onForward(it) } }
-    val actions = item.entries("actions")
-    val offered = supportedActions(item).size + transferOptions(item).size
+    val actions = remember(item) { item.entries("actions") }
+    val supported = remember(item) { supportedActions(item, actions) }
+    val extraOptions = remember(item) { transferOptions(item, actions).size }
+    val offered = supported.size + extraOptions
     val hasMenu = extra.isNotEmpty() || copyText(item).isNotBlank() || onDelete != null || onReact != null || onInfo != null || replyAction != null || forwardAction != null || offered > 0
     var menu by remember { mutableStateOf(false) }
     var heldPlace by remember { mutableStateOf<MessagePlace?>(null) }
@@ -244,7 +246,10 @@ internal fun MessageBubble(
     val placesRead = if (inYours.isEmpty() || both || original) places else placesInYours
     val links = remember(read, placesRead, shown) { messageParts(read, placesRead).flatMap { part -> part.links.filter { shown || !part.hides(it) } } }
     val context = androidx.compose.ui.platform.LocalContext.current
-    val opening = actions.firstOrNull { canRunInline(it) && (it.string("action") in setOf("open", "open_file") || it.string("action") in downloads) }
+    val opening = actions.firstOrNull {
+        val name = it.string("action")
+        canRunInline(it) && (name == "open" || name == "open_file" || name in downloads)
+    }
     // A picture opens, or comes first. Its menu is for a long press.
     val seen = pictured || sticker
     val tap: (() -> Unit)? = if (voice || sticker) null else if (picture == null) onFile else opening?.let { { onAction(it) } } ?: onFile
@@ -268,7 +273,7 @@ internal fun MessageBubble(
     // A photo or voice message that a tap gets, without a question.
     val waits = item.optJSONObject("get") != null
     val reactions = item.entries("reactions")
-    val again = loadAgain(item)
+    val again = loadAgain(item, actions)
     // What a tap on the empty place or on Play does needs no button.
     fun byTap(action: JSONObject) = when (action.string("action")) {
         "load_item" -> coming != null
@@ -279,11 +284,15 @@ internal fun MessageBubble(
         "retry_item" -> notSent(item) // Under it.
         else -> false
     }
-    val primary = actions.filter { canRunInline(it) && !waits && !byTap(it) &&
-        !(pictured && it.string("action") in setOf("open", "open_file")) }
+    val primary = actions.filter {
+        val name = it.string("action")
+        canRunInline(it) && !waits && !byTap(it) && !(pictured && (name == "open" || name == "open_file"))
+    }
     // What every sent message can do needs no sign. A long press shows it.
-    val offers = supportedActions(item).count { it.string("action") !in setOf("recall_message", "edit_message") && !byTap(it) } +
-        transferOptions(item).size > primary.size && !pictured
+    val offers = supported.count {
+        val name = it.string("action")
+        name != "recall_message" && name != "edit_message" && !byTap(it)
+    } + extraOptions > primary.size && !pictured
     // The time stands on the last line of the words where nothing follows them.
     val call = remember(item, oneTap) { if (oneTap) writtenCall(item) else null }
     val ending = read.isNotBlank() && call == null && !(both && inYours.isNotEmpty()) && (translation == null || quiet) && !(voice && chat.isNotEmpty()) && card == null &&
@@ -384,7 +393,7 @@ internal fun MessageBubble(
                                     modifier = Modifier.clickable { onAction(entry) }.padding(vertical = 9.dp))
                             }
                             if (primary.any { it.string("action") == "accept_offer" }) {
-                                supportedActions(item).firstOrNull { it.string("action") == "decline_offer" }?.let { entry ->
+                                supported.firstOrNull { it.string("action") == "decline_offer" }?.let { entry ->
                                     Text(entry.string("label").asKnownLabel(), modifier = Modifier.clickable { onAction(entry) }.padding(vertical = 9.dp))
                                 }
                             }

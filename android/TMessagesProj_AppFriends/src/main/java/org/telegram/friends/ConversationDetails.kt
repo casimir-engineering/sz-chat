@@ -411,9 +411,12 @@ private fun ContactNotes(before: String, code: String, after: String) {
     }
 }
 
-internal fun transferOptions(item: JSONObject): List<Triple<String, String, JSONObject>> {
+internal fun transferOptions(
+    item: JSONObject,
+    actions: List<JSONObject> = item.entries("actions"),
+): List<Triple<String, String, JSONObject>> {
     val transfer = item.string("transfer_id")
-    return item.entries("actions").mapNotNull { action ->
+    return actions.mapNotNull { action ->
         val name = action.string("action")
         val fields = when (name) {
             "boost_transfer", "skip_boost" -> transfer.takeIf { it.isNotBlank() }

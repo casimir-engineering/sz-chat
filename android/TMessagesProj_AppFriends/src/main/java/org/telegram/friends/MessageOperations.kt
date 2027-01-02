@@ -173,6 +173,10 @@ internal data class MessageCommand(val name: String, val field: String, val valu
 
 internal fun messageCommand(item: JSONObject, action: JSONObject): MessageCommand? {
     if (!simpleAction(action) || action !in item.entries("actions")) return null
+    return offeredMessageCommand(item, action)
+}
+
+private fun offeredMessageCommand(item: JSONObject, action: JSONObject): MessageCommand? {
     val name = action.string("action")
     val transfer = item.string("kind") == "transfer"
     val message = item.string("kind") == "message"
@@ -188,8 +192,8 @@ internal fun messageCommand(item: JSONObject, action: JSONObject): MessageComman
     return command?.takeIf { it.value.isNotBlank() }
 }
 
-internal fun supportedActions(item: JSONObject) = item.entries("actions").filter {
-    canRunInline(it) || messageCommand(item, it) != null
+internal fun supportedActions(item: JSONObject, actions: List<JSONObject> = item.entries("actions")) = actions.filter {
+    canRunInline(it) || (simpleAction(it) && offeredMessageCommand(item, it) != null)
 }
 
 // Re-read the live item after any confirmation. If the file finished while
