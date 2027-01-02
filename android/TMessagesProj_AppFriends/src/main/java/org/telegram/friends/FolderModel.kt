@@ -217,6 +217,11 @@ internal fun ChatIndex.batch(ids: Set<String>, pin: Boolean? = null, archive: Bo
     },
 )
 
+internal data class InboxSearchPosition(
+    val over: String?, val under: String?, val history: HistoryReturn,
+    val key: String?, val index: Int, val offset: Int, val linkedApps: Set<String>,
+)
+
 // The owner is the activity, not a screen. Finish approved operations through transitions
 // and refresh before retrying an out-of-date edit.
 internal class FolderStore(val account: String, private val dispatch: suspend (String, JSONObject) -> JSONObject = { op, request ->
@@ -237,10 +242,35 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
     var tab: String?
         get() = place
         set(value) {
+            if (place != value) discardSearchReturn()
             place = value
             if (value == null || isAppRef(value)) under = value
         }
     var search by mutableStateOf<String?>(null)
+    var resumedSearch by mutableStateOf<InboxSearchPosition?>(null)
+    private var folderSearch: Pair<String, InboxSearchPosition>? = null
+
+    fun discardSearchReturn() {
+        folderSearch = null
+        resumedSearch = null
+    }
+
+    fun openSearchFolder(id: String, origin: InboxSearchPosition?) {
+        tab = id
+        folderSearch = origin?.let { id to it }
+    }
+
+    fun resumeSearch(origin: InboxSearchPosition) {
+        val originTab = origin.under
+        val linked = apps()
+        if ((originTab != null && linked.none { appTab(it) == originTab }) || !linked.containsAll(origin.linkedApps)) return
+        val originFolder = origin.over?.takeUnless { it == ARCHIVE }
+        if (originFolder != null && state?.named(originFolder) == null) return
+        tab = originTab
+        if (originFolder != null) tab = originFolder
+        archive = origin.over == ARCHIVE
+        resumedSearch = origin
+    }
     var archive by mutableStateOf(false)
     /** What was just done with folders. It stays here until the chats are on screen again. */
     var changed by mutableStateOf<FolderChange?>(null)
@@ -261,7 +291,11 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
     }
 
     /** Out of [folder], into the one it is in, or back to the tab. */
-    fun leave(folder: ChatFolder?) { tab = folder?.parent ?: under }
+    fun leave(folder: ChatFolder?) {
+        val origin = folderSearch?.takeIf { it.first == folder?.id }?.second
+        tab = folder?.parent ?: under
+        if (origin != null) resumeSearch(origin)
+    }
 
     /** The folders had changed since the last request read them. */
     private var outdated = false

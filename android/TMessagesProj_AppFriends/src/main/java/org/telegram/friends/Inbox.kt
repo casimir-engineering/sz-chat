@@ -44,6 +44,7 @@ import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -53,11 +54,13 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     addFriends: () -> Unit, accountRequests: () -> Unit, linkDevice: () -> Unit,
     store: FolderStore, folders: (Set<String>?) -> Unit, assistant: (Set<String>) -> Unit,
     groups: GroupFeed?, plugins: PluginStore,
-    newGroup: () -> Unit, openGroup: (String, String?) -> Unit,
+    newGroup: () -> Unit, openGroup: (String, String?, InboxSearchPosition?) -> Unit,
+    openFolder: (String, InboxSearchPosition?) -> Unit,
     whatFriendsSee: () -> Unit, notifications: () -> Unit,
     openConnection: (String) -> Unit = {}, info: (String) -> Unit = {}, over: String?, active: Boolean,
+    canSwitchTab: () -> Boolean, canUseRows: () -> Boolean,
     nearbyEnabled: Boolean, nearbySelected: Boolean, selectNearby: (Boolean) -> Unit,
-    nearbyHeader: @Composable () -> Unit, nearbyRoom: @Composable () -> Unit, open: (String, String?) -> Unit) {
+    nearbyHeader: @Composable () -> Unit, nearbyRoom: @Composable () -> Unit, open: (String, String?, InboxSearchPosition?) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val data = snapshot.takeIf { ready }
@@ -85,7 +88,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     var ownCode by remember { mutableStateOf<String?>(null) }
     val inbound = remember(data) { data?.entries("rows")?.count(::incomingRequest) ?: 0 }
     val history = rememberHistorySearch(data?.optJSONObject("footer")?.string("friends_id").orEmpty(),
-        HistoryScope(), ready, query = { request ->
+        HistoryScope(), ready, active = active, tab = app?.id, query = { request ->
             FriendsHost.call("search_messages", request).apply {
                 val results = optJSONArray("results") ?: org.json.JSONArray()
                 val carriers = plugins.carrierPeers
@@ -102,9 +105,21 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
             }
         })
     LaunchedEffect(store.search, active) {
-        if (active) store.search?.let { history.edit(it); store.search = null }
+        if (active) store.search?.let {
+            store.discardSearchReturn()
+            history.edit(it)
+            store.search = null
+        }
     }
-    LaunchedEffect(app?.id) { if (app != null) history.edit(null) }
+    var restored by remember(history) { mutableStateOf<InboxSearchPosition?>(null) }
+    LaunchedEffect(store.resumedSearch, active, data != null, history) {
+        val resume = store.resumedSearch
+        if (active && data != null && resume != null && resume.over == over && resume.under == store.under) {
+            history.restore(resume.history)
+            restored = resume
+            store.resumedSearch = null
+        }
+    }
     val search = history.input
     val tagHits = matchingTags(search, searchTagNames(ready, active && !search.isNullOrBlank()))
     LocalBar.current?.Hide(search != null)
@@ -203,26 +218,39 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
             .sumOf { it.optInt("unread_count") } < app.unread
     }
     var asked by remember(app?.id, unreadFirst) { mutableIntStateOf(0) }
-    LaunchedEffect(missing, combined, asked, loadingOlder) {
-        if (!missing || loadingOlder || asked >= 20) return@LaunchedEffect
-        kotlinx.coroutines.delay(150)
-        try { FriendsHost.loadEarlierList() }
-        catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { return@LaunchedEffect }
-        asked++
+    val listOwner = LocalLifecycleOwner.current
+    val canCatchUp = active && !nearbySelected && missing && !loadingOlder && asked < 20
+    LaunchedEffect(canCatchUp, combined, asked, listOwner) {
+        if (canCatchUp) listOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            kotlinx.coroutines.delay(150)
+            try { FriendsHost.loadEarlierList() }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { return@repeatOnLifecycle }
+            asked++
+        }
     }
     val places = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var picked by remember(store) { mutableStateOf(emptySet<String>()) }
-    val selectedRows = remember(picked, rows) {
-        if (picked.isEmpty()) emptyList() else rows.filter { it.string("conversation_id") in picked }
+    val renderedPick = picked
+    val selectedRows = remember(renderedPick, rows) {
+        if (renderedPick.isEmpty()) emptyList() else rows.filter { it.string("conversation_id") in renderedPick }
     }
     // Folders are among the chats, and are selected in the same way.
-    val selectedFolders = if (picked.isEmpty() || archive || search != null) emptyList() else base?.shown(folder, app?.id, appIds).orEmpty().filter { folderKey(it.id) in picked }
+    val selectedFolders = if (renderedPick.isEmpty() || archive || search != null) emptyList() else base?.shown(folder, app?.id, appIds).orEmpty().filter { folderKey(it.id) in renderedPick }
     val localIds = selectedRows.mapTo(linkedSetOf()) { it.string("conversation_id") } + selectedFolders.map { folderKey(it.id) }
+    // A second input can arrive before Compose redraws the selection controls.
+    fun selectionAtInput(): Set<String> {
+        val current = picked
+        if (current == renderedPick) return localIds
+        return localIds.intersect(current) + (current - renderedPick)
+    }
+    fun toggleSelection(key: String) { picked = selectionAtInput().toggleChat(key) }
+
     val refs = selectedRows.mapTo(linkedSetOf(), ::chatRef)
     val peek = remember(store) { mutableStateOf<String?>(null) }
     ChatPeek(peek, combined, ready, store.account, active) { row ->
-        if (row.string("kind") == "group") openGroup(row.string("group_id"), null) else open(row.string("conversation_id"), null)
+        if (!canUseRows()) return@ChatPeek
+        if (row.string("kind") == "group") openGroup(row.string("group_id"), null, null) else open(row.string("conversation_id"), null, null)
     }
     // The chats that are being put into folders, and their name or number. They stay the same while the list behind changes.
     var filing by remember { mutableStateOf<Pair<Set<String>, String>?>(null) }
@@ -315,7 +343,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     val tab = if (nearby) tabs.size else tabs.indexOfFirst { it?.id == app?.id }
     val pager = tabPages(tab, keys) { place ->
         // A folder that is open, or just opens, has no tabs beside it.
-        if (active && over == null && place in keys.indices) {
+        if (active && canSwitchTab() && over == null && place in keys.indices) {
             if (place in tabs.indices) store.tab = tabs[place]?.let { appTab(it.id) }
             if (nearby != (place == tabs.size)) selectNearby(!nearby)
         }
@@ -458,19 +486,28 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
             if (search == null && !archive && folder == null && localIds.isEmpty()) {
                 if (linkedApps.isNotEmpty() || hasNearby) {
                     PrimaryScrollableTabRow(tab, Modifier.keepClear(), edgePadding = 4.dp, containerColor = MaterialTheme.colorScheme.surface) {
-                        Tab(tab == 0, { store.tab = null; if (nearby) selectNearby(false) }, text = { Text("Chats") }, selectedContentColor = nearbyInk())
+                        Tab(tab == 0, {
+                            if (canSwitchTab()) {
+                                store.tab = null
+                                if (nearby) selectNearby(false)
+                            }
+                        }, text = { Text("Chats") }, selectedContentColor = nearbyInk())
                         linkedApps.forEach { item ->
                             val link = links[item.id].takeIf { needs.none { need -> need.app == item.id } }
                             // From another tab the green dot has nothing to explain, so there it is a part of the tab.
                             val about = if (link == null || app?.id != item.id && link.shown == LinkState.Shown.OK) null else ({
-                                if (nearby) selectNearby(false)
-                                if (app?.id != item.id) store.openApp(item.id)
-                                aboutLink = item.id
+                                if (canSwitchTab()) {
+                                    if (nearby) selectNearby(false)
+                                    if (app?.id != item.id) store.openApp(item.id)
+                                    aboutLink = item.id
+                                }
                             })
                             Tab(!nearby && app?.id == item.id, {
-                                if (nearby) selectNearby(false)
-                                store.openApp(item.id)
-                                if (item.contactCode.isNotEmpty()) codeHint(context)
+                                if (canSwitchTab()) {
+                                    if (nearby) selectNearby(false)
+                                    store.openApp(item.id)
+                                    if (item.contactCode.isNotEmpty()) codeHint(context)
+                                }
                             }, (if (item.contactCode.isEmpty()) Modifier else Modifier.held { ownCode = item.id }).then(if (about == null) Modifier else Modifier.semantics {
                                 customActions = listOf(CustomAccessibilityAction("About the connection") { about(); true })
                             }),
@@ -484,7 +521,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 }
                             })
                         }
-                        if (hasNearby) Tab(nearby, { if (!nearby) selectNearby(true) },
+                        if (hasNearby) Tab(nearby, { if (canSwitchTab() && !nearby) selectNearby(true) },
                             text = {
                                 Row(Modifier.widthIn(max = 200.dp), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -594,22 +631,62 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                         }
                     } else places.SaveableStateProvider(app?.let { appTab(it.id) } ?: folder?.id ?: "chats") {
                         val keys = remember(listed) { listed.map(::listKey) }
+                        fun canDispatchRow() = place == tab && canUseRows()
+                        val searchKeys = if (search == null) keys else remember(keys, matches, moreOlder, history.page.more, history.failed) {
+                            buildList {
+                                addAll(keys)
+                                if (moreOlder) add("search:older")
+                                if (matches.isNotEmpty()) add("search:messages")
+                                matches.mapTo(this, ::searchHitKey)
+                                if (history.page.more || history.failed) add("search:more")
+                            }
+                        }
+                        val resume = restored.takeIf { place == tab && !history.loading && it?.history?.query == search }
                         // A new list for each order: it stands at its top at once, and no row slides over another.
-                        val list = key(ChatOrder.unreadFirst) { rememberChatList(keys, first, search) }
+                        val list = key(ChatOrder.unreadFirst) {
+                            rememberChatList(searchKeys, first, search, resume) {
+                                restored = null
+                            }
+                        }
+                        fun returnToSearch(): InboxSearchPosition? = history.returnState()?.let { saved ->
+                            val at = list.firstVisibleItemIndex
+                            val key = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == at }?.key as? String
+                            InboxSearchPosition(over, store.under, saved, key, at, list.firstVisibleItemScrollOffset, appIds.toSet())
+                        }
                         val drag = remember(list) { PinDrag(list) }
                         val pinned = remember(listed, index.pins) { index.pins.filter(keys.toSet()::contains) }
-                        fun Modifier.moves(id: String) = pinMoves(id, if (first == null && search == null) pinned else emptyList()) { from, to -> library.update(library.state.movePin(from, to)) }
-                        LazyColumn(Modifier.fillMaxSize().dragPins(drag, pinned, first == null && search == null && library.loaded, { val before = picked; { picked = before; peek.value == null } },
-                            { id, other -> library.update(library.state.movePin(id, other), typing = true) }, library::flush),
+                        fun Modifier.moves(id: String) = pinMoves(id, if (first == null && search == null) pinned else emptyList()) { from, to ->
+                            if (canDispatchRow()) library.update(library.state.movePin(from, to))
+                        }
+                        LazyColumn(Modifier.fillMaxSize().dragPins(drag, pinned, active && place == tab && first == null && search == null && library.loaded, {
+                            val before = picked
+                            val begin: () -> Boolean = {
+                                if (canDispatchRow()) {
+                                    picked = before
+                                    peek.value == null
+                                } else false
+                            }
+                            begin
+                        }, { id, other ->
+                            if (canDispatchRow()) library.update(library.state.movePin(id, other), typing = true)
+                        }, library::flush),
                             list, PaddingValues(bottom = if (base != null && !archive) UnderAssistant + barSpace else if (LocalBar.current == null) 90.dp else barSpace)) {
                         items(listed, key = ::listKey) { row ->
                             if (row.string("kind") == "folder") {
                                 val key = listKey(row)
                                 DialogRow(row, (if (drag.key == key) Modifier.held(drag) else Modifier.animateItem()).moves(key), pinned = key in index.pins, checked = key in localIds,
-                                    face = if (localIds.isEmpty()) ({ info("folder:" + row.string("folder_id")) }) else null,
+                                    face = if (localIds.isEmpty()) ({
+                                        if (canDispatchRow()) {
+                                            if (selectionAtInput().isEmpty()) info("folder:" + row.string("folder_id"))
+                                            else if (search == null) toggleSelection(key)
+                                        }
+                                    }) else null,
                                     // What can be done with a folder depends on the one it is in. A search shows them from anywhere.
-                                    options = if (search != null) null else ({ picked = localIds.toggleChat(key) })) {
-                                    if (localIds.isEmpty()) store.tab = row.string("folder_id") else if (search == null) picked = localIds.toggleChat(key)
+                                    options = if (search != null) null else ({ if (canDispatchRow()) toggleSelection(key) })) {
+                                    if (!canDispatchRow()) return@DialogRow
+                                    if (selectionAtInput().isEmpty()) {
+                                        openFolder(row.string("folder_id"), returnToSearch())
+                                    } else if (search == null) toggleSelection(key)
                                 }
                                 return@items
                             }
@@ -619,12 +696,16 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                             val swipes = search == null && localIds.isEmpty() && library.loaded && place == 0 && !request
                             val archived = id in index.archived
                             SwipeRow(if (!swipes) null else if (id in index.pins) SwipeChoice(R.drawable.msg_unpin, "Unpin", SwipePin) {
-                                library.update(library.state.pin(id))
-                            } else SwipeChoice(R.drawable.msg_pin, "Pin to top", SwipePin) { library.update(library.state.pin(id)) },
+                                if (canDispatchRow()) library.update(library.state.pin(id))
+                            } else SwipeChoice(R.drawable.msg_pin, "Pin to top", SwipePin) {
+                                if (canDispatchRow()) library.update(library.state.pin(id))
+                            },
                                 if (!swipes) null else SwipeChoice(if (archived) R.drawable.msg_unarchive else R.drawable.msg_archive,
                                     if (archived) "Unarchive" else "Archive", SwipeArchive, leaves = true) {
-                                    library.update(library.state.archive(id))
-                                    swiped = id
+                                    if (canDispatchRow()) {
+                                        library.update(library.state.archive(id))
+                                        swiped = id
+                                    }
                                 }, if (drag.key == id) Modifier.held(drag) else Modifier.animateItem()) {
                             DialogRow(row, Modifier.moves(id), pinned = id in index.pins, marked = id in index.reminders,
                                 draft = index.drafts[id],
@@ -635,24 +716,31 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 checked = id in localIds, badge = app == null,
                                 // A request has nothing to show but itself. While chats are being selected, the picture selects too.
                                 face = if (localIds.isNotEmpty() || request) null else ({
-                                    info(chatRef(row))
+                                    if (canDispatchRow()) {
+                                        if (selectionAtInput().isEmpty()) info(chatRef(row)) else toggleSelection(id)
+                                    }
                                 }),
-                                peek = if (canPeek(row)) ({ peek.value = id }) else null,
-                                options = if (request) null else ({ picked = localIds.toggleChat(id) })) {
+                                peek = if (canPeek(row)) ({
+                                    if (canDispatchRow()) {
+                                        if (selectionAtInput().isEmpty()) peek.value = id else if (!request) toggleSelection(id)
+                                    }
+                                }) else null,
+                                options = if (request) null else ({ if (canDispatchRow()) toggleSelection(id) })) {
+                                    if (!canDispatchRow()) return@DialogRow
                                     when {
-                                        localIds.isNotEmpty() -> if (!request) picked = localIds.toggleChat(id)
+                                        selectionAtInput().isNotEmpty() -> if (!request) toggleSelection(id)
                                         incomingRequest(row) -> {
+                                            addFriends()
                                             store.archive = false
                                             history.edit(null)
-                                            addFriends()
                                         }
-                                        row.string("kind") == "group" -> openGroup(row.string("group_id"), null)
-                                        else -> open(id, null)
+                                        row.string("kind") == "group" -> openGroup(row.string("group_id"), null, returnToSearch())
+                                        else -> open(id, null, returnToSearch())
                                     }
                                 }
                             }
                         }
-                        if (moreOlder) item {
+                        if (moreOlder) item(key = "search:older") {
                             TextButton({
                                 loadingOlder = true
                                 scope.launch {
@@ -663,11 +751,11 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 }
                             }, Modifier.fillMaxWidth(), enabled = !loadingOlder) { Text("Show more") }
                         }
-                        if (matches.isNotEmpty()) item {
+                        if (matches.isNotEmpty()) item(key = "search:messages") {
                             Text("Messages", Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                 color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
                         }
-                        items(matches) { hit ->
+                        items(matches, key = ::searchHitKey) { hit ->
                             val group = hit.string("group_id")
                             val sender = hit.string("sender_label").takeIf { group.isNotEmpty() && it.isNotEmpty() }
                             val excerpt = veiled(hit.entries("excerpt").joinToString("") { it.string("text") })
@@ -679,12 +767,18 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                             if (app == null && isAppRef(foundId)) linkedResults.value[foundId]
                                 ?.let { row.put("app", it.optJSONObject("app")).put("group", it.optBoolean("group")) }
                             if (group.isNotEmpty()) row.put("kind", "group")
-                            DialogRow(row, face = { info(if (group.isNotEmpty()) "group:$group" else hit.string("conversation_id")) }) {
-                                if (group.isNotEmpty()) openGroup(group, hit.string("message_id"))
-                                else open(hit.string("conversation_id"), hit.string("message_id"))
+                            val ref = if (group.isNotEmpty()) "group:$group" else hit.string("conversation_id")
+                            DialogRow(row, face = if (localIds.isEmpty()) ({
+                                if (canDispatchRow() && selectionAtInput().isEmpty()) info(ref)
+                            }) else null) {
+                                if (canDispatchRow() && selectionAtInput().isEmpty()) {
+                                    val origin = returnToSearch()
+                                    if (group.isNotEmpty()) openGroup(group, hit.string("message_id"), origin)
+                                    else open(ref, hit.string("message_id"), origin)
+                                }
                             }
                         }
-                        if (history.page.more || history.failed) item { MoreSearchResults(history) }
+                        if (history.page.more || history.failed) item(key = "search:more") { MoreSearchResults(history) }
                     } }
                     } }
                 }
@@ -695,7 +789,12 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
             .padding(start = 12.dp, end = 12.dp, bottom = if (archive) 12.dp else if (base != null) UnderAssistant + barSpace else maxOf(90.dp, barSpace)))
         swiped?.let { id ->
             Snackbar(Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = if (archive) 12.dp else if (base != null) UnderAssistant + barSpace else maxOf(90.dp, barSpace)),
-                action = { TextButton({ swiped = null; library.update(library.state.archive(id)) }) {
+                action = { TextButton({
+                    if (canUseRows()) {
+                        swiped = null
+                        library.update(library.state.archive(id))
+                    }
+                }) {
                     Text("Undo", color = MaterialTheme.colorScheme.inversePrimary)
                 } }) { Text(if (id in index.archived) "Chat archived" else "Chat taken out of the archive") }
         }
@@ -721,6 +820,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
 internal fun tabPages(tab: Int, tabs: List<String?>, swiped: (Int) -> Unit): PagerState {
     val count by rememberUpdatedState(tabs.size)
     val choose by rememberUpdatedState(swiped)
+    val selection by rememberUpdatedState(tab to tabs)
     val pager = remember { PagerState(tab) { count } }
     val before = remember { arrayOf(tabs) }
     // An app that came or went is no way to another tab. Before the pages are laid out, so that no other shows in between.
@@ -731,8 +831,12 @@ internal fun tabPages(tab: Int, tabs: List<String?>, swiped: (Int) -> Unit): Pag
     LaunchedEffect(pager, tab) {
         if (pager.targetPage != tab) pager.animateScrollToPage(tab, animationSpec = tween(TAB_MS, easing = ease))
     }
-    LaunchedEffect(pager) {
-        snapshotFlow { if (pager.isScrollInProgress) pager.targetPage else null }.collect { it?.let(choose) }
+    LaunchedEffect(pager, tab, tabs) {
+        // A drag may predict a new target and then return to the selected page.
+        // Rebinding the tabs or an explicit choice starts a fresh observation.
+        snapshotFlow { if (pager.isScrollInProgress) null else pager.settledPage }.drop(1).collect { place ->
+            if (place != null && selection == (tab to tabs) && place != tab && place in tabs.indices) choose(place)
+        }
     }
     return pager
 }
@@ -740,14 +844,20 @@ internal fun tabPages(tab: Int, tabs: List<String?>, swiped: (Int) -> Unit): Pag
 /** A list of chats, which move up as messages come. At its top it stays there and shows them. Further down the person
  *  keeps their place, also when they come back from a chat. */
 @Composable
-private fun rememberChatList(keys: List<String>, unread: Set<String>?, search: String?): LazyListState {
+private fun rememberChatList(keys: List<String>, unread: Set<String>?, search: String?,
+    resumed: InboxSearchPosition?, resumedAt: () -> Unit): LazyListState {
     val list = rememberLazyListState()
     val place = rememberSaveable(saver = listSaver(
-        save = { place: ListPlace -> place.seen().flatMap { listOf(it.key, it.index, it.offset) } },
+        save = { place: ListPlace -> place.saveable().flatMap { listOf(it.key, it.index, it.offset) } },
         restore = { saved -> ListPlace(list, saved.chunked(3) { Seen(it[0] as String, it[1] as Int, it[2] as Int) }) },
     )) { ListPlace(list, emptyList()) }
     // Before the new rows are laid out, so that no other position shows in between.
-    SideEffect { place.follow(keys, unread, search) }
+    SideEffect {
+        if (resumed != null && keys.isNotEmpty()) {
+            place.restore(keys, unread, resumed)
+            resumedAt()
+        } else place.follow(keys, unread, search)
+    }
     return list
 }
 
@@ -761,6 +871,16 @@ private class ListPlace(private val list: LazyListState, private var before: Lis
     /** The chats on screen, or those that were when the list was last shown. */
     fun seen() = list.layoutInfo.visibleItemsInfo
         .mapNotNull { item -> (item.key as? String)?.let { Seen(it, item.index, item.offset) } }.ifEmpty { before }
+
+    fun saveable() = if (search == null) seen() else emptyList()
+
+    fun restore(next: List<String>, first: Set<String>?, resumed: InboxSearchPosition) {
+        val index = resumed.key?.let(next::indexOf)?.takeIf { it >= 0 } ?: resumed.index.coerceIn(next.indices)
+        list.requestScrollToItem(index, resumed.offset)
+        keys = next
+        unread = first
+        search = resumed.history.query
+    }
 
     fun follow(next: List<String>, first: Set<String>?, words: String?) {
         val typed = words != search && !words.isNullOrBlank()
@@ -795,6 +915,11 @@ private class ListPlace(private val list: LazyListState, private var before: Lis
         val still = seen.firstOrNull { next.indexOf(it.key) >= it.index } ?: return
         if (back || still != top) list.requestScrollToItem(next.indexOf(still.key), -still.offset)
     }
+}
+
+private fun searchHitKey(hit: JSONObject): String {
+    val chat = hit.string("conversation_id")
+    return "search:hit:${chat.length}:$chat:${hit.string("message_id")}"
 }
 
 /** The name of a chat or folder in the list, in the selection and among the pins. */

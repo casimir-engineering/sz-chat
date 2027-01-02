@@ -117,9 +117,11 @@ internal fun LinkLine(link: LinkState, open: () -> Unit) {
         LinkState.Shown.OK -> return
         LinkState.Shown.STARTING -> "Checking the connection. Messages can come a little late."
         LinkState.Shown.DOWN -> {
-            // A dated banner can change at midnight even if the connection does not.
-            if (link.since > 0) rememberLinkClock()
-            LinkWords.downWords(link)
+            // Appearance already observes date, clock and time-zone changes.
+            if (link.since > 0) {
+                val time = LocalAppearance.current.now
+                remember(link, time) { LinkWords.downWords(link) }
+            } else LinkWords.downWords(link)
         }
     }
     Text(text.asLabel(), Modifier.fillMaxWidth().clickable(onClickLabel = "About the connection", role = Role.Button, onClick = open)

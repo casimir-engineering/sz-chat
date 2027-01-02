@@ -294,8 +294,9 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     val quotes = remember(data) { data?.let {
                         val capabilities = FriendsHost.helperCapabilities()
                         val quoteOriginal = isAppRef(id) && "chats.quote_original" in capabilities
-                        QuotedMessages(HistoryScope(direct = id), liveRows.orEmpty().asReversed(), more, if (it.optBoolean("group")) "" else header?.string("title").orEmpty(),
-                            "groups.search" in capabilities) { query ->
+                        val group = it.optBoolean("group")
+                        QuotedMessages(HistoryScope(direct = id), liveRows.orEmpty().asReversed(), more, if (group) "" else header?.string("title").orEmpty(),
+                            "groups.search" in capabilities, linkedGroup = group && isAppRef(id)) { query ->
                             if (quoteOriginal) query.put("quote_original", true)
                             FriendsHost.call("search_messages", query)
                         }

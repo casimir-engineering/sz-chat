@@ -31,7 +31,8 @@ private enum class Wordless(vararg val names: String) {
  */
 internal class QuotedMessages(
     private val scope: HistoryScope, private val rows: List<JSONObject>, private val more: Boolean, private val title: String,
-    private val extended: Boolean, private val search: suspend (JSONObject) -> JSONObject,
+    private val extended: Boolean, private val linkedGroup: Boolean = false,
+    private val search: suspend (JSONObject) -> JSONObject,
 ) {
     /** Null unless exactly one message clearly fits. */
     suspend fun find(answer: JSONObject): String? {
@@ -40,6 +41,7 @@ internal class QuotedMessages(
         val at = rows.indexOfFirst { it.string("item_id") == answer.string("item_id") }
         if (words.isBlank() || at < 0) return null
         val author = Author(quote?.string("sender").orEmpty())
+        if (author.ambiguous) return null
         // Without the sign or bracket before it: "📷 Photo", "[Photo]".
         val name = words.dropWhile { !it.isLetterOrDigit() }.trimEnd(' ', '\n', ']', '】').lowercase()
         val wordless = Wordless.entries.firstOrNull { name in it.names }
@@ -59,13 +61,14 @@ internal class QuotedMessages(
         val wanted = line(words)
         return rows.asSequence().drop(at + 1).filter { row ->
             val kind = row.string("kind")
-            (kind == "message" || kind == "transfer") && author.wrote(writer(row)) &&
+            (kind == "message" || kind == "transfer") && author.wrote(row) &&
                 same(line(sharedCard(row)?.string("title") ?: replyExcerpt(row)), wanted)
         }.take(2).toList().singleOrNull()?.string("item_id")?.takeIf { it.isNotBlank() }
     }
 
     /** By its words, among all messages of the chat that are on this phone. */
     private suspend fun said(words: String, author: Author, at: Int): String? {
+        if (!author.canSearch) return null
         val wanted = line(words)
         val query = wanted.removeSuffix("…").take(200).dropLastWhile { it.isHighSurrogate() }.trim()
         if (query.isEmpty()) return null
@@ -77,7 +80,7 @@ internal class QuotedMessages(
             page = page.append(scope, search(scope.request(query, page.offset, extended)), extended)
             val fits = page.hits.filter { hit ->
                 hit.string("message_id") !in after && (sent <= 0 || hit.optLong("timestamp_ms") <= sent) &&
-                    (author.wrote(hit.string("sender_label")) || !author.known && wanted.length >= LONG) &&
+                    (author.wroteHit(hit) || !linkedGroup && !author.known && wanted.length >= LONG) &&
                     same(line(hit.entries("excerpt").joinToString("") { it.string("text") }), wanted)
             }
             if (fits.size > 1) return null
@@ -93,7 +96,7 @@ internal class QuotedMessages(
         val recent = before.take(NEAR).takeWhile { sent <= 0 || it.optLong("sent_ms") <= 0 || sent - it.optLong("sent_ms") <= DAY }
         // There may be another one that isn't loaded.
         if (more && recent.size == before.size && recent.size < NEAR) return null
-        return recent.filter { author.wrote(writer(it)) && (kindOf(it) == kind || line(copyText(it)) == word) }
+        return recent.filter { author.wrote(it) && (kindOf(it) == kind || line(copyText(it)) == word) }
             .singleOrNull()?.string("item_id")
     }
 
@@ -121,7 +124,34 @@ internal class QuotedMessages(
         val known = own != other
 
         /** Whether [writer] may be the one. Without any name it may be everybody. */
-        fun wrote(writer: String) = when {
+        private fun duplicateMember() = rows.asSequence()
+            .filter { it.string("direction") != "out" && it.string("sender") == name }
+            .map { it.string("sender_id") }.filter { it.isNotBlank() }.distinct().take(2).count() > 1
+
+        // Search only supplies a display name, so an older outgoing result cannot be proved.
+        val canSearch get() = !linkedGroup || !own
+
+        val ambiguous get() = linkedGroup && name.isNotBlank() &&
+            (name == YOU || own && other || duplicateMember())
+
+        fun wrote(row: JSONObject): Boolean {
+            if (!linkedGroup) return wroteLabel(writer(row))
+            if (name.isBlank()) return true
+            val outgoing = row.string("direction") == "out"
+            return if (own) outgoing else !outgoing && row.string("sender") == name
+        }
+
+        fun wroteHit(hit: JSONObject): Boolean {
+            val label = hit.string("sender_label")
+            if (!linkedGroup) return wroteLabel(label)
+            if (name.isBlank()) return true
+            val id = hit.string("message_id")
+            val loaded = rows.firstOrNull { it.string("item_id") == id }
+            // A search label identifies neither ownership nor the member ID.
+            return if (loaded != null) wrote(loaded) else label == name
+        }
+
+        private fun wroteLabel(writer: String) = when {
             name.isBlank() -> true
             known -> writer == if (own) YOU else name
             else -> writer == YOU || writer == name

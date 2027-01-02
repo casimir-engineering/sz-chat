@@ -305,6 +305,11 @@ private fun MessengerScreens() {
     val groupList = groups(ready, account)
     val plugins = remember(account) { PluginStore() }
     val folders = remember(account) { FolderStore(account).apply { apps = { plugins.tabs } } }
+    var searchVisit by remember(folders) { mutableStateOf<Pair<Page, InboxSearchPosition>?>(null) }
+    fun discardSearchReturn() {
+        searchVisit = null
+        folders.discardSearchReturn()
+    }
     // While the library starts again there is no account for a moment. The Assistant's conversation goes on.
     var assistantOwner by remember { mutableStateOf(account) }
     if (account.isNotBlank() && account != assistantOwner) assistantOwner = account
@@ -370,7 +375,8 @@ private fun MessengerScreens() {
     LaunchedEffect(openedLink, account) {
         val link = openedLink ?: return@LaunchedEffect
         if (account.isBlank()) return@LaunchedEffect
-        ScanLinks.opened.compareAndSet(link, null)
+        if (!ScanLinks.opened.compareAndSet(link, null)) return@LaunchedEffect
+        discardSearchReturn()
         scanning = false
         scanned = link
     }
@@ -486,9 +492,23 @@ private fun MessengerScreens() {
     var channelSeen by remember(account) { mutableStateOf<String?>(null) }
     LaunchedEffect(page, list) {
         val open = ((page as? Page.Chat)?.id ?: (page as? Page.Details)?.chat?.id)?.takeIf(::isChannelRef)
-        val rows = list?.entries("rows")?.map { it.string("conversation_id") } ?: return@LaunchedEffect
-        if (open in rows) channelSeen = open
-        val gone = channelSeen?.takeIf { it !in rows } ?: return@LaunchedEffect
+        val seen = channelSeen
+        if (open == null && seen == null) return@LaunchedEffect
+        val snapshot = list ?: return@LaunchedEffect
+        val rows = snapshot.optJSONArray("rows")
+        var stillThere = false
+        for (index in 0 until (rows?.length() ?: 0)) {
+            val id = rows?.optJSONObject(index)?.string("conversation_id")
+            if (open != null && id == open) {
+                channelSeen = open
+                return@LaunchedEffect
+            }
+            if (seen != null && id == seen) {
+                if (open == null) return@LaunchedEffect
+                stillThere = true
+            }
+        }
+        val gone = seen?.takeUnless { stillThere } ?: return@LaunchedEffect
         channelSeen = null
         library.update(library.state.edit(gone, Draft()))
         if (open == gone) page = Page.Chats
@@ -524,6 +544,7 @@ private fun MessengerScreens() {
             groupList != null && groupList.data == null && !groupList.failure -> return@LaunchedEffect
             else -> Page.Chats
         }
+        discardSearchReturn()
         preview = null
         MessageNotifications.target.compareAndSet(route, null)
     }
@@ -571,6 +592,7 @@ private fun MessengerScreens() {
                 it.conversationId != null -> Page.Chat(requireNotNull(it.conversationId))
                 else -> Page.Chats
             }
+            discardSearchReturn()
             FriendsHost.pendingOpen.compareAndSet(it, null)
         }
     }
@@ -587,12 +609,16 @@ private fun MessengerScreens() {
     }
     val home = {
         dismissInput()
+        val origin = searchVisit?.takeIf { it.first == page }?.second
+        searchVisit = null
+        if (origin != null) folders.resumeSearch(origin)
         page = Page.Chats
     }
     val shared by SharedIn.arrived.collectAsState()
     LaunchedEffect(shared, account) {
         val given = shared ?: return@LaunchedEffect
         if (account.isBlank() || !SharedIn.arrived.compareAndSet(given, null)) return@LaunchedEffect
+        discardSearchReturn()
         dismissInput()
         scanning = false
         scanned = null
@@ -647,7 +673,7 @@ private fun MessengerScreens() {
             is Page.Details -> page = current.from
             is Page.GroupInfo -> page = current.from
             is Page.Person -> page = current.from
-            is Page.Request -> page = current.from
+            is Page.Request -> if (searchVisit?.first == current) home() else page = current.from
             is Page.AddContact -> { dismissInput(); page = Page.Contacts }
             is Page.Shared -> page = current.from
             is Page.Compare -> page = current.from
@@ -755,12 +781,37 @@ private fun MessengerScreens() {
                     MainTab.PROFILE -> Page.Profile
                 }) {
                     Page.Chats -> holder.SaveableStateProvider(place.over?.let { "inbox/$it" } ?: "inbox") {
-                        Inbox(visibleList, ready, library, { page = Page.AddFriends }, { page = Page.Devices(current) }, { page = Page.Devices(current, link = true) },
+                        val inboxTab = folders.under
+                        // AnimatedContent can keep this Inbox composed when a different route owns input.
+                        fun inboxPageActive(): Boolean {
+                            if (page != place.page || page != Page.Chats && page != Page.Bitchat) return false
+                            val overNow = when {
+                                page == Page.Bitchat -> null
+                                folders.archive -> ARCHIVE
+                                else -> folders.state?.named(folders.tab)?.id
+                            }
+                            return overNow == place.over
+                        }
+                        fun inboxRowsActive() = page == Page.Chats && inboxPageActive() && folders.under == inboxTab
+                        fun openInboxResult(destination: Page, origin: InboxSearchPosition?) {
+                            if (!inboxRowsActive()) return
+                            if (origin != null) dismissInput()
+                            searchVisit = origin?.let { destination to it }
+                            page = destination
+                        }
+                        Inbox(visibleList, ready, library, { if (inboxRowsActive()) page = Page.AddFriends }, { page = Page.Devices(current) }, { page = Page.Devices(current, link = true) },
                             folders, { page = Page.Folders(account, current, it) }, { launchAssistant(current, it) },
                             groupList, plugins, { page = Page.NewGroup(account) },
-                            { id, target -> page = Page.Group(account, id, target) },
+                            { id, target, origin -> openInboxResult(Page.Group(account, id, target), origin) },
+                            { id, origin ->
+                                if (inboxRowsActive() && !folders.archive && folders.state?.named(id) != null) {
+                                    if (origin != null) dismissInput()
+                                    folders.openSearchFolder(id, origin)
+                                }
+                            },
                             { page = Page.FriendsSee(current) }, { page = Page.Notifications },
-                            { connecting = it }, { ref ->
+                            { connecting = it }, info@ { ref ->
+                                if (!inboxRowsActive()) return@info
                                 val id = ref.substringAfter(':')
                                 page = when {
                                     isAppRef(ref) -> Page.Details(Page.Chat(ref), account, null, current)
@@ -768,12 +819,14 @@ private fun MessengerScreens() {
                                     ref.startsWith("group:") -> Page.GroupInfo(account, id, current)
                                     else -> Page.Details(Page.Chat(ref), account, null, current)
                                 }
-                            }, place.over, place == shown,
+                            }, place.over, inboxPageActive(), canSwitchTab = ::inboxPageActive, canUseRows = ::inboxRowsActive,
                             nearbyEnabled = marketplace.bitchatEnabled,
                             nearbySelected = place.page == Page.Bitchat,
                             selectNearby = { selected ->
-                                dismissInput()
-                                page = if (selected && marketplace.bitchatEnabled) Page.Bitchat else Page.Chats
+                                if (inboxPageActive()) {
+                                    dismissInput()
+                                    page = if (selected && marketplace.bitchatEnabled) Page.Bitchat else Page.Chats
+                                }
                             },
                             nearbyHeader = {
                                 BitchatHeader(nearbyProfile, page == Page.Bitchat && !AppLock.locked) {
@@ -786,7 +839,9 @@ private fun MessengerScreens() {
                                     nearbyProfile != null && marketplace.bitchatEnabled &&
                                         page == Page.Bitchat && !AppLock.locked, joinBitchat)
                             }) {
-                            id, highlight -> page = if (isAppRequest(id)) Page.Request(account, id, current) else Page.Chat(id, highlight)
+                            id, highlight, origin ->
+                            val destination = if (isAppRequest(id)) Page.Request(account, id, current) else Page.Chat(id, highlight)
+                            openInboxResult(destination, origin)
                         }
                     }
                     is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back, plugins, library, shared = folderChanges != null, only = current.only) }

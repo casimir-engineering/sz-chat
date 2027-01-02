@@ -91,6 +91,8 @@ internal data class HistoryPage(
 
 // Search text and excerpts live only in the foreground account's composition.
 // Global and scoped search both use the private local history index.
+internal data class HistoryReturn(val query: String, val examined: Int)
+
 internal class HistorySearch(val scope: HistoryScope, val extended: Boolean, private val jump: (String) -> Unit) {
     var input by mutableStateOf<String?>(null)
         private set
@@ -106,6 +108,23 @@ internal class HistorySearch(val scope: HistoryScope, val extended: Boolean, pri
     var revision by mutableIntStateOf(0)
         private set
     private var advance = false
+    private var restoreThrough = 0
+    var focusOnOpen by mutableStateOf(true)
+        private set
+
+    fun returnState(): HistoryReturn? = input?.let { HistoryReturn(it, page.offset) }
+
+    fun restore(saved: HistoryReturn) {
+        focusOnOpen = false
+        input = saved.query
+        page = HistoryPage()
+        index = 0
+        advance = false
+        failed = false
+        loading = saved.query.isNotBlank()
+        restoreThrough = if (loading) saved.examined.coerceIn(1, 200) else 0
+        revision++
+    }
     val visible get() = input != null
     val hits get() = page.hits
 
@@ -113,12 +132,16 @@ internal class HistorySearch(val scope: HistoryScope, val extended: Boolean, pri
         val previous = input
         input = value?.take(200)?.dropLastWhile { it.isHighSurrogate() }
         if (input == previous) return
+        restoreThrough = 0
         page = HistoryPage()
         index = 0
         advance = false
         failed = false
         loading = !input.isNullOrBlank()
-        if (!visible) list = false
+        if (!visible) {
+            list = false
+            focusOnOpen = true
+        }
         revision++
     }
 
@@ -143,6 +166,7 @@ internal class HistorySearch(val scope: HistoryScope, val extended: Boolean, pri
         if (!loading || generation != revision) return
         val query = input?.trim().orEmpty()
         val before = hits.size
+        var pages = 0
         try {
             if (page.offset == 0) delay(180)
             do {
@@ -150,14 +174,18 @@ internal class HistorySearch(val scope: HistoryScope, val extended: Boolean, pri
                 currentCoroutineContext().ensureActive()
                 if (generation != revision) return
                 page = page.append(scope, response, extended)
-            } while (page.more && hits.size == before)
+                pages++
+            } while (page.more && if (restoreThrough > 0) pages < 4 && page.offset < restoreThrough else hits.size == before)
             if (!scope.global && !list && (advance || before == 0) && hits.size > before) select(before)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
             if (generation == revision) failed = true
         } finally {
-            if (generation == revision) loading = false
+            if (generation == revision) {
+                restoreThrough = 0
+                loading = false
+            }
         }
     }
 }
@@ -166,16 +194,18 @@ internal class HistorySearch(val scope: HistoryScope, val extended: Boolean, pri
 internal fun rememberHistorySearch(
     account: String, scope: HistoryScope, ready: Boolean,
     extended: Boolean = ready && "groups.search" in FriendsHost.helperCapabilities(),
+    active: Boolean = true,
+    tab: String? = null,
     query: suspend (JSONObject) -> JSONObject = { FriendsHost.call("search_messages", it) },
     jump: (String) -> Unit = {},
 ): HistorySearch {
     val currentJump by rememberUpdatedState(jump)
-    val search = remember(account, scope, ready, extended) { HistorySearch(scope, extended) { currentJump(it) } }
+    val search = remember(account, scope, ready, extended, tab) { HistorySearch(scope, extended) { currentJump(it) } }
     val revision = search.revision
     LaunchedEffect(search, revision) {
         if (ready) search.fetch(revision, query)
     }
-    BackHandler(search.visible) {
+    BackHandler(active && search.visible) {
         if (search.list) search.list = false else search.edit(null)
     }
     return search
@@ -183,11 +213,12 @@ internal fun rememberHistorySearch(
 
 @Composable
 internal fun SearchHeader(search: HistorySearch, label: String? = null, content: @Composable () -> Unit) =
-    SearchBar(search.input, label ?: if (search.scope.global) "Search chats and messages" else "Search messages", search::edit, floats = !search.scope.global, content)
+    SearchBar(search.input, label ?: if (search.scope.global) "Search chats and messages" else "Search messages", search::edit, floats = !search.scope.global, focusOnOpen = search.focusOnOpen, content = content)
 
 /** The top of a page, [content], or the field to search it. [input] is null while nobody searches. */
 @Composable
-internal fun SearchBar(input: String?, hint: String, edit: (String?) -> Unit, floats: Boolean = false, content: @Composable () -> Unit) {
+internal fun SearchBar(input: String?, hint: String, edit: (String?) -> Unit, floats: Boolean = false,
+    focusOnOpen: Boolean = true, content: @Composable () -> Unit) {
     val ease = remember { Easing { CubicBezierInterpolator.EASE_OUT.getInterpolation(it) } }
     AnimatedContent(input != null, transitionSpec = {
         (fadeIn(tween(155, easing = ease)) togetherWith fadeOut(tween(100))).using(null)
@@ -231,7 +262,7 @@ internal fun SearchBar(input: String?, hint: String, edit: (String?) -> Unit, fl
                 }
                 HorizontalDivider(thickness = .5.dp, color = colors.outlineVariant)
             }
-            LaunchedEffect(focus) { focus.requestFocus() }
+            LaunchedEffect(focus) { if (focusOnOpen) focus.requestFocus() }
         }
     }
 }

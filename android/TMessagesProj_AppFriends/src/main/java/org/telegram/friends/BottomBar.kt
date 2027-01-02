@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -32,13 +33,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
 
 // The bar that floats at the bottom of the main pages, as in Telegram's MainTabsActivity.
 
-/** The main pages, in their order from left to right. */
+/** The main pages in start-to-end order. */
 internal enum class MainTab(val title: String, val icon: Int, val filled: Int) {
     CHATS("Chats", R.drawable.tab_chats, R.drawable.tab_chats_filled),
     CONTACTS("Contacts", R.drawable.tab_contacts, R.drawable.tab_contacts_filled),
@@ -70,10 +72,11 @@ internal val barSpace: Dp @Composable get() = if (LocalBar.current == null) 0.dp
 internal fun MainTabs(tab: MainTab?, unread: Int, me: JSONObject?, choose: (MainTab) -> Unit, page: @Composable (MainTab?) -> Unit) {
     if (tab == null) return page(null)
     val bar = remember { BarPlace() }
+    val end = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     CompositionLocalProvider(LocalBar provides bar) {
         Box(Modifier.fillMaxSize()) {
             AnimatedContent(tab, transitionSpec = {
-                val way = if (targetState > initialState) 1 else -1
+                val way = if (targetState > initialState) end else -end
                 ContentTransform(slideInHorizontally(tween(TAB_MS, easing = ease)) { way * it },
                     slideOutHorizontally(tween(TAB_MS, easing = ease)) { -way * it }, sizeTransform = null)
             }, label = "Main page") { shown -> Box(Modifier.fillMaxSize()) { page(shown) } }

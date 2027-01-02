@@ -618,11 +618,34 @@ fn page(state: &State, app: &str, thread: &str, limit: usize, highlight: Option<
         offset = (newer as usize).saturating_sub(PAGE / 2) + limit.saturating_sub(300);
         size = limit.min(300);
     }
-    let mut q = c
-        .prepare_cached(&format!(
+    let sql = if place.is_none() {
+        // Bundled SQLite merges these two ordered index ranges with the page limit on each arm.
+        #[cfg(not(target_os = "ios"))]
+        let page = "page AS (
+            SELECT seq,ts FROM szp_items INDEXED BY szp_recent WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0
+            UNION ALL
+            SELECT seq,ts FROM szp_items INDEXED BY szp_recent WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1
+            ORDER BY ts DESC,seq DESC LIMIT ?3
+        )";
+        // With system SQLite, bound the input of each arm explicitly.
+        #[cfg(target_os = "ios")]
+        let page = "recent AS (
+            SELECT seq,ts FROM (SELECT seq,ts FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0
+                ORDER BY ts DESC,seq DESC LIMIT ?3)
+            UNION ALL
+            SELECT seq,ts FROM (SELECT seq,ts FROM szp_items WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1
+                ORDER BY ts DESC,seq DESC LIMIT ?3)
+        ), page AS (SELECT seq FROM recent ORDER BY ts DESC,seq DESC LIMIT ?3)";
+        format!(
+            "WITH {page} {ROW} WHERE i.seq IN (SELECT seq FROM page)
+            ORDER BY i.ts DESC,i.seq DESC LIMIT ?3 OFFSET ?4"
+        )
+    } else {
+        format!(
             "{ROW} WHERE i.app=?1 AND i.thread=?2 AND i.kind=i.outgoing ORDER BY i.ts DESC,i.seq DESC LIMIT ?3 OFFSET ?4"
-        ))
-        .map_err(internal)?;
+        )
+    };
+    let mut q = c.prepare_cached(&sql).map_err(internal)?;
     let mut rows: Vec<Row> = q
         .query_map(params![app, thread, (size + 1) as i64, offset as i64], row)
         .map_err(internal)?
