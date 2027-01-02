@@ -296,6 +296,19 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     }
     val hidden = remember(combined, index) { index.rows(combined, null, true) }
     val matches = history.hits
+    // Global search needs the first linked inbox row for a result's app and group badge.
+    val linkedResults = remember(combined, matches.isEmpty()) {
+        lazy {
+            val byId = HashMap<String, JSONObject>()
+            val rows = combined?.optJSONArray("rows")
+            if (rows != null) for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val id = row.string("conversation_id")
+                if (isAppRef(id)) byId.putIfAbsent(id, row)
+            }
+            byId
+        }
+    }
     val tabs = if (over == null) listOf(null) + linkedApps else listOf(null)
     val hasNearby = nearbyEnabled && over == null
     val nearby = hasNearby && nearbySelected
@@ -663,8 +676,8 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 .put("subtitle", if (sender == null) excerpt else "$sender · $excerpt")
                                 .put("found", history.input.orEmpty()).put("found_after", if (sender == null) 0 else sender.length + 3)
                                 .put("time_label", hit.string("time_label")).put("avatar", hit.optJSONObject("avatar"))
-                            if (app == null) combined?.entries("rows")
-                                ?.firstOrNull { isAppRef(it.string("conversation_id")) && it.string("conversation_id") == hit.string("conversation_id") }
+                            val foundId = hit.string("conversation_id")
+                            if (app == null && isAppRef(foundId)) linkedResults.value[foundId]
                                 ?.let { row.put("app", it.optJSONObject("app")).put("group", it.optBoolean("group")) }
                             if (group.isNotEmpty()) row.put("kind", "group")
                             DialogRow(row, face = { info(if (group.isNotEmpty()) "group:$group" else hit.string("conversation_id")) }) {

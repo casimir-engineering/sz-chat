@@ -29,16 +29,29 @@ internal class RecentChats {
     val revisions = revision.asStateFlow()
 
     @Synchronized fun update(ready: Boolean, list: JSONObject?) {
+        reconcile(ready, list, null)
+    }
+
+    // Validate the six retained tails and find the incoming preview in one pass.
+    private fun reconcile(ready: Boolean, list: JSONObject?, incoming: String?): JSONObject? {
         val current = if (ready && list?.string("state") != "device_removed")
             list?.optJSONObject("footer")?.string("friends_id").orEmpty() else ""
         if (current.isBlank() || account != current) chats.clear()
         account = current
-        if (chats.isNotEmpty()) {
-            // Deletion, removal or a fresh last message changes the inbox row.
-            // Discard a mismatched tail even if the chat ID was reused.
-            val rows = eligibleRows(list).associateBy { it.string("conversation_id") }
-            chats.entries.removeAll { (id, tail) -> rows[id]?.let(::summary) != tail.summary }
+        if (account.isBlank() || (chats.isEmpty() && incoming == null)) return null
+        val retained = HashMap<String, JSONObject>(8)
+        var match: JSONObject? = null
+        val rows = list?.optJSONArray("rows")
+        if (rows != null) for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val id = row.string("conversation_id")
+            if (id != incoming && !chats.containsKey(id)) continue
+            if (!eligible(row)) continue
+            if (id == incoming && match == null) match = row
+            if (chats.containsKey(id)) retained[id] = row
         }
+        chats.entries.removeAll { (id, tail) -> retained[id]?.let(::summary) != tail.summary }
+        return match
     }
 
     private fun summary(row: JSONObject) = row.string("subtitle") to row.string("time_label")
@@ -49,9 +62,8 @@ internal class RecentChats {
     }
 
     @Synchronized fun keep(owner: String, data: JSONObject, ready: Boolean, list: JSONObject?) {
-        update(ready, list)
         val id = data.string("conversation_id")
-        val current = eligibleRows(list).firstOrNull { it.string("conversation_id") == id } ?: return
+        val current = reconcile(ready, list, id) ?: return
         if (account.isBlank() || account != owner ||
             !data.isNull("request") || data.string("highlight_item_id").isNotEmpty()) return
         val source = data.optJSONArray("items") ?: return
@@ -104,9 +116,14 @@ internal class RecentChats {
 
 internal val recentChats = RecentChats()
 
-private fun eligibleRows(list: JSONObject?) = list?.entries("rows").orEmpty().filter {
-    it.string("conversation_id").isNotBlank() && !it.optBoolean("blocked") && it.isNull("waiting") &&
-        (it.string("drop_label").isNotBlank() || it.string("kind") == "you" || isLinkedRef(it.string("conversation_id")))
+private fun eligible(row: JSONObject) = with(row) {
+    string("conversation_id").isNotBlank() && !optBoolean("blocked") && isNull("waiting") &&
+        (string("drop_label").isNotBlank() || string("kind") == "you" || isLinkedRef(string("conversation_id")))
+}
+
+private fun eligibleRows(list: JSONObject?) = sequence {
+    val rows = list?.optJSONArray("rows") ?: return@sequence
+    for (i in 0 until rows.length()) rows.optJSONObject(i)?.takeIf(::eligible)?.let { yield(it) }
 }
 
 @Composable
@@ -117,7 +134,7 @@ internal fun WarmConversations(ready: Boolean) {
     DisposableEffect(Unit) { onDispose { recentChats.update(false, null) } }
     LaunchedEffect(ready, list) { recentChats.update(ready, list) }
     if (!ready || owner.isBlank() || "conversation.preview" !in FriendsHost.helperCapabilities()) return
-    val ids = eligibleRows(list).take(3).map { it.string("conversation_id") }.distinct()
+    val ids = eligibleRows(list).take(3).map { it.string("conversation_id") }.distinct().toList()
     for (id in ids) key(owner, id) {
         LaunchedEffect(owner, id, lifecycle) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
