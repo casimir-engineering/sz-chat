@@ -143,17 +143,23 @@ internal class BitchatAccess {
     }
 }
 
-private data class NearbySend(val text: String, val previousOwnId: String?, val revision: Long)
+internal data class NearbySend(val text: String, val previousOwnId: String?, val revision: Long)
+
+/** Survives navigation only in memory. Never restores a room or resubmits a message. */
+internal class BitchatDraft {
+    val text = mutableStateOf("")
+    val pending = mutableStateOf<NearbySend?>(null)
+}
 
 @Composable
-internal fun BitchatScreen(marketplace: PluginMarketplace, access: BitchatAccess, active: Boolean,
+internal fun BitchatScreen(marketplace: PluginMarketplace, access: BitchatAccess, draft: BitchatDraft, active: Boolean,
                            join: (String) -> Unit, settings: () -> Unit) {
     val app = LocalContext.current.applicationContext
     val supported = remember(app) { app.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) }
     val snapshot by BitchatSession.state.collectAsState()
     var nickname by remember { mutableStateOf(marketplace.nickname) }
-    var message by remember { mutableStateOf("") }
-    var pending by remember(active) { mutableStateOf<NearbySend?>(null) }
+    var message by draft.text
+    var pending by draft.pending
     val newestOwn = snapshot.messages.lastOrNull { it.mine }
     val focus = LocalFocusManager.current
     val nicknameToSend = nickname.trim()
@@ -162,7 +168,7 @@ internal fun BitchatScreen(marketplace: PluginMarketplace, access: BitchatAccess
     val messageReady = message.isNotBlank() && message.toByteArray().size <= MESSAGE_BYTES &&
         message.none { it != '\n' && it.isISOControl() }
 
-    LaunchedEffect(snapshot.sendRevision, snapshot.joined) {
+    LaunchedEffect(draft, snapshot.sendRevision, snapshot.joined) {
         val sent = pending ?: return@LaunchedEffect
         if (!snapshot.joined || snapshot.sendRevision != sent.revision) {
             if (newestOwn != null && newestOwn.id != sent.previousOwnId && newestOwn.text == sent.text &&

@@ -173,11 +173,11 @@ internal object Quiet {
 
     /** Just woken or on another network, the library needs a moment to reach the host again. */
     private suspend fun requested(context: Context): Boolean {
-        repeat(12) {
+        repeat(12) { attempt ->
+            if (attempt > 0) delay(2_000)
             if (runCatching { ask(context, rest = false, push = true).asked }
                     .onFailure { if (it is CancellationException && it !is TimeoutCancellationException) throw it }
                     .getOrDefault(false)) return true
-            delay(2_000)
         }
         return false
     }

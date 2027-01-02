@@ -363,6 +363,12 @@ internal fun MessageBubble(
                         }
                         if (card != null) SharedCard(item, card, onCard, doubleTap) { menu = hasMenu }
                     }
+                    if (file && isSticker(item) && live && selected == null &&
+                        item.string("direction") == "in" && item.string("state") == "receiving") {
+                        actions.firstOrNull { it.string("action") == "cancel_transfer" && messageCommand(item, it) != null }?.let { cancel ->
+                            TextButton(onClick = { onAction(cancel) }) { Text(actionLabel(item, cancel)) }
+                        }
+                    }
                     if (both && inYours.isNotEmpty()) {
                         HorizontalDivider(Modifier.padding(vertical = 6.dp), thickness = .5.dp, color = LocalContentColor.current.copy(alpha = .3f))
                         MessageWords(inYours, key, messageSize, outgoing, found = found?.takeIf { it.within(inYours) }, places = placesInYours, hold = hold) { menu = hasMenu }

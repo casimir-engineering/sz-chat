@@ -272,6 +272,7 @@ private fun MessengerScreens() {
     val context = application
     val list by FriendsHost.list.collectAsState()
     val account = list?.optJSONObject("footer")?.string("friends_id").orEmpty()
+    val bitchatDraft = remember(account, marketplace.bitchatEnabled) { BitchatDraft() }
     val library = remember(account) { ChatLibrary(ChatVault(context, account)) }
     val holder = rememberSaveableStateHolder()
     LaunchedEffect(library, list != null) { if (list != null && !library.loaded) library.load() }
@@ -787,7 +788,7 @@ private fun MessengerScreens() {
                         if (!enabled && (page == Page.Bitchat || current.from == Page.Bitchat)) page = Page.Chats
                         marketplace.changeBitchatEnabled(enabled)
                     }
-                    Page.Bitchat -> BitchatScreen(marketplace, bitchatAccess,
+                    Page.Bitchat -> BitchatScreen(marketplace, bitchatAccess, bitchatDraft,
                         marketplace.bitchatEnabled && page == Page.Bitchat && !AppLock.locked, joinBitchat) {
                         dismissInput()
                         page = Page.Plugin(BundledPlugin.BITCHAT, Page.Bitchat)
