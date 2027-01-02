@@ -473,7 +473,13 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                             })
                         }
                         if (hasNearby) Tab(nearby, { if (!nearby) selectNearby(true) },
-                            text = { Text("bitchat") }, selectedContentColor = nearbyInk())
+                            text = {
+                                Row(Modifier.widthIn(max = 200.dp), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    BundledPlugin.BITCHAT.Mark(20.dp)
+                                    Text(BundledPlugin.BITCHAT.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }, selectedContentColor = nearbyInk())
                     }
                 }
                 val connecting = plugins.pending
