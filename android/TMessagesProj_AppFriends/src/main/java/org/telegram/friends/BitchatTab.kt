@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -61,17 +62,18 @@ private fun peerNickname(raw: String) = raw.filterNot {
 }.replace('\u2028', ' ').replace('\u2029', ' ').trim().ifBlank { "Unnamed peer" }
 
 internal class BitchatAccess {
-    private var pendingNickname: String? = null
-    private var approvedNickname: String? = null
+    private data class JoinRequest(val nickname: String, val profile: FriendsHost.ListProfile)
+    private var pendingJoin: JoinRequest? = null
+    private var approvedJoin: JoinRequest? = null
     private var asking by mutableStateOf(false)
     private var joiningAt by mutableStateOf<Long?>(null)
     var error by mutableStateOf<String?>(null)
         private set
-    val busy get() = asking || approvedNickname != null || joiningAt != null
+    val busy get() = asking || approvedJoin != null || joiningAt != null
 
     fun leave() {
-        pendingNickname = null
-        approvedNickname = null
+        pendingJoin = null
+        approvedJoin = null
         error = null
         stop()
     }
@@ -89,53 +91,54 @@ internal class BitchatAccess {
         return permissions.filter { app.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
     }
 
-    private fun resume(app: Application, visible: Boolean) {
-        val nickname = approvedNickname ?: return
-        approvedNickname = null
-        if (!visible) return
+    private fun resume(app: Application, profile: FriendsHost.ListProfile?, visible: Boolean) {
+        val request = approvedJoin ?: return
+        approvedJoin = null
+        if (!visible || request.profile != profile || FriendsHost.listProfile.value != request.profile) return
         if (missing(app).isNotEmpty()) {
             error = if (Build.VERSION.SDK_INT >= 31) "Allow Nearby devices to join."
                 else "Allow location access to find Bluetooth devices."
             return
         }
         joiningAt = BitchatSession.state.value.joinRevision
-        BitchatSession.join(app, nickname)
+        if (!BitchatSession.join(app, request.nickname, request.profile)) joiningAt = null
     }
 
     @Composable
-    fun bind(app: Application, visible: () -> Boolean): (String) -> Unit {
+    fun bind(app: Application, profile: FriendsHost.ListProfile?, visible: () -> Boolean): (String) -> Unit {
         val owner = LocalLifecycleOwner.current
         val currentVisible by rememberUpdatedState(visible)
         fun resumed() = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             asking = false
-            val nickname = pendingNickname
-            pendingNickname = null
-            if (nickname != null && currentVisible()) {
-                approvedNickname = nickname
-                if (resumed()) resume(app, true)
+            val request = pendingJoin
+            pendingJoin = null
+            if (request != null && request.profile == profile && currentVisible()) {
+                approvedJoin = request
+                if (resumed()) resume(app, profile, true)
             }
         }
         val inRoom = visible()
         LaunchedEffect(inRoom) { if (!inRoom) leave() }
-        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resume(app, currentVisible()) }
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resume(app, profile, currentVisible()) }
         LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { stop() }
         LifecycleEventEffect(Lifecycle.Event.ON_STOP) { leave() }
-        DisposableEffect(owner) { onDispose { leave() } }
+        DisposableEffect(owner, profile) { onDispose { leave() } }
         LaunchedEffect(Unit) {
             BitchatSession.state.map { it.joinRevision }.distinctUntilChanged().collect { revision ->
                 if (joiningAt?.let { it != revision } == true) joiningAt = null
             }
         }
         return join@ { nickname ->
-            if (!currentVisible() || !resumed() || busy || BitchatSession.state.value.joined) return@join
+            if (profile == null || !currentVisible() || !resumed() || busy || BitchatSession.state.value.joined) return@join
+            val request = JoinRequest(nickname, profile)
             error = null
             val required = missing(app)
             if (required.isEmpty()) {
-                approvedNickname = nickname
-                resume(app, true)
+                approvedJoin = request
+                resume(app, profile, true)
             } else {
-                pendingNickname = nickname
+                pendingJoin = request
                 asking = true
                 permission.launch(required.toTypedArray())
             }
@@ -152,12 +155,13 @@ internal class BitchatDraft {
 }
 
 @Composable
-internal fun BitchatScreen(marketplace: PluginMarketplace, access: BitchatAccess, draft: BitchatDraft, active: Boolean,
+internal fun BitchatScreen(marketplace: PluginMarketplace, access: BitchatAccess, draft: BitchatDraft, profile: FriendsHost.ListProfile?, active: Boolean,
                            join: (String) -> Unit, settings: () -> Unit) {
     val app = LocalContext.current.applicationContext
     val supported = remember(app) { app.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) }
-    val snapshot by BitchatSession.state.collectAsState()
-    var nickname by remember { mutableStateOf(marketplace.nickname) }
+    val session by BitchatSession.state.collectAsState()
+    val snapshot = session.takeIf { profile != null && it.account == profile.account } ?: BitchatState()
+    var nickname by remember(profile?.account) { mutableStateOf(marketplace.nickname) }
     var message by draft.text
     var pending by draft.pending
     val newestOwn = snapshot.messages.lastOrNull { it.mine }
@@ -223,9 +227,9 @@ internal fun BitchatScreen(marketplace: PluginMarketplace, access: BitchatAccess
                     supportingText = if (message.toByteArray().size > MESSAGE_BYTES) ({ Text("Shorten your message to 96 bytes.") }) else null)
                 Button(onClick = {
                     val current = BitchatSession.state.value
-                    if (active && current.joined && current.peers > 0 && pending == null) {
+                    if (active && profile != null && current.account == profile.account &&
+                        current.peers > 0 && pending == null && BitchatSession.send(message, profile)) {
                         pending = NearbySend(message, current.messages.lastOrNull { it.mine }?.id, current.sendRevision)
-                        BitchatSession.send(message)
                     }
                 }, enabled = active && snapshot.peers > 0 && messageReady && pending == null, modifier = Modifier.align(Alignment.End)) {
                     Text("Send")

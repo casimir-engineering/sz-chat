@@ -27,6 +27,7 @@ import java.util.Base64
 internal data class BitchatLine(val id: String, val nickname: String, val text: String, val mine: Boolean)
 
 internal data class BitchatState(
+    val account: String = "",
     val joined: Boolean = false,
     val peers: Int = 0,
     val linkTooSmall: Boolean = false,
@@ -68,9 +69,20 @@ internal object BitchatSession {
     private var lastConnection = -1L
     private var nextVisibility = 0L
 
-    fun join(app: Application, nickname: String) {
+    fun useAccount(account: String) {
         synchronized(gate) {
-            if (active != null) return
+            if (mutableState.value.account == account) return
+            active?.let { finish(it, null) }
+            val current = mutableState.value
+            mutableState.value = BitchatState(account = account, sendRevision = current.sendRevision,
+                joinRevision = current.joinRevision)
+        }
+    }
+
+    fun join(app: Application, nickname: String, profile: FriendsHost.ListProfile): Boolean {
+        synchronized(gate) {
+            if (active != null || mutableState.value.account != profile.account ||
+                FriendsHost.listProfile.value != profile) return false
             val value = nickname.trim()
             val error = when {
                 !validPublicText(value, 32, false) -> "Enter a nickname of up to 32 bytes."
@@ -82,17 +94,18 @@ internal object BitchatSession {
             if (error != null) {
                 val current = mutableState.value
                 mutableState.value = current.copy(error = error, joinRevision = current.joinRevision + 1)
-                return
+                return false
             }
             mutableState.value = mutableState.value.copy(error = null)
-            val connection = FriendsHost.connectionGeneration.value
+            val connection = profile.generation
             if (connection != lastConnection) {
                 lastConnection = connection
                 nextVisibility = 0
             }
-            val session = Session(app, value, connection, (++nextVisibility).toString())
+            val session = Session(app, value, profile, (++nextVisibility).toString())
             active = session
             session.job = scope.launch { session.run() }
+            return true
         }
     }
 
@@ -100,15 +113,16 @@ internal object BitchatSession {
         synchronized(gate) { active?.let { finish(it, null) } }
     }
 
-    fun send(text: String) {
+    fun send(text: String, profile: FriendsHost.ListProfile): Boolean {
         synchronized(gate) {
-            val session = active ?: return
-            if (!mutableState.value.joined) return
+            val session = active ?: return false
+            if (!mutableState.value.joined || session.profile != profile ||
+                FriendsHost.listProfile.value != profile) return false
             if (!validPublicText(text, 96, true)) {
                 update(session) { copy(error = "Enter a message of up to 96 bytes.", sendRevision = sendRevision + 1) }
-                return
+                return false
             }
-            if (session.sendJob?.isActive == true) return
+            if (session.sendJob?.isActive == true) return false
             session.sendJob = scope.launch {
                 try {
                     session.send(text)
@@ -119,12 +133,14 @@ internal object BitchatSession {
                     }
                 }
             }
+            return true
         }
     }
 
     private fun update(session: Session, change: BitchatState.() -> BitchatState) {
         synchronized(gate) {
-            if (active === session) mutableState.value = change(mutableState.value)
+            val current = mutableState.value
+            if (active === session && session.profile == FriendsHost.listProfile.value) mutableState.value = change(current)
         }
     }
 
@@ -164,7 +180,8 @@ internal object BitchatSession {
     }
 
     private class Session(private val app: Application, private val nickname: String,
-                          private val helperGeneration: Long, private val visibility: String) : BitchatTraffic {
+                          val profile: FriendsHost.ListProfile, private val visibility: String) : BitchatTraffic {
+        private val helperGeneration = profile.generation
         lateinit var job: Job
         var sendJob: Job? = null
         private val helperLock = Mutex()
@@ -184,7 +201,8 @@ internal object BitchatSession {
         fun cancelAnnounce() { announceJob?.cancel() }
 
         override fun canUseRadio(): Boolean {
-            if (active !== this || !MeshRelay.publicForeground.value || !FriendsHost.ready.value ||
+            if (active !== this || FriendsHost.listProfile.value != profile ||
+                !MeshRelay.publicForeground.value || !FriendsHost.ready.value ||
                 FriendsHost.connectionGeneration.value != helperGeneration) return false
             if (MeshRelay.granted(app)) return true
             finish(this, "Allow nearby Bluetooth access to join.")

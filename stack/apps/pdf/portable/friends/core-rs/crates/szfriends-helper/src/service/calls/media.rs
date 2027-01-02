@@ -110,16 +110,21 @@ impl Media {
         self.level = level;
         let _ = self.configure();
     }
-    /// The call left Bluetooth for a line with room: the sound goes on as on one that began there, instead of with the
-    /// few bits and the short buffer of the radio.
-    pub fn leaves_bluetooth(&mut self) {
-        if !std::mem::take(&mut self.bluetooth) {
+    /// Start with the new carrier's audio settings. Keep the packet sequence and queued receive packets so
+    /// the new playout can continue the same call.
+    pub fn switch_bluetooth(&mut self, bluetooth: bool) {
+        if self.bluetooth == bluetooth {
             return;
         }
-        self.change_level(5);
-        (self.playout, self.delay) = (Playout::default(), Delay::default());
-        (self.queued_at, self.reduced, self.previous_write) = (None, None, None);
-        (self.clean_reports, self.prompt_writes, self.growth) = (0, 0, 3);
+        self.set_link(self.adaptive, bluetooth);
+        if !bluetooth {
+            self.change_level(5);
+        }
+        self.input.clear();
+        self.playout = Playout::default();
+        self.after_gap();
+        (self.reduced, self.previous_write, self.video_budget) = (None, None, None);
+        (self.prompt_writes, self.growth) = (0, 3);
     }
     pub fn set_video_budget(&mut self, budget: Option<u32>, shared: bool) {
         self.video_budget = budget

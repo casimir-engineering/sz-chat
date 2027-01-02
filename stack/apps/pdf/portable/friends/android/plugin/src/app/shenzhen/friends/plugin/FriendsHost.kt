@@ -144,6 +144,17 @@ object FriendsHost : SZFriends.Listener {
     /** The `list` view's data (PROTOCOL.md § Views, list), for Send to a friend. */
     val list: StateFlow<JSONObject?> = _list.asStateFlow()
 
+    /** A profile verified by the list subscription on this connection. Cached [list] is independent. */
+    data class ListProfile(val account: String, val generation: Long)
+    private val _listProfile = MutableStateFlow<ListProfile?>(null)
+    val listProfile: StateFlow<ListProfile?> = _listProfile.asStateFlow()
+
+    // Called under lock while routing the current host list subscription.
+    private fun updateListProfile(frame: JSONObject) {
+        val account = frame.optJSONObject("data")?.optJSONObject("footer")?.opt("friends_id") as? String
+        _listProfile.value = account?.takeIf { it.isNotBlank() }?.let { ListProfile(it, _connectionGeneration.value) }
+    }
+
     /** The person's own devices and their friends, for the app's own screens (FriendsSendSheet, FriendsPeopleSheet). */
     val people: StateFlow<List<FriendsPerson>> by lazy {
         list.map { friendsPeople(it) }.stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -288,6 +299,7 @@ object FriendsHost : SZFriends.Listener {
         synchronized(lock) {
             unavailable = true
             linkState = "unavailable"
+            _listProfile.value = null
             _connectionGeneration.value++
         }
         announce()
@@ -322,6 +334,7 @@ object FriendsHost : SZFriends.Listener {
 
     /** The connection closed or a new one opened: subscriptions are void and waiting intents answer as lost. */
     private fun connectionLost() {
+        _listProfile.value = null
         _connectionGeneration.value++
         _ready.value = false
         owners.clear()
@@ -475,7 +488,10 @@ object FriendsHost : SZFriends.Listener {
                 } else if (entry.owner == HOST && listSubscription == null && entry.fields.optString("view") == "list") {
                     // Known before the next frame arrives, so an update is neither missed nor overwritten by this one.
                     listSubscription = subscription
-                    snapshot?.let { s -> deliveries += { _list.value = s.optJSONObject("data") } }
+                    snapshot?.let { s ->
+                        updateListProfile(s)
+                        deliveries += { _list.value = s.optJSONObject("data") }
+                    }
                     snapshot = null
                 }
             }
@@ -499,6 +515,7 @@ object FriendsHost : SZFriends.Listener {
             owner = owners[subscription]
             if (owner == HOST) {
                 isList = subscription == listSubscription
+                if (isList) updateListProfile(frame)
                 watcher = watchers[subscription]
             }
             // No owner yet, or the app has not called watch() yet: keep the latest.

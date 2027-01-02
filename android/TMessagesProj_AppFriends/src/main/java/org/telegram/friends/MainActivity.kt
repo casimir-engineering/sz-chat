@@ -260,8 +260,17 @@ private fun MessengerScreens() {
     DisposableEffect(toShare) { onDispose { toShare?.drop() } }
     val application = LocalContext.current.applicationContext as Application
     val marketplace = remember(application) { PluginMarketplace(application) }
-    val joinBitchat = bitchatAccess.bind(application) {
-        marketplace.bitchatEnabled && page == Page.Bitchat && notice == null && !AppLock.locked
+    val list by FriendsHost.list.collectAsState()
+    val account = list?.optJSONObject("footer")?.string("friends_id").orEmpty()
+    val listProfile by FriendsHost.listProfile.collectAsState()
+    val nearbyProfile = listProfile?.takeIf { it.account == account && notice == null }
+    val joinBitchat = bitchatAccess.bind(application, nearbyProfile) {
+        marketplace.bitchatEnabled && page == Page.Bitchat && notice == null && !AppLock.locked &&
+            nearbyProfile != null && FriendsHost.listProfile.value == nearbyProfile
+    }
+    SideEffect {
+        if (notice != null) BitchatSession.useAccount("")
+        else nearbyProfile?.let { BitchatSession.useAccount(it.account) }
     }
     if (notice != null) {
         Surface(Modifier.fillMaxSize()) { notice?.let { AccountNotice(it) } }
@@ -270,8 +279,6 @@ private fun MessengerScreens() {
     var preview by remember { mutableStateOf<String?>(null) }
     preview?.let { path -> PrivatePreview(path) { preview = null } }
     val context = application
-    val list by FriendsHost.list.collectAsState()
-    val account = list?.optJSONObject("footer")?.string("friends_id").orEmpty()
     val bitchatDraft = remember(account, marketplace.bitchatEnabled) { BitchatDraft() }
     val library = remember(account) { ChatLibrary(ChatVault(context, account)) }
     val holder = rememberSaveableStateHolder()
@@ -788,8 +795,9 @@ private fun MessengerScreens() {
                         if (!enabled && (page == Page.Bitchat || current.from == Page.Bitchat)) page = Page.Chats
                         marketplace.changeBitchatEnabled(enabled)
                     }
-                    Page.Bitchat -> BitchatScreen(marketplace, bitchatAccess, bitchatDraft,
-                        marketplace.bitchatEnabled && page == Page.Bitchat && !AppLock.locked, joinBitchat) {
+                    Page.Bitchat -> BitchatScreen(marketplace, bitchatAccess, bitchatDraft, nearbyProfile,
+                        nearbyProfile != null && marketplace.bitchatEnabled &&
+                            page == Page.Bitchat && !AppLock.locked, joinBitchat) {
                         dismissInput()
                         page = Page.Plugin(BundledPlugin.BITCHAT, Page.Bitchat)
                     }
