@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.os.Build
+import android.view.View
 import android.view.WindowManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -21,7 +22,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEvent
@@ -64,6 +67,10 @@ internal class ViewerPage(val file: File, val name: String, val small: MessagePi
     val video = file.extension.lowercase() in videoForms
 }
 
+internal class BubblePicture(val place: PicturePlace, val image: ImageBitmap)
+
+private class BubbleFrame(val bounds: Rect, val image: ImageBitmap)
+
 /** What is done to a photo while it is looked at. */
 internal class PhotoState {
     var bitmap by mutableStateOf<Bitmap?>(null)
@@ -94,7 +101,7 @@ internal fun PrivateImageViewer(file: File, title: String? = null, name: String 
 @Composable
 internal fun MediaViewer(pages: List<ViewerPage>, start: Int, title: String? = null, forward: ((Int) -> Unit)? = null,
                          elsewhere: ((Int) -> Unit)? = null, place: PicturePlace? = null, change: (() -> Unit)? = null,
-                         sticker: (Int) -> (() -> Unit)? = { null }, close: () -> Unit) {
+                         sticker: (Int) -> (() -> Unit)? = { null }, bubble: BubblePicture? = null, close: () -> Unit) {
     val context = LocalContext.current
     val pager = rememberPagerState(start) { pages.size }
     val photos = remember { List(pages.size) { PhotoState() } }
@@ -121,33 +128,70 @@ internal fun MediaViewer(pages: List<ViewerPage>, start: Int, title: String? = n
         onDispose { if (before != null) activity.requestedOrientation = before }
     }
 
-    val grown = remember { Animatable(if (place == null) 1f else 0f) }
+    val source = bubble?.place ?: place
+    val grown = remember { Animatable(if (source == null) 1f else 0f) }
     var leaving by remember { mutableStateOf(false) }
-    val moving by remember { derivedStateOf { place != null && (leaving || grown.value < 1f) } }
-    fun leave(then: () -> Unit = {}) {
-        if (place == null) return close()
-        if (leaving) return
+    val moving by remember { derivedStateOf { source != null && (leaving || grown.value < 1f) } }
+    var bubbleFrame by remember { mutableStateOf<BubbleFrame?>(null) }
+    var viewerWindow by remember { mutableStateOf<View?>(null) }
+    if (bubble != null) DisposableEffect(bubble) { onDispose { bubble.place.away = false } }
+    fun returnToSource(then: () -> Unit = {}): Boolean {
+        if (source == null) return false
+        if (leaving) return true
+        if (bubble != null) {
+            if (pager.currentPage != start || pager.settledPage != start || pager.isScrollInProgress || photo.rotation != 0 ||
+                !android.animation.ValueAnimator.areAnimatorsEnabled()) return false
+            val bounds = viewerWindow?.let { source.within(it, fullyVisible = true) } ?: return false
+            // Reverse an interrupted opening using the same bitmap and geometry.
+            if (grown.value < 1f) {
+                if (bubbleFrame?.bounds != bounds) return false
+            } else {
+                bubbleFrame = BubbleFrame(bounds, photo.bitmap?.asImageBitmap() ?: bubble.image)
+            }
+        }
         leaving = true
+        if (bubble != null) source.away = true
         scope.launch {
-            grown.animateTo(0f, tween(280, easing = growth))
+            grown.animateTo(0f, tween(if (bubble == null) 280 else 200, easing = growth))
             // The one on the page is there again before this one goes.
-            place.away = false
+            source.away = false
             repeat(2) { withFrameNanos { } }
             close()
             then()
         }
+        return true
+    }
+
+    fun leave(then: () -> Unit = {}) {
+        if (!returnToSource(then)) close()
     }
 
     Dialog(onDismissRequest = { if (reading) reading = false else leave() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        FullScreen(chrome || !page.video, still = place != null, before = remember { derivedStateOf { grown.value < .5f } }.value)
-        if (place != null) LaunchedEffect(Unit) {
-            // From here on this window shows the same picture in the same place.
-            repeat(2) { withFrameNanos { } }
-            if (leaving) return@LaunchedEffect
-            place.away = true
-            grown.animateTo(1f, tween(380, easing = growth))
+        FullScreen(chrome || !page.video, still = source != null, before = remember { derivedStateOf { grown.value < .5f } }.value)
+        if (source != null) {
+            val here = LocalView.current
+            LaunchedEffect(Unit) {
+                // The dialog needs a frame before its window origin can be measured.
+                repeat(2) { withFrameNanos { } }
+                if (leaving) return@LaunchedEffect
+                if (bubble != null) {
+                    viewerWindow = here
+                    val bounds = source.within(here, fullyVisible = true)
+                    if (bounds == null) {
+                        grown.snapTo(1f)
+                        return@LaunchedEffect
+                    }
+                    bubbleFrame = BubbleFrame(bounds, bubble.image)
+                    withFrameNanos { }
+                    if (leaving) return@LaunchedEffect
+                }
+                source.away = true
+                grown.animateTo(1f, tween(if (bubble == null) 380 else 230, easing = growth))
+                if (bubble != null) source.away = false
+            }
         }
+        val pictureMoving = bubble != null && moving
         val pull = remember { Animatable(0f) }
         var height by remember { mutableIntStateOf(1) }
         val far = with(LocalDensity.current) { 110.dp.toPx() }
@@ -158,10 +202,11 @@ internal fun MediaViewer(pages: List<ViewerPage>, start: Int, title: String? = n
             .draggable(rememberDraggableState { by -> scope.launch { pull.snapTo((pull.value + by).coerceAtLeast(0f)) } }, Orientation.Vertical,
                 enabled = photo.scale <= 1f && !reading && !moving, onDragStopped = { speed ->
                     scope.launch {
-                        if (place != null && (pull.value > far || pull.value > 0f && speed > fast)) leave()
-                        else if (pull.value > far || pull.value > 0f && speed > fast) {
-                            pull.animateTo(height.toFloat(), tween(180))
-                            close()
+                        if (pull.value > far || pull.value > 0f && speed > fast) {
+                            if (!returnToSource()) {
+                                pull.animateTo(height.toFloat(), tween(180))
+                                close()
+                            }
                         } else pull.animateTo(0f)
                     }
                 })) {
@@ -169,9 +214,10 @@ internal fun MediaViewer(pages: List<ViewerPage>, start: Int, title: String? = n
                 translationY = pull.value
                 if (moving) alpha = 0f
             }, pageSpacing = 16.dp,
-                userScrollEnabled = photo.scale <= 1f && !reading, key = { it }) { at ->
+                userScrollEnabled = photo.scale <= 1f && !reading && !pictureMoving, key = { it }) { at ->
                 val shown = pages[at]
-                Box(Modifier.fillMaxSize().pointerInput(at) {
+                Box(Modifier.fillMaxSize().pointerInput(at, pictureMoving) {
+                    if (pictureMoving) return@pointerInput
                     detectTapGestures(onTap = { if (place != null) leave() else chrome = !chrome }, onDoubleTap = if (shown.video) null else ({ place ->
                         val state = photos[at]
                         if (state.scale > 1f) state.reset() else {
@@ -181,16 +227,21 @@ internal fun MediaViewer(pages: List<ViewerPage>, start: Int, title: String? = n
                     }))
                 }) {
                     if (shown.video) VideoPicture(player.takeIf { at == pager.settledPage }, shown.small, elsewhere?.let { { it(at) } })
-                    else Photo(shown, photos[at])
+                    else Photo(shown, photos[at], bubble?.image?.takeIf { at == start }, pictureMoving)
                 }
             }
-            if (moving) page.ready?.let { ready ->
-                val image = remember(ready) { ready.asImageBitmap() }
+            if (moving) {
                 val here = LocalView.current
-                Canvas(Modifier.fillMaxSize()) { growing(image, place?.within(here), photo.scale, photo.pan + Offset(0f, pull.value), grown.value) }
+                val frame = bubbleFrame
+                val image = if (bubble == null) page.ready?.let { remember(it) { it.asImageBitmap() } } else frame?.image
+                if (image != null) Canvas(Modifier.fillMaxSize()) {
+                    val bounds = if (bubble == null) place?.within(here) else frame?.bounds
+                    growing(image, bounds, photo.scale, photo.pan + Offset(0f, pull.value), grown.value,
+                        cropRadius = if (bubble != null) messagePictureCorner.toPx() else null)
+                }
             }
             val signs = Modifier.graphicsLayer { alpha = ((grown.value - .7f) / .3f).coerceIn(0f, 1f) }
-            if (chrome && !reading && pull.value == 0f) {
+            if (chrome && !reading && pull.value == 0f && !pictureMoving) {
                 if (player != null && !player.broken) PlayButton(player, Modifier.align(Alignment.Center))
                 Row(Modifier.align(Alignment.TopCenter).then(signs).fillMaxWidth().background(Color(0xCC101820))
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
@@ -285,8 +336,8 @@ private fun PhotoState.inside(to: Offset, width: Int, height: Int): Offset {
 }
 
 @Composable
-private fun Photo(page: ViewerPage, state: PhotoState) {
-    val small = rememberPicture(page.small?.path.orEmpty())
+private fun Photo(page: ViewerPage, state: PhotoState, preview: ImageBitmap?, pictureMoving: Boolean) {
+    val small = rememberPicture(if (preview == null) page.small?.path.orEmpty() else "")
     LaunchedEffect(page) {
         if (page.ready != null) state.bitmap = page.ready
         if (state.bitmap != null) return@LaunchedEffect
@@ -297,7 +348,8 @@ private fun Photo(page: ViewerPage, state: PhotoState) {
     // Only the photo that is seen stays in memory.
     DisposableEffect(page) { onDispose { state.bitmap = null; state.failed = false } }
     val image = state.bitmap ?: page.ready
-    Box(Modifier.fillMaxSize().pointerInput(page) {
+    Box(Modifier.fillMaxSize().pointerInput(page, pictureMoving) {
+        if (pictureMoving) return@pointerInput
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false)
             do {
@@ -322,7 +374,8 @@ private fun Photo(page: ViewerPage, state: PhotoState) {
                 translationX = state.pan.x; translationY = state.pan.y
             })
         else if (state.failed) Text("This photo can’t be shown.", Modifier.padding(24.dp), color = Color.White, textAlign = TextAlign.Center)
-        else if (small != null) Image(small, page.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        else if (preview != null || small != null) Image(preview ?: small!!, page.name,
+            Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         else CircularProgressIndicator(color = Color.White)
     }
 }

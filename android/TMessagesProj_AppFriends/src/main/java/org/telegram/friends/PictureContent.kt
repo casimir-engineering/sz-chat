@@ -16,9 +16,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +34,7 @@ import org.json.JSONObject
 import java.io.File
 
 private const val LONGEST = 900
+internal val messagePictureCorner = 10.dp
 
 private data class PictureKey(val path: String, val most: Int)
 
@@ -181,18 +187,32 @@ internal fun pictureSize(shown: MessagePicture): Modifier {
  *  long press shows the [menu]. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun PictureContent(item: JSONObject, shown: MessagePicture, open: (() -> Unit)?, doubleTap: (() -> Unit)?, menu: () -> Unit) {
+internal fun PictureContent(item: JSONObject, shown: MessagePicture, open: (() -> Unit)?, doubleTap: (() -> Unit)?,
+                            openFrom: ((BubblePicture) -> Unit)? = null, menu: () -> Unit) {
     val picture = rememberMessageImage(item)
+    val view = if (openFrom != null && picture != null) LocalView.current else null
+    val source = view?.let { remember(it, item.string("item_id")) { PicturePlace(it) } }
+    if (source != null) DisposableEffect(source) { onDispose { source.coordinates = null } }
+    val position = if (source == null) Modifier else Modifier.onGloballyPositioned { source.coordinates = it }
     val video = isVideo(item)
     val progress = item.optJSONObject("progress")
     val waiting = progress == null && !hasFile(item) &&
         (item.optJSONObject("get") != null || item.entries("actions").any { it.string("action") in downloads })
     Box(Modifier.padding(top = 2.dp, bottom = 3.dp).then(pictureSize(shown))
-        .clip(RoundedCornerShape(10.dp)).background(LocalContentColor.current.copy(alpha = .08f))
+        .then(position).clip(RoundedCornerShape(messagePictureCorner)).background(LocalContentColor.current.copy(alpha = .08f))
         .combinedClickable(onClickLabel = if (open == null) null else if (waiting) (if (video) "Get this video" else "Get this photo") else "Open",
-            onLongClickLabel = "Message options", onLongClick = menu, onDoubleClick = doubleTap, onClick = open ?: {}),
+            onLongClickLabel = "Message options", onLongClick = menu, onDoubleClick = doubleTap, onClick = {
+                val insets = view?.let(ViewCompat::getRootWindowInsets)
+                if (source != null && picture != null && openFrom != null &&
+                    insets?.isVisible(WindowInsetsCompat.Type.ime()) == false && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                    openFrom(BubblePicture(source, picture))
+                } else open?.invoke()
+            }),
         contentAlignment = Alignment.Center) {
-        if (picture != null) Image(picture, mediaName(item).ifBlank { if (isVideo(item)) "Video" else "Photo" }, Modifier.fillMaxSize(), ContentScale.Crop)
+        if (picture != null) Image(picture, mediaName(item).ifBlank { if (video) "Video" else "Photo" },
+            Modifier.fillMaxSize().then(if (source == null) Modifier else Modifier.graphicsLayer {
+                alpha = if (source.away) 0f else 1f
+            }), ContentScale.Crop)
         if (waiting) ToLoad(item.optJSONObject("file")?.string("size_label").orEmpty())
         else if (progress != null || video && hasFile(item)) Surface(shape = androidx.compose.foundation.shape.CircleShape,
             color = Color.Black.copy(alpha = .5f), contentColor = Color.White) {

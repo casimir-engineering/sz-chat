@@ -65,12 +65,12 @@ private fun smallerIfLong(size: TextUnit): TextAutoSize? {
 
 /** The round parts of [ChatHeader], beside each other. */
 @Composable
-internal fun ChatBar(content: @Composable RowScope.() -> Unit) = CompositionLocalProvider(
+internal fun ChatBar(gap: Dp = Sizes.capsuleGap, content: @Composable RowScope.() -> Unit) = CompositionLocalProvider(
     // Keep room for the name when several buttons share a narrow screen.
     LocalButtonWidth provides if (narrow()) 40.dp else 44.dp
 ) {
-    Row(Modifier.fillMaxWidth().keepClear().height(headerHeight()).padding(horizontal = Sizes.capsuleGap),
-        Arrangement.spacedBy(Sizes.capsuleGap), Alignment.CenterVertically, content = content)
+    Row(Modifier.fillMaxWidth().keepClear().height(headerHeight()).padding(horizontal = gap),
+        Arrangement.spacedBy(gap), Alignment.CenterVertically, content = content)
 }
 
 /** One of the parts that float over a chat. It grows with large text. */
@@ -90,33 +90,42 @@ internal fun BackCapsule(says: String, back: () -> Unit) = Capsule {
 @Composable
 internal fun ChatHeader(title: String, subtitle: String = "", back: () -> Unit, route: Connection? = null, onTitleClick: (() -> Unit)? = null,
                         face: (@Composable () -> Unit)? = null, status: (@Composable RowScope.() -> Unit)? = null,
-                        actions: @Composable RowScope.() -> Unit = {}) = ChatBar {
-    BackCapsule("Back", back)
-    // As wide as there is room, and not as its words: the name stays where it is when the line below it changes.
-    Capsule(Modifier.weight(1f)) {
-        Row(Modifier.fillMaxSize().then(if (onTitleClick == null) Modifier
-            else Modifier.clickable(onClickLabel = "Conversation details and actions", onClick = onTitleClick))
-            .padding(start = if (face == null) 14.dp else 2.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            face?.invoke()
-            Column(Modifier.weight(1f).padding(start = if (face == null) 0.dp else Sizes.headerTextStart - Sizes.headerPicture)) {
-                Text(title.legible(), color = Tones.barTitle.now, style = Texts.headerTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    autoSize = smallerIfLong(Texts.headerTitle.fontSize))
-                if (subtitle.isNotBlank() || route != null) Row(
-                    Modifier.offset(y = (-1).dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
-                    val words = route?.label?.ifBlank { subtitle } ?: subtitle
-                    if (status != null) status() else Text(words, Modifier.weight(1f, fill = false).then(
-                        // The marks beside it say it too.
-                        if (route?.description?.contains(words) == true) Modifier.clearAndSetSemantics {} else Modifier),
-                        color = Tones.barSubtitle.now, style = Texts.headerSubtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        autoSize = smallerIfLong(Texts.headerSubtitle.fontSize))
-                    if (route != null) RouteIndicator(route)
+                        actions: @Composable RowScope.() -> Unit = {}) {
+    // Reclaim spacing for the name on compact portrait widths.
+    val compact = LocalConfiguration.current.screenWidthDp < 400
+    ChatBar(gap = if (compact) 4.dp else Sizes.capsuleGap) {
+        BackCapsule("Back", back)
+        // As wide as there is room, and not as its words: the name stays where it is when the line below it changes.
+        Capsule(Modifier.weight(1f)) {
+            Row(Modifier.fillMaxSize().then(if (onTitleClick == null) Modifier
+                else Modifier.clickable(onClickLabel = "Conversation details and actions", onClick = onTitleClick))
+                .padding(start = if (face == null) 14.dp else 2.dp, end = if (compact) 4.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                face?.invoke()
+                val faceGap = when {
+                    face == null -> 0.dp
+                    compact -> 6.dp
+                    else -> Sizes.headerTextStart - Sizes.headerPicture
+                }
+                Column(Modifier.weight(1f).padding(start = faceGap)) {
+                    Text(title.legible(), color = Tones.barTitle.now, style = Texts.headerTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        autoSize = smallerIfLong(Texts.headerTitle.fontSize))
+                    if (subtitle.isNotBlank() || route != null) Row(
+                        Modifier.offset(y = (-1).dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+                        val words = route?.label?.ifBlank { subtitle } ?: subtitle
+                        if (status != null) status() else Text(words, Modifier.weight(1f, fill = false).then(
+                            // The marks beside it say it too.
+                            if (route?.description?.contains(words) == true) Modifier.clearAndSetSemantics {} else Modifier),
+                            color = Tones.barSubtitle.now, style = Texts.headerSubtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            autoSize = smallerIfLong(Texts.headerSubtitle.fontSize))
+                        if (route != null) RouteIndicator(route)
+                    }
                 }
             }
         }
-    }
-    Capsule(side = 1.dp) {
-        actions()
-        LastButton()
+        Capsule(side = 1.dp) {
+            actions()
+            LastButton()
+        }
     }
 }
 

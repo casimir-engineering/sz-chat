@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
@@ -53,8 +54,12 @@ internal class PicturePlace(private val view: View) {
     var away by mutableStateOf(false)
 
     /** Where it is now, for something in [other], which can be in another window. */
-    fun within(other: View): Rect? {
+    fun within(other: View, fullyVisible: Boolean = false): Rect? {
         val here = coordinates?.takeIf { it.isAttached } ?: return null
+        if (fullyVisible) {
+            val visible = here.boundsInWindow()
+            if (visible.width + 1f < here.size.width || visible.height + 1f < here.size.height) return null
+        }
         val window = IntArray(2); val screen = IntArray(2); val there = IntArray(2)
         view.getLocationInWindow(window); view.getLocationOnScreen(screen); other.getLocationOnScreen(there)
         return Rect(here.positionInWindow() + Offset((screen[0] - window[0] - there[0]).toFloat(), (screen[1] - window[1] - there[1]).toFloat()),
@@ -62,20 +67,22 @@ internal class PicturePlace(private val view: View) {
     }
 }
 
-private fun Rect.around(image: ImageBitmap): Rect {
-    val by = minOf(width / image.width, height / image.height)
+private fun Rect.around(image: ImageBitmap, crop: Boolean = false): Rect {
+    val across = width / image.width
+    val down = height / image.height
+    val by = if (crop) maxOf(across, down) else minOf(across, down)
     val size = Size(image.width * by, image.height * by)
     return Rect(Offset(center.x - size.width / 2f, center.y - size.height / 2f), size)
 }
 
 /** The picture on its way: at 0 in its round [place], at 1 in the middle of the screen, changed by [zoom] and [by]. */
-internal fun DrawScope.growing(image: ImageBitmap, place: Rect?, zoom: Float, by: Offset, at: Float) {
+internal fun DrawScope.growing(image: ImageBitmap, place: Rect?, zoom: Float, by: Offset, at: Float, cropRadius: Float? = null) {
     val fit = Rect(Offset.Zero, size).around(image)
     val large = Size(fit.width * zoom, fit.height * zoom).let { Rect(fit.center + by - Offset(it.width / 2f, it.height / 2f), it) }
     val round = place ?: large
     val frame = lerp(round, large, at)
-    val picture = lerp(round.around(image), large, at)
-    val corner = if (place == null) 0f else round.minDimension / 2f * (1f - at)
+    val picture = lerp(round.around(image, crop = cropRadius != null), large, at)
+    val corner = if (place == null) 0f else (cropRadius ?: round.minDimension / 2f) * (1f - at)
     clipPath(Path().apply { addRoundRect(RoundRect(frame, CornerRadius(corner))) }) {
         withTransform({
             translate(picture.left, picture.top)

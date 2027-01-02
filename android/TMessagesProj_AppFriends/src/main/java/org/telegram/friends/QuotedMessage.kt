@@ -31,7 +31,7 @@ private enum class Wordless(vararg val names: String) {
  */
 internal class QuotedMessages(
     private val scope: HistoryScope, private val rows: List<JSONObject>, private val more: Boolean, private val title: String,
-    private val extended: Boolean, private val linkedGroup: Boolean = false,
+    private val extended: Boolean, private val linkedGroup: Boolean = false, private val quoteOriginal: Boolean = false,
     private val search: suspend (JSONObject) -> JSONObject,
 ) {
     /** Null unless exactly one message clearly fits. */
@@ -77,7 +77,14 @@ internal class QuotedMessages(
         val sent = rows[at].optLong("sent_ms")
         var page = HistoryPage()
         while (true) {
-            page = page.append(scope, search(scope.request(query, page.offset, extended)), extended)
+            val request = scope.request(query, page.offset, extended)
+            if (quoteOriginal) request.put("quote_original", true)
+            val reply = search(request)
+            // Older helpers filter displayed hits after filling the raw linked page.
+            if (quoteOriginal && reply.optBoolean("more") && !reply.has("next_offset")) {
+                reply.put("next_offset", page.offset + request.getInt("limit"))
+            }
+            page = page.append(scope, reply, extended)
             val fits = page.hits.filter { hit ->
                 hit.string("message_id") !in after && (sent <= 0 || hit.optLong("timestamp_ms") <= sent) &&
                     (author.wroteHit(hit) || !linkedGroup && !author.known && wanted.length >= LONG) &&

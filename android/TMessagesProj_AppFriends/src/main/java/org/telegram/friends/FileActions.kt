@@ -68,7 +68,8 @@ internal class FileActions(private val context: Context, private val scope: Coro
     var sticker: (JSONObject) -> (() -> Unit)? = { null }
     private var shown by mutableStateOf<ChatFile?>(null)
     /** Photos and videos over the whole screen, each with its message, and the first one to show. */
-    private var viewing by mutableStateOf<Pair<List<Pair<JSONObject, ViewerPage>>, Int>?>(null)
+    private data class Viewing(val pages: List<Pair<JSONObject, ViewerPage>>, val first: Int, val bubble: BubblePicture? = null)
+    private var viewing by mutableStateOf<Viewing?>(null)
     private var homeless by mutableStateOf<ChatFile?>(null)
 
     /** The file, if the library showed it in a chat. */
@@ -94,7 +95,7 @@ internal class FileActions(private val context: Context, private val scope: Coro
     }
 
     /** As a tap on the message does. [among]: the messages of the chat, oldest first, for the next and previous photo. */
-    fun open(item: JSONObject, among: List<JSONObject> = listOf(item)) {
+    fun open(item: JSONObject, among: List<JSONObject> = listOf(item), bubble: BubblePicture? = null) {
         val found = find(item) ?: return
         if (!found.seen) return if (found.inApp) shown = found else elsewhere(found)
         fun page(message: JSONObject, file: ChatFile) = message to ViewerPage(file.file, file.name, messagePicture(message)?.takeIf { it.path.isNotBlank() })
@@ -105,7 +106,7 @@ internal class FileActions(private val context: Context, private val scope: Coro
             else find(message) { }?.takeIf(ChatFile::seen)?.let { page(message, it) }
         }
         val at = pages.indexOfFirst { it.first === item }
-        viewing = if (at < 0) listOf(page(item, found)) to 0 else pages to at
+        viewing = if (at < 0) Viewing(listOf(page(item, found)), 0, bubble) else Viewing(pages, at, bubble)
     }
 
     /** What a tap on a message with a file does. Null: nothing, as for a sticker, or nothing of it can be shown yet. */
@@ -117,7 +118,7 @@ internal class FileActions(private val context: Context, private val scope: Coro
         return {
             val file = runCatching { privateFile(small) }.getOrNull()
             if (file == null) failed("This picture is no longer on this phone.")
-            else viewing = listOf(item to ViewerPage(file, mediaName(item).ifBlank { file.name })) to 0
+            else viewing = Viewing(listOf(item to ViewerPage(file, mediaName(item).ifBlank { file.name })), 0)
         }
     }
 
@@ -216,11 +217,11 @@ internal class FileActions(private val context: Context, private val scope: Coro
     @Composable
     fun Shown() {
         shown?.let { found -> PrivatePreview(found.path, found.name, { shown = null; elsewhere(found) }) { shown = null } }
-        viewing?.let { (pages, first) ->
+        viewing?.let { (pages, first, bubble) ->
             MediaViewer(pages.map { it.second }, first, forward = forward?.takeIf { pages.all { (item, _) -> hasFile(item) } }?.let { send -> { at ->
                 forwarded(pages[at].first)?.let { viewing = null; send(it) }
             } }, elsewhere = { at -> pages[at].second.let { elsewhere(ChatFile(it.file, it.name)) } },
-                sticker = { at -> pages[at].first.let(sticker) }) { viewing = null }
+                sticker = { at -> pages[at].first.let(sticker) }, bubble = bubble) { viewing = null }
         }
         homeless?.let { found ->
             AlertDialog(onDismissRequest = { homeless = null },

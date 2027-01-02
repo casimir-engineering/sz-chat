@@ -147,6 +147,7 @@ internal fun MessageBubble(
     choices: ReactionChoices = ReactionChoices(),
     // Opens its file.
     onFile: (() -> Unit)? = null,
+    openPicture: ((BubblePicture, Boolean) -> Unit)? = null,
     // What it quotes, in the reader's language.
     quoteInYours: String = "",
     // What the chat is searched for.
@@ -356,7 +357,10 @@ internal fun MessageBubble(
                     if (file) {
                         if (sticker) Unit
                         else if (picture != null) Box {
-                            PictureContent(item, picture, tap, doubleTap) { menu = hasMenu }
+                            val openFrom = openPicture?.takeIf { tap != null && !voice && !isVideo(item) && hasFile(item) &&
+                                (opening == null || opening.string("action") == "open" || opening.string("action") == "open_file") }
+                            PictureContent(item, picture, tap, doubleTap,
+                                openFrom?.let { show -> { source -> show(source, opening != null) } }) { menu = hasMenu }
                         } else if (waits && !voice && opening != null) PlaceToGet(item, doubleTap, { menu = hasMenu }) { onAction(opening) }
                         if (voice) opening?.takeIf { it.string("action") in downloads }.let { get ->
                             VoiceContent(item, outgoing, waits || oneTap || get != null && get.string("action") != "accept_offer", get?.let { { onAction(it) } })

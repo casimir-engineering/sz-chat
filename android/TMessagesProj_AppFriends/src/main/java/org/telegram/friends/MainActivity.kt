@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -559,11 +560,9 @@ private fun MessengerScreens() {
         val row = visibleList?.entries("rows")?.firstOrNull { it.string("conversation_id") == chat }
         if (callablePeer(row) && !inCall) callClient.confirm = DialRequest(chat, row!!.string("title"))
     }
-    val currentThread = when (val selected = page) {
-        is Page.Chat -> selected.id
-        // GroupContent manages focus while the newest message is visible.
-        else -> null
-    }
+    // GroupContent manages focus while the newest message is visible.
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val currentThread = if (windowFocused) (page as? Page.Chat)?.id else null
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(currentThread, ready, account, lifecycleOwner) {
         if (ready && account.isNotEmpty() && currentThread != null) {
@@ -763,7 +762,7 @@ private fun MessengerScreens() {
                 if (back) from.isChat && !to.isChat else to.isChat && !from.isChat
             }) { place ->
                 // An open chat goes to the edges of the screen, all other pages keep clear of them.
-                Box(if (place.isChat) Modifier else Modifier.safeDrawingPadding().imePadding()) {
+                Box(if (place.isChat) Modifier else Modifier.safeDrawingPadding()) {
                 MainTabs(place.tab, unread, list?.optJSONObject("footer")?.optJSONObject("avatar"), {
                     dismissInput()
                     page = when (it) {
@@ -958,7 +957,7 @@ private fun MessengerScreens() {
                     }
                 } } }
             }
-            Box(Modifier.safeDrawingPadding().imePadding()) { FeedbackEdge(if (inCall) "Call" else page.label) }
+            Box(Modifier.safeDrawingPadding()) { FeedbackEdge(if (inCall) "Call" else page.label) }
         }
     } }
     FeedbackSheet()

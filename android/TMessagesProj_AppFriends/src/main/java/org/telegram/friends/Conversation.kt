@@ -114,7 +114,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     last = data
                     if (!depth.accept(data.optJSONArray("items"), data.optBoolean("has_earlier"))) return@watchChat
                     snapshot = data
-                    if (!openOnly) recentChats.keep(ownerId, data, FriendsHost.ready.value, FriendsHost.list.value)
+                    if (!openOnly) recentChats.keep(this, ownerId, data)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -296,8 +296,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                         val quoteOriginal = isAppRef(id) && "chats.quote_original" in capabilities
                         val group = it.optBoolean("group")
                         QuotedMessages(HistoryScope(direct = id), liveRows.orEmpty().asReversed(), more, if (group) "" else header?.string("title").orEmpty(),
-                            "groups.search" in capabilities, linkedGroup = group && isAppRef(id)) { query ->
-                            if (quoteOriginal) query.put("quote_original", true)
+                            "groups.search" in capabilities, linkedGroup = group && isAppRef(id), quoteOriginal = quoteOriginal) { query ->
                             FriendsHost.call("search_messages", query)
                         }
                     } }
@@ -334,6 +333,10 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 footer = channel?.footer(item, answer),
                                 place = places[item.string("item_id")] ?: Place.ALONE,
                                 onFile = if (data == null) null else files.tap(item) { liveRows.orEmpty() },
+                                openPicture = if (data == null || inAlbum) null else ({ source, fromAction ->
+                                    val among = if (fromAction) data.entries("items") else liveRows.orEmpty()
+                                    files.open(item, among, source)
+                                }),
                                 chat = if (linked) "" else id,
                                 oneTap = linked,
                                 onTranslate = { Translation.once(id, item.string("item_id")) },

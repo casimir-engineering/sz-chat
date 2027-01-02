@@ -86,7 +86,14 @@ internal fun MainTabs(tab: MainTab?, unread: Int, me: JSONObject?, choose: (Main
 }
 
 @Composable
-private fun typing() = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+private fun typing(): Boolean {
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    // Only crossing zero changes bar visibility during an IME animation.
+    return remember(ime, density) {
+        derivedStateOf(structuralEqualityPolicy()) { ime.getBottom(density) > 0 }
+    }.value
+}
 
 @Composable
 private fun BottomBar(tab: MainTab, shown: Boolean, unread: Int, me: JSONObject?, modifier: Modifier, choose: (MainTab) -> Unit) {

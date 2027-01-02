@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -176,26 +177,33 @@ internal fun IncomingCallContent(client: DirectCalls, answer: Boolean, locked: B
                 }
             }
         }
+        val focused = LocalWindowInfo.current.isWindowFocused
         if (client.call != null && (locked || state == Lifecycle.State.RESUMED || client.video?.prompt == true)) {
+            val canStepBack = !locked && state == Lifecycle.State.RESUMED && focused &&
+                client.call?.phase == Phase.Active && client.video.canStepBack
+            BackHandler(enabled = canStepBack) { client.video?.stepBack() }
             CallSurface(client, authorize, locked)
         }
     }
 }
 
+private val CallVideo?.canStepBack get() = this?.controlsHidden == true || this?.viewing == true
+
+private fun CallVideo.stepBack() {
+    val playing = gallery
+    when {
+        controlsHidden -> toggleControls()
+        playing != null && playing.layout.featured(sources) != null ->
+            playing.select(GalleryLayout(grid = true), sources)
+        viewing -> dismissVideo()
+    }
+}
+
 @Composable
 private fun CallScreen(client: DirectCalls, accept: (DialRequest) -> Unit) {
-    val playing = client.video?.gallery
-    Dialog(onDismissRequest = {
-        client.video?.let { video ->
-            if (video.controlsHidden) video.toggleControls()
-            else playing?.let {
-                if (it.layout.featured(video.sources) != null) it.select(GalleryLayout(grid = true), video.sources)
-                else video.dismissVideo()
-            }
-        }
-    },
+    Dialog(onDismissRequest = { client.video?.stepBack() },
         properties = DialogProperties(dismissOnClickOutside = false,
-            dismissOnBackPress = playing != null || client.video?.controlsHidden == true,
+            dismissOnBackPress = client.video.canStepBack,
             decorFitsSystemWindows = false, usePlatformDefaultWidth = false)) {
         StaysOverLock()
         CallSurface(client, accept, locked = false)
@@ -300,7 +308,6 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
         }
     }
     val showControls = video?.controlsHidden != true || hasVideo && !picture
-    BackHandler(enabled = !showControls) { if (video?.controlsHidden == true) video.toggleControls() }
     val action = if (showControls) "Hide call controls" else "Show call controls"
     val toggle = if (picture) Modifier.clickable(
         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },

@@ -11,10 +11,17 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,10 +34,16 @@ internal class RecentChats {
     private var checkedList: WeakReference<JSONObject>? = null
     private data class Tail(val data: JSONObject, val summary: Pair<String, String>)
     private val chats = LinkedHashMap<String, Tail>(8, .75f, true)
+    private val projecting = mutableMapOf<Pair<String, String>, Job>()
     private val revision = MutableStateFlow(0L)
     val revisions = revision.asStateFlow()
 
     @Synchronized fun update(ready: Boolean, list: JSONObject?) {
+        if (!ready) {
+            val pending = projecting.values.toList()
+            projecting.clear()
+            pending.forEach { it.cancel() }
+        }
         reconcile(ready, list, null)
     }
 
@@ -74,12 +87,42 @@ internal class RecentChats {
         return chats[id]?.data
     }
 
-    @Synchronized fun keep(owner: String, data: JSONObject, ready: Boolean, list: JSONObject?) {
+    @Synchronized fun keep(scope: CoroutineScope, owner: String, data: JSONObject) {
+        if (!scope.isActive) return
+        val list = FriendsHost.list.value ?: return
         val id = data.string("conversation_id")
-        val current = reconcile(ready, list, id) ?: return
-        if (account.isBlank() || account != owner ||
-            !data.isNull("request") || data.string("highlight_item_id").isNotEmpty()) return
+        val profile = FriendsHost.listProfile.value?.takeIf { it.account == owner } ?: return
+        if (list.string("state") == "device_removed" || list.optJSONObject("footer")?.string("friends_id") != owner ||
+            id.isBlank() || !data.isNull("request") || data.string("highlight_item_id").isNotEmpty()) return
         val source = data.optJSONArray("items") ?: return
+        val key = owner to id
+        val task = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            val rows = list.optJSONArray("rows") ?: return@launch
+            val expected = (0 until rows.length()).firstNotNullOfOrNull { index ->
+                rows.optJSONObject(index)?.takeIf { it.string("conversation_id") == id && eligible(it) }?.let(::summary)
+            } ?: return@launch
+            val tail = project(data, source)
+            synchronized(this@RecentChats) {
+                if (!isActive || projecting[key] !== coroutineContext.job || FriendsHost.listProfile.value != profile ||
+                    !FriendsHost.ready.value) return@launch
+                val current = reconcile(true, FriendsHost.list.value, id)
+                if (account != owner || current?.let(::summary) != expected) return@launch
+                if (tail == null) {
+                    if (chats.remove(id) == null) return@launch
+                } else chats[id] = Tail(tail, expected)
+                if (chats.size > 6) chats.remove(chats.keys.first())
+                // The preview can finish after the person taps the chat.
+                revision.value++
+            }
+        }
+        if (!scope.isActive) { task.cancel(); return }
+        projecting.put(key, task)?.cancel()
+        task.invokeOnCompletion { synchronized(this) { if (projecting[key] === task) projecting.remove(key) } }
+        task.start()
+    }
+
+    // Picture bounds, EXIF and file checks must never run under the cache monitor or on Main.
+    private fun project(data: JSONObject, source: JSONArray): JSONObject? {
         val tail = JSONArray()
         var left = 48_000
         val rows = mutableListOf<JSONObject>()
@@ -115,15 +158,11 @@ internal class RecentChats {
             rows += row
         }
         rows.asReversed().forEach { tail.put(it) }
-        if (tail.length() == 0) {
-            if (chats.remove(id) == null) return
-        } else chats[id] = Tail(JSONObject().put("items", tail).put("group", data.optBoolean("group"))
+        if (tail.length() == 0) return null
+        return JSONObject().put("items", tail).put("group", data.optBoolean("group"))
             .put("member_count", data.optInt("member_count")).putOpt("translate", data.optJSONObject("translate"))
             // The field to write in would push the messages up if it came after them.
-            .putOpt("composer", data.optJSONObject("composer")).putOpt("features", data.optJSONArray("features")), summary(current))
-        if (chats.size > 6) chats.remove(chats.keys.first())
-        // The preview can finish after the person taps the chat, while its inbox row stays the same.
-        revision.value++
+            .putOpt("composer", data.optJSONObject("composer")).putOpt("features", data.optJSONArray("features"))
     }
 }
 
@@ -152,7 +191,7 @@ internal fun WarmConversations(ready: Boolean) {
         LaunchedEffect(owner, id, lifecycle) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 try {
-                    watchPreview(id) { recentChats.keep(owner, it, FriendsHost.ready.value, FriendsHost.list.value) }
+                    watchPreview(id) { recentChats.keep(this, owner, it) }
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (_: Exception) {
