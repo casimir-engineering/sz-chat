@@ -290,7 +290,7 @@ internal fun RowScope.MessageEditor(draftState: MutableState<Draft>, placeholder
             imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
             setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP)
             maxLines = 6
-            addTextChangedListener(EditTextSuggestionsFix())
+            addTextChangedListener(ComposerSuggestionsFix())
             doAfterTextChanged {
                 val text = it.toString()
                 if (text != draft.body) draft = draft.withBody(text)
@@ -310,6 +310,23 @@ internal fun RowScope.MessageEditor(draftState: MutableState<Draft>, placeholder
         editor(it)
         if (it.text.toString() != draft.body) it.replaceBody(draft.body)
     }, modifier = Modifier.weight(1f).heightIn(min = least), shown = { draft.body.isEmpty() && isLabel(hint) })
+}
+
+private class ComposerSuggestionsFix : EditTextSuggestionsFix() {
+    // Telegram only restores spans for equal-length replacements at offset zero.
+    override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) {
+        if (start == 0 && count == after) super.beforeTextChanged(text, start, count, after)
+    }
+
+    override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) {
+        if (start != 0 || before != count) return
+        try {
+            super.onTextChanged(text, start, before, count)
+        } finally {
+            // Drop the saved span references before the next edit.
+            super.beforeTextChanged("", 0, 0, 0)
+        }
+    }
 }
 
 private fun EditText.replaceBody(value: String) {

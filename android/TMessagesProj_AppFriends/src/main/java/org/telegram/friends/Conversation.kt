@@ -162,7 +162,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     val reactions = remember(id, data) { reactionsIn(id, data) }
     val showPerson = LocalShowPerson.current
     val compare = LocalCompare.current
-    val tapCard = rememberCardTaps(id) { error = it }
+    val (tapCard, linkError) = rememberCardTaps(id, ownerId, liveRows.orEmpty()) { error = it }
     val files = rememberFileActions({ forward = listOf(it) }) { error = it }
     val stickers = rememberStickerActions(id) { error = it }
     files.sticker = { stickers.making(it, context) }
@@ -400,7 +400,9 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
             }
         }
         OverChatColumn(over) {
-            error?.let { Text(it, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(12.dp), color = MaterialTheme.colorScheme.error) }
+            (error ?: linkError)?.let {
+                Text(it, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(12.dp), color = MaterialTheme.colorScheme.error)
+            }
             Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
                 if (!search.visible && change == null && channel != null) {
                     val quoteId by remember(draft) {

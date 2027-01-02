@@ -151,13 +151,26 @@ private fun otherApp(context: Context, chat: String, open: JSONObject): OtherApp
         open.string("label"), open.string("failed").ifBlank { "Nothing on this phone can open this." }, "$source|${only?.packageName ?: scheme}")
 }
 
+private data class LinkFailure(val itemId: String, val message: String)
+
 /** What the cards of one chat do when they are tapped, with the question before another program opens. */
 @Composable
-internal fun rememberCardTaps(chat: String, report: (String?) -> Unit): (JSONObject, CardTap) -> Unit {
+internal fun rememberCardTaps(chat: String, owner: String, rows: List<JSONObject>,
+                              report: (String?) -> Unit): Pair<(JSONObject, CardTap) -> Unit, String?> {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val allowed = remember { context.getSharedPreferences("cards", Context.MODE_PRIVATE) }
     var asking by remember(chat) { mutableStateOf<OtherApp?>(null) }
+    var linkFailure by remember(chat, owner) { mutableStateOf<LinkFailure?>(null) }
+    val lastTap = remember(chat, owner) { arrayOfNulls<Any>(1) }
+    val latestRows by rememberUpdatedState(rows)
+    val failure = linkFailure
+    val hasAddress = remember(rows, failure?.itemId) {
+        failure?.let { failed ->
+            rows.firstOrNull { it.string("item_id") == failed.itemId }?.let(::sharedCard)?.let(::cardAddress)?.isNotEmpty()
+        } == true
+    }
+    if (hasAddress) SideEffect { if (linkFailure == failure) linkFailure = null }
     fun start(app: OtherApp) {
         try { context.startActivity(app.intent) }
         catch (_: ActivityNotFoundException) { report(app.failed) }
@@ -173,8 +186,10 @@ internal fun rememberCardTaps(chat: String, report: (String?) -> Unit): (JSONObj
                 start(app)
             }) { Text("Open") } })
     }
-    return { item, tap ->
+    val tapped: (JSONObject, CardTap) -> Unit = { item, tap ->
         report(null)
+        lastTap[0] = null
+        linkFailure = null
         val card = sharedCard(item)
         val open = card?.let(::opens)
         when {
@@ -188,15 +203,27 @@ internal fun rememberCardTaps(chat: String, report: (String?) -> Unit): (JSONObj
                 else asking = app
             }
             // The answer comes as a change of the message. The person taps again then.
-            tap == CardTap.ASK -> scope.launch {
-                try { FriendsHost.call("resolve_card", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id"))) }
-                catch (_: TimeoutCancellationException) { report("Couldn’t get the link. Try again.") }
-                catch (cancel: CancellationException) { throw cancel }
-                catch (e: Exception) {
-                    report(if ((e as? FriendsException)?.code in setOf("stale", "unavailable")) "There is no link for this."
-                        else "Couldn’t get the link. Try again.")
+            tap == CardTap.ASK -> {
+                val itemId = item.string("item_id")
+                val current = latestRows.firstOrNull { it.string("item_id") == itemId }?.let(::sharedCard)
+                if (current == null || cardAddress(current).isEmpty()) {
+                    val request = Any()
+                    lastTap[0] = request
+                    fun failed(message: String) {
+                        if (lastTap[0] === request) linkFailure = LinkFailure(itemId, message)
+                    }
+                    scope.launch {
+                        try { FriendsHost.call("resolve_card", JSONObject().put("conversation_id", chat).put("item_id", itemId)) }
+                        catch (_: TimeoutCancellationException) { failed("Couldn’t get the link. Try again.") }
+                        catch (cancel: CancellationException) { throw cancel }
+                        catch (e: Exception) {
+                            failed(if ((e as? FriendsException)?.code in setOf("stale", "unavailable")) "There is no link for this."
+                                else "Couldn’t get the link. Try again.")
+                        }
+                    }
                 }
             }
         }
     }
+    return tapped to failure?.message?.takeUnless { hasAddress }
 }
