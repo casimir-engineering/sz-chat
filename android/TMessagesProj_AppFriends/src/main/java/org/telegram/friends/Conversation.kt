@@ -292,9 +292,15 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     val places = remember(history) { placesOf(history) }
                     val unsent = remember(history) { notSentRuns(history) }
                     val quotes = remember(data) { data?.let {
+                        val capabilities = FriendsHost.helperCapabilities()
+                        val quoteOriginal = isAppRef(id) && "chats.quote_original" in capabilities
                         QuotedMessages(HistoryScope(direct = id), liveRows.orEmpty().asReversed(), more, if (it.optBoolean("group")) "" else header?.string("title").orEmpty(),
-                            "groups.search" in FriendsHost.helperCapabilities()) { query -> FriendsHost.call("search_messages", query) }
+                            "groups.search" in capabilities) { query ->
+                            if (quoteOriginal) query.put("quote_original", true)
+                            FriendsHost.call("search_messages", query)
+                        }
                     } }
+                    val quoteUnavailable: (() -> Unit)? = if (isAppRef(id)) ({ notice = "Message unavailable" }) else null
                     val earlier = rememberEarlier(list, history, more, if (later || place.ready) 0 else place.missing(items)) {
                         depth.page { FriendsHost.call("load_earlier", JSONObject().put("subscription", subscription)) }
                     }
@@ -315,7 +321,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                             val under: (@Composable () -> Unit)? = unsent[row.string("item_id")]?.let { { NotSentLine(it, again, chosen.isEmpty()) } }
                             AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE,
                             Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
-                            if (isAppRef(id)) ({ showPerson(PersonRef(id, it.string("sender_id"), it.string("sender"), it.optJSONObject("sender_avatar"))) }) else null, jump, quotes?.let { it::find }, under) { item, inAlbum ->
+                            if (isAppRef(id)) ({ showPerson(PersonRef(id, it.string("sender_id"), it.string("sender"), it.optJSONObject("sender_avatar"))) }) else null, jump, quotes?.let { it::find }, under, quoteUnavailable) { item, inAlbum ->
                             MessageBubble(
                                 item, { advancedItem = item.string("item_id") }, data != null, change == null && composer?.optBoolean("enabled") == true && can("quote"),
                                 modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
@@ -332,6 +338,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
                                 onQuote = jump,
                                 findQuote = quotes?.let { it::find },
+                                quoteUnavailable = quoteUnavailable,
                                 found = found,
                                 quoteInYours = remember(item, history) { translatedQuote(item, history) },
                                 chatTranslated = shownTranslated(display?.optJSONObject("translate")),

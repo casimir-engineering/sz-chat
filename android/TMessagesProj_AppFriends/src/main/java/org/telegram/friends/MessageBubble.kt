@@ -120,6 +120,7 @@ internal fun MessageBubble(
     onQuote: ((String) -> Unit)? = null,
     // Finds the message it answers, where it doesn't name it.
     findQuote: (suspend (JSONObject) -> String?)? = null,
+    quoteUnavailable: (() -> Unit)? = null,
     onReact: ReactTo? = null,
     onDelete: (() -> Unit)? = null,
     onSelect: (() -> Unit)? = null,
@@ -347,7 +348,7 @@ internal fun MessageBubble(
                     }
                     if (quoted != null || quote != null) QuotedText(
                         if (quoteInYours.isEmpty() || both || original) quotedWords else quoteInYours, sender = quoted?.string("sender").orEmpty(), outgoing = outgoing,
-                        open = onQuote?.let { quoteTap(item, it, findQuote) { menu = hasMenu } }) { menu = hasMenu }
+                        open = onQuote?.let { quoteTap(item, it, findQuote, quoteUnavailable ?: { menu = hasMenu }) }) { menu = hasMenu }
                     if (drawn != null) Box {
                         StickerContent(item, still!!, drawn, doubleTap, { again?.let(onAction) }) { menu = hasMenu }
                         if (timeOn) TimeOnSticker(item)

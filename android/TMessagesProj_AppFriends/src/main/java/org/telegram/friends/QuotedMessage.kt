@@ -43,9 +43,25 @@ internal class QuotedMessages(
         // Without the sign or bracket before it: "📷 Photo", "[Photo]".
         val name = words.dropWhile { !it.isLetterOrDigit() }.trimEnd(' ', '\n', ']', '】').lowercase()
         val wordless = Wordless.entries.firstOrNull { name in it.names }
-        return try { if (wordless == null) said(words, author, at) else near(wordless, line(words), author, at) }
+        return try {
+            when {
+                wordless != null -> near(wordless, line(words), author, at)
+                !more && scope.direct?.let(::isAppRef) == true -> originalHere(words, author, at)
+                else -> said(words, author, at)
+            }
+        }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { null }
+    }
+
+    /** With all earlier rows loaded, compare original text before the answer. Search excerpts can be translated. */
+    private fun originalHere(words: String, author: Author, at: Int): String? {
+        val wanted = line(words)
+        return rows.asSequence().drop(at + 1).filter { row ->
+            val kind = row.string("kind")
+            (kind == "message" || kind == "transfer") && author.wrote(writer(row)) &&
+                same(line(sharedCard(row)?.string("title") ?: replyExcerpt(row)), wanted)
+        }.take(2).toList().singleOrNull()?.string("item_id")?.takeIf { it.isNotBlank() }
     }
 
     /** By its words, among all messages of the chat that are on this phone. */
@@ -123,12 +139,12 @@ internal class QuotedMessages(
     }
 }
 
-/** A tap on the quoted words of [item] goes to the message they are from, or opens the [menu] where it isn't clear which one that is. */
+/** A tap on the quoted words of [item] goes to the source, or calls [unavailable] if it cannot find one. */
 @Composable
-internal fun quoteTap(item: JSONObject, show: (String) -> Unit, find: (suspend (JSONObject) -> String?)?, menu: () -> Unit): () -> Unit {
+internal fun quoteTap(item: JSONObject, show: (String) -> Unit, find: (suspend (JSONObject) -> String?)?, unavailable: () -> Unit): () -> Unit {
     val scope = rememberCoroutineScope()
     val named = item.optJSONObject("quote")?.string("item_id").orEmpty()
-    return { if (named.isNotEmpty()) show(named) else scope.launch { find?.invoke(item)?.let(show) ?: menu() } }
+    return { if (named.isNotEmpty()) show(named) else scope.launch { find?.invoke(item)?.let(show) ?: unavailable() } }
 }
 
 /** Which photo of an album shows its menu, asked for from outside the photo. */

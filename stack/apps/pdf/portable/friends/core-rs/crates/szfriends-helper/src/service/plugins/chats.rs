@@ -20,6 +20,7 @@ use szfriends_core::sync::Kind;
 pub(in crate::service) mod local;
 
 pub(in crate::service) const CAPABILITY: &str = "chats.linked";
+pub(in crate::service) const QUOTE_ORIGINAL: &str = "chats.quote_original";
 pub(super) const REQUEST: &str = "request:";
 /// Chats a list shows at first, and with every "earlier".
 const LISTED: usize = 300;
@@ -2066,7 +2067,14 @@ fn search(state: &State, client: u64, req: &Value, only: Option<(&App, &str)>) -
         apps.retain(|app| !without_ai(c, &format!("{REF}{}:", app.facts.id)));
     }
     let one_chat = only.map(|(app, thread)| format!("{REF}{}:{thread}", app.facts.id));
-    let again = state.translated_items(client, one_chat.as_deref(), &words);
+    // An Android quote without a known target is compared with the original words in this chat.
+    let quote_original = cfg!(target_os = "android") && only.is_some()
+        && req["quote_original"] == true && req["assistant"] != true;
+    let again = if quote_original {
+        HashMap::new()
+    } else {
+        state.translated_items(client, one_chat.as_deref(), &words)
+    };
     // A card's title and a file's name are looked at below: this SQLite reads no JSON.
     let has_word = "(instr(lower(i.body),?)>0 OR instr(i.extra,'\"card\":{')>0
         OR (instr(i.extra,'\"media\":{')>0 AND instr(lower(i.extra),?)>0))";

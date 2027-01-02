@@ -115,7 +115,8 @@ internal fun mosaic(ratios: List<Float>, gap: Float): List<Rect> {
 /** Lets [bubble] draw a message, or several in one frame. It draws only the picture where it is told that it is in an album. */
 @Composable
 internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender: ((JSONObject) -> Unit)?, onQuote: (String) -> Unit,
-                     findQuote: (suspend (JSONObject) -> String?)? = null, under: (@Composable () -> Unit)? = null, bubble: @Composable (JSONObject, Boolean) -> Unit) {
+                     findQuote: (suspend (JSONObject) -> String?)? = null, under: (@Composable () -> Unit)? = null,
+                     quoteUnavailable: (() -> Unit)? = null, bubble: @Composable (JSONObject, Boolean) -> Unit) {
     if (row.string("kind") != "album") return bubble(row, false)
     val photos = remember(row) { row.entries("items") }
     val outgoing = row.string("direction") == "out"
@@ -142,7 +143,7 @@ internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender
                     val quote = answer.getJSONObject("quote")
                     val options = { menu.value = answer.string("item_id") }
                     Box(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp)) {
-                        QuotedText(quote.string("text"), sender = quote.string("sender"), outgoing = outgoing, open = quoteTap(answer, onQuote, findQuote, options), menu = options)
+                        QuotedText(quote.string("text"), sender = quote.string("sender"), outgoing = outgoing, open = quoteTap(answer, onQuote, findQuote, quoteUnavailable ?: options), menu = options)
                     }
                 }
                 Layout({ CompositionLocalProvider(LocalAlbumMenu provides menu, LocalAlbumPlace provides held) { for (photo in photos) key(photo.string("item_id")) { bubble(photo, true) } } }, Modifier.clip(RoundedCornerShape(12.dp))) { parts, room ->
