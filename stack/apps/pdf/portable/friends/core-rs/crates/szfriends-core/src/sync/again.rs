@@ -213,11 +213,10 @@ impl AgainFile {
 
     /// The files asked again of this conversation's friend, oldest first.
     pub fn asked(store: &Store, conversation_id: &str) -> Vec<Self> {
-        let states = sync_log::states_with_prefix(&store.conn, "again/").unwrap_or_default();
-        let mut files: Vec<Self> = states
+        let keys = sync_log::asked_again_keys(&store.conn).unwrap_or_default();
+        let mut files: Vec<Self> = keys
             .into_iter()
-            .filter(|(_, value)| *value == Value::Integer(1))
-            .filter_map(|(key, _)| Self::of(store, key.strip_prefix("again/")?))
+            .filter_map(|key| Self::of(store, key.strip_prefix("again/")?))
             .filter(|file| file.conversation_id == conversation_id)
             .collect();
         szfriends_wire::order::sort_by(&mut files, |a, b| {

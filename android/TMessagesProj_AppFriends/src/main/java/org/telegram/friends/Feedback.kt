@@ -23,7 +23,6 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.core.content.edit
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -159,13 +158,13 @@ internal object Feedback {
     private var sending = false
     private var previous: PreviousFeedback? = null
     val canStart get() = !sending && previous == null && draft == null && text.isBlank()
-    private var cleaning: Job? = null
+    private val screenshotPrefix by lazy { "${UUID.randomUUID()}-" }
 
-    // The embedded helper died with the previous process. It only retains sealed items on disk.
+    // The embedded helper died with the previous process. Preserve screenshots made by this process.
     fun cleanUp(context: Context) {
-        cleaning = FriendsHost.scope.launch(Dispatchers.IO) {
+        FriendsHost.scope.launch(Dispatchers.IO) {
             File(context.noBackupFilesDir, "Friends/Feedback").listFiles()?.forEach {
-                if (it.extension == "jpg" && it.isFile) it.delete()
+                if (it.extension == "jpg" && !it.name.startsWith(screenshotPrefix) && it.isFile) it.delete()
             }
         }
     }
@@ -222,11 +221,7 @@ internal object Feedback {
                 delay(1000)
                 Toast.makeText(context, "Sending feedback…", Toast.LENGTH_SHORT).show()
             }
-            val error = withContext(Dispatchers.IO) {
-                // Only a new screenshot can race the startup JPEG cleanup.
-                if (picture != null) cleaning?.join()
-                submit(context, words, picture, hidden, contact, screen)
-            }
+            val error = withContext(Dispatchers.IO) { submit(context, words, picture, hidden, contact, screen) }
             progress.cancel()
             sending = false
             if (error == null) {
@@ -248,7 +243,7 @@ internal object Feedback {
         try {
             if (picture != null) {
                 val folder = File(context.noBackupFilesDir, "Friends/Feedback").apply { mkdirs() }
-                val target = File(folder, "${UUID.randomUUID()}.jpg")
+                val target = File(folder, "$screenshotPrefix${UUID.randomUUID()}.jpg")
                 file = target
                 // Leaves room for the text within the 2 MB of one item.
                 for (quality in listOf(88, 70, 50, 30)) {

@@ -162,7 +162,8 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     val reactions = remember(id, data) { reactionsIn(id, data) }
     val showPerson = LocalShowPerson.current
     val compare = LocalCompare.current
-    val (tapCard, linkError) = rememberCardTaps(id, ownerId, liveRows.orEmpty()) { error = it }
+    val (tapCard, linkError) = rememberCardTaps(id, ownerId, liveRows.orEmpty(),
+        linkReady = { notice = "Link is ready. Tap the card to open it." }) { error = it }
     val files = rememberFileActions({ forward = listOf(it) }) { error = it }
     val stickers = rememberStickerActions(id) { error = it }
     files.sticker = { stickers.making(it, context) }

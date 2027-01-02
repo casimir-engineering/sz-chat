@@ -62,6 +62,7 @@ internal class CallAudio(private val context: Context, private val videoShown: (
         val audioSession = Mutex()
         const val CAPTURE_FRAMES = 4
         const val CAPTURE_STALL_MS = 2_500L
+        const val PARTIAL_PLAYBACK_STALL_MS = 2_500L
     }
 
     data class Capture(val bytes: ByteArray, val version: Int, val at: Long)
@@ -364,7 +365,7 @@ internal class CallAudio(private val context: Context, private val videoShown: (
         try {
             playTrack()
         } catch (_: PlaybackOutputLost) {
-            // Android invalidated this output. Open a fresh track once without disturbing the call's capture.
+            // Reopen failed output once while the call's capture continues.
             currentCoroutineContext().ensureActive()
             if (stopped.get()) return
             discardPlayback()
@@ -424,6 +425,7 @@ internal class CallAudio(private val context: Context, private val videoShown: (
                 if (timing.observe(frame.at, track.underrunCount)) applyPrefill()
                 val bytes = frame.bytes
                 var offset = 0
+                var blockedSince: Long? = null
                 while (offset < bytes.size && !stopped.get() && currentCoroutineContext().isActive) {
                     if (resetPlayback.tryReceive().isSuccess) {
                         flush()
@@ -441,7 +443,16 @@ internal class CallAudio(private val context: Context, private val videoShown: (
                     val n = track.write(bytes, offset, bytes.size - offset, AudioTrack.WRITE_NON_BLOCKING)
                     if (n == AudioTrack.ERROR_DEAD_OBJECT) throw PlaybackOutputLost()
                     check(n >= 0)
-                    if (n == 0) delay(2) else {
+                    if (n == 0) {
+                        if (offset > 0 && !held && !stopped.get()) {
+                            val now = SystemClock.elapsedRealtime()
+                            val since = blockedSince
+                            if (since == null) blockedSince = now
+                            else if (now - since >= PARTIAL_PLAYBACK_STALL_MS) throw PlaybackOutputLost()
+                        }
+                        delay(2)
+                    } else {
+                        blockedSince = null
                         offset += n
                         writtenSamples += n / 2
                     }

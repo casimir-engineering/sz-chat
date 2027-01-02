@@ -156,7 +156,7 @@ private data class LinkFailure(val itemId: String, val message: String)
 /** What the cards of one chat do when they are tapped, with the question before another program opens. */
 @Composable
 internal fun rememberCardTaps(chat: String, owner: String, rows: List<JSONObject>,
-                              report: (String?) -> Unit): Pair<(JSONObject, CardTap) -> Unit, String?> {
+                              linkReady: () -> Unit, report: (String?) -> Unit): Pair<(JSONObject, CardTap) -> Unit, String?> {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val allowed = remember { context.getSharedPreferences("cards", Context.MODE_PRIVATE) }
@@ -206,7 +206,9 @@ internal fun rememberCardTaps(chat: String, owner: String, rows: List<JSONObject
             tap == CardTap.ASK -> {
                 val itemId = item.string("item_id")
                 val current = latestRows.firstOrNull { it.string("item_id") == itemId }?.let(::sharedCard)
-                if (current == null || cardAddress(current).isEmpty()) {
+                if (current != null && cardAddress(current).isNotEmpty()) {
+                    linkReady()
+                } else {
                     val request = Any()
                     lastTap[0] = request
                     fun failed(message: String) {
@@ -217,8 +219,11 @@ internal fun rememberCardTaps(chat: String, owner: String, rows: List<JSONObject
                         catch (_: TimeoutCancellationException) { failed("Couldn’t get the link. Try again.") }
                         catch (cancel: CancellationException) { throw cancel }
                         catch (e: Exception) {
-                            failed(if ((e as? FriendsException)?.code in setOf("stale", "unavailable")) "There is no link for this."
-                                else "Couldn’t get the link. Try again.")
+                            failed(when ((e as? FriendsException)?.code) {
+                                "stale" -> "The message changed. Check the card again."
+                                "unavailable" -> "There is no link for this."
+                                else -> "Couldn’t get the link. Try again."
+                            })
                         }
                     }
                 }

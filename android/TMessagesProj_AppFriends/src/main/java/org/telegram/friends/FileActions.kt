@@ -112,22 +112,29 @@ internal class FileActions(private val context: Context, private val scope: Coro
         cancelGalleryOpen()
         val connection = FriendsHost.connectionGeneration.value
         val profile = FriendsHost.listProfile.value
+        fun sameSession() = connection == FriendsHost.connectionGeneration.value && profile == FriendsHost.listProfile.value
         val found = find(item) ?: return
         if (!found.seen) return if (found.inApp) shown = found else elsewhere(found)
 
         openingGallery = scope.launch {
             try {
                 val (gallery, unavailable) = withContext(Dispatchers.IO) {
-                    fun page(message: JSONObject, file: ChatFile) = message to ViewerPage(
-                        file.file, file.name, messagePicture(message)?.takeIf { it.path.isNotBlank() },
-                    )
+                    fun small(message: JSONObject) = messagePicture(message)?.takeIf { it.path.isNotBlank() }
                     val key = item.string("item_id")
-                    val selected = page(item, found)
+                    val selected = item to ViewerPage(found.file, found.name, small(item))
                     val pages = among.mapNotNull { message ->
                         ensureActive()
                         if (message.string("item_id") == key) selected
                         else if (!hasFile(message) || isVoice(message) || isSticker(message)) null
-                        else find(message) { }?.takeIf(ChatFile::seen)?.let { page(message, it) }
+                        else find(message) { }?.takeIf(ChatFile::seen)?.let { neighbor ->
+                            message to ViewerPage(neighbor.file, neighbor.name, loadSmall = {
+                                val picture = withContext(Dispatchers.IO) {
+                                    if (!sameSession() || find(message) { }?.file != neighbor.file) null
+                                    else small(message)?.takeIf { find(message) { }?.file == neighbor.file }
+                                }
+                                picture?.takeIf { galleryRouteActive() && sameSession() && FriendsHost.wasOffered(neighbor.path) }
+                            })
+                        }
                     }
                     var unavailable: String? = null
                     val current = find(item) { unavailable = it }
@@ -136,8 +143,7 @@ internal class FileActions(private val context: Context, private val scope: Coro
                     val gallery = if (at < 0) Viewing(listOf(selected), 0, bubble) else Viewing(pages, at, bubble)
                     gallery to null
                 }
-                if (!galleryRouteActive() || connection != FriendsHost.connectionGeneration.value ||
-                    profile != FriendsHost.listProfile.value) return@launch
+                if (!galleryRouteActive() || !sameSession()) return@launch
                 if (gallery != null && FriendsHost.wasOffered(found.path)) viewing = gallery
                 else failed(unavailable ?: "Open the chat again to use this file.")
             } finally {

@@ -63,8 +63,20 @@ import kotlin.math.abs
 
 
 /** A photo or video over the whole screen. [small]: a small picture of it, for the first moment. [ready]: already read. */
-internal class ViewerPage(val file: File, val name: String, val small: MessagePicture? = null, val ready: Bitmap? = null) {
+internal class ViewerPage(val file: File, val name: String, val small: MessagePicture? = null, val ready: Bitmap? = null,
+                          val loadSmall: (suspend () -> MessagePicture?)? = null) {
     val video = file.extension.lowercase() in videoForms
+}
+
+@Composable
+private fun viewerSmall(page: ViewerPage): MessagePicture? {
+    val load = page.loadSmall ?: return page.small
+    if (!LocalGalleryRouteActive.current()) return null
+    return key(page) {
+        produceState<MessagePicture?>(null) {
+            value = load()
+        }.value
+    }
 }
 
 internal class BubblePicture(val place: PicturePlace, val image: ImageBitmap)
@@ -226,7 +238,7 @@ internal fun MediaViewer(pages: List<ViewerPage>, start: Int, title: String? = n
                         }
                     }))
                 }) {
-                    if (shown.video) VideoPicture(player.takeIf { at == pager.settledPage }, shown.small, elsewhere?.let { { it(at) } })
+                    if (shown.video) VideoPicture(player.takeIf { at == pager.settledPage }, viewerSmall(shown), elsewhere?.let { { it(at) } })
                     else Photo(shown, photos[at], bubble?.image?.takeIf { at == start }, pictureMoving)
                 }
             }
@@ -337,7 +349,8 @@ private fun PhotoState.inside(to: Offset, width: Int, height: Int): Offset {
 
 @Composable
 private fun Photo(page: ViewerPage, state: PhotoState, preview: ImageBitmap?, pictureMoving: Boolean) {
-    val small = rememberPicture(if (preview == null) page.small?.path.orEmpty() else "")
+    val fallback = if (preview == null && state.bitmap == null && page.ready == null && !state.failed) viewerSmall(page) else null
+    val small = rememberPicture(fallback?.path.orEmpty())
     LaunchedEffect(page) {
         if (page.ready != null) state.bitmap = page.ready
         if (state.bitmap != null) return@LaunchedEffect
