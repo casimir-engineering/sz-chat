@@ -77,6 +77,7 @@ internal class DirectCalls(
     private var consent: CallKey? = null
     private var audio: CallAudio? = null
     private var audioJob: Job? = null
+    private var audioFocusDeferred = false
     private val gate = Mutex()
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private var revision = 0
@@ -86,6 +87,14 @@ internal class DirectCalls(
     private var announced = false
     private var listening = false
     private var microphoneService = false
+    private var microphoneGeneration: Int? = null
+    private var microphoneDeadline: Long? = null
+    private var microphoneTimeout: Job? = null
+    private val microphonePromotionPending get() = microphoneDeadline?.let { SystemClock.elapsedRealtime() < it } == true
+
+    val requestedMicrophone: Int?
+        get() = microphoneGeneration?.takeIf { it == revision && (microphoneService || microphonePromotionPending) }
+
     init { scope.launch { FriendsHost.callChanges.collect { wake.trySend(Unit) } } }
     private var resumed = false
     var video by mutableStateOf<CallVideo?>(null)
@@ -94,7 +103,7 @@ internal class DirectCalls(
     private val captureMuted get() = muted || !microphoneAllowed || call?.reconnecting == true
     private val polling get() = !closed && canPollCalls(
         resumed, listening, microphoneService || video?.sharing == true, call?.phase, busy || consent != null,
-        video?.prompt == true || holdingIncoming(call, permission?.incoming),
+        video?.prompt == true || holdingIncoming(call, permission?.incoming), microphonePromotionPending,
     )
 
     fun belongsTo(id: String) = !closed && id == account
@@ -124,16 +133,15 @@ internal class DirectCalls(
 
     private fun reset() {
         revision++
+        clearMicrophoneRequest()
         call?.let { CallHistory.ended(it, startedAt) }
         camera = false
         heard = false
         startedAt = null
         video?.close()
         video = null
-        audio?.stop()
-        audioJob?.cancel()
-        audioJob = null
-        audio = null
+        clearAudio()
+        audioFocusDeferred = false
         muted = false
         micUnavailable = false
         speaker = false
@@ -142,6 +150,13 @@ internal class DirectCalls(
         permission = null
         consent = null
         busy = false
+    }
+
+    private fun clearAudio() {
+        audio?.stop()
+        audioJob?.cancel()
+        audioJob = null
+        audio = null
     }
 
     /** Without a [reason] it is the person who hangs up. */
@@ -189,9 +204,51 @@ internal class DirectCalls(
         updateAvailability()
     }
 
-    fun setMicrophoneService(value: Boolean) {
-        microphoneService = value
+    // The visible action can keep signaling while the service starts. It grants no offscreen capture.
+    fun requestMicrophoneService(generation: Int): Boolean {
+        if (revision != generation || !resumed || !busy) return false
+        if (requestedMicrophone == generation) return true
+        microphoneGeneration = generation
+        microphoneDeadline = SystemClock.elapsedRealtime() + MICROPHONE_HANDOFF_MS
+        microphoneTimeout = scope.launch {
+            delay(MICROPHONE_HANDOFF_MS)
+            if (microphonePromotionFailed(generation)) BackgroundCalls.refresh()
+        }
+        return true
+    }
+
+    fun microphonePromotionFailed(generation: Int): Boolean {
+        if (microphoneGeneration != generation || revision != generation) return false
+        clearMicrophoneRequest()
         updateAvailability()
+        return true
+    }
+
+    fun setMicrophoneService(generation: Int?) {
+        if (generation == null) {
+            if (microphoneService) clearMicrophoneRequest()
+        } else {
+            if (generation != requestedMicrophone) return
+            if (!microphoneGranted()) {
+                microphonePromotionFailed(generation)
+                return
+            }
+            microphoneService = true
+            clearMicrophoneDeadline()
+        }
+        updateAvailability()
+    }
+
+    private fun clearMicrophoneRequest() {
+        microphoneGeneration = null
+        microphoneService = false
+        clearMicrophoneDeadline()
+    }
+
+    private fun clearMicrophoneDeadline() {
+        microphoneDeadline = null
+        microphoneTimeout?.cancel()
+        microphoneTimeout = null
     }
 
     private fun updateAvailability() {
@@ -264,9 +321,12 @@ internal class DirectCalls(
             audio?.dropPending()
             audio?.mute(captureMuted)
         }
-        if (audio == null) {
+        if (audio == null && microphoneAllowed && !(audioFocusDeferred && microphonePromotionPending)) {
+            if (!microphoneGranted()) { end("Microphone permission is required for calls."); return }
             val stream = CallAudio(context) { video?.let { it.viewing || it.source != Source.Off } == true }
             if (captureMuted) stream.mute(true)
+            if (next.interrupted) stream.waiting(true)
+            val startedWhilePromotionPending = microphonePromotionPending
             audio = stream
             fun fail(reason: String) {
                 scope.launch { if (audio === stream) end(reason) }
@@ -284,6 +344,15 @@ internal class DirectCalls(
                     }
                 }
                 catch (cancel: CancellationException) { throw cancel }
+                catch (_: CallAudioFocusUnavailable) {
+                    // Focus is acquired on IO. Android may already have hidden the activity when this request runs.
+                    if (audio === stream && startedWhilePromotionPending && !audioFocusDeferred) {
+                        audioFocusDeferred = true
+                        clearAudio()
+                    } else {
+                        fail("The microphone or audio output is unavailable.")
+                    }
+                }
                 catch (_: Exception) { fail("The microphone or audio output is unavailable.") }
             }
         }
@@ -302,9 +371,11 @@ internal class DirectCalls(
         return call == null && callablePeer(row) && row?.string("title") == request.name
     }
 
+    private fun microphoneGranted() =
+        context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
     fun connect(target: DialRequest) {
-        if (closed || !resumed || busy || permission != null) return
-        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        if (closed || !resumed || busy || permission != null || !microphoneGranted()) return
         if (!current() || !allowed(target)) {
             confirm = null
             if (call == null) error = "This call is no longer available."
@@ -316,11 +387,13 @@ internal class DirectCalls(
         val ticket = ++revision
         // The action and the permission grant both belong to a visible
         // activity. Promote before waiting for the helper or opening audio.
-        BackgroundCalls.startMicrophone(context)
+        BackgroundCalls.startMicrophone(context, this, ticket)
         scope.launch {
             gate.withLock {
-                if (revision != ticket || !microphoneAllowed || !allowed(target)) {
+                if (revision != ticket || (!microphoneAllowed && !microphonePromotionPending) ||
+                    !microphoneGranted() || !allowed(target)) {
                     if (ticket == revision) {
+                        clearMicrophoneRequest()
                         busy = false
                         if (resumed) error = "This call is no longer available."
                     }
@@ -336,6 +409,7 @@ internal class DirectCalls(
                         return@withLock
                     }
                     if (next?.phase == Phase.Incoming && target.incoming != next.key) {
+                        clearMicrophoneRequest()
                         busy = false
                         install(next)
                         return@withLock
@@ -435,3 +509,5 @@ internal class DirectCalls(
         }
     }
 }
+
+private const val MICROPHONE_HANDOFF_MS = 1_500L

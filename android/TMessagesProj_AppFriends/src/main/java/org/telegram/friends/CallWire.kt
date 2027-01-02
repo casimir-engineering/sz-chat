@@ -117,12 +117,13 @@ internal fun pollDelay(phase: Phase?, elapsed: Long, queuedAudio: Boolean = fals
 
 // The listener permits signaling only. Continuing an accepted call out of
 // view needs a microphone foreground service (including screen projection).
+// Pending promotion permits signaling alone during the authorized handoff.
 internal fun canPollCalls(
     resumed: Boolean, listening: Boolean, microphoneService: Boolean,
-    phase: Phase?, connecting: Boolean, holdingPrompt: Boolean,
+    phase: Phase?, connecting: Boolean, holdingPrompt: Boolean, microphonePromotionPending: Boolean = false,
 ): Boolean = when {
     resumed || holdingPrompt -> true
-    connecting || phase == Phase.Outgoing || phase == Phase.Active -> microphoneService
+    connecting || phase == Phase.Outgoing || phase == Phase.Active -> microphoneService || microphonePromotionPending
     else -> listening
 }
 

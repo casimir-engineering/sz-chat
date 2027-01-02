@@ -51,6 +51,8 @@ internal class CallAudioCounts {
         "underruns=$underruns"
 }
 
+internal class CallAudioFocusUnavailable : RuntimeException()
+
 // One short-lived audio session per accepted call. Nothing is written to disk,
 // shared with another app or passed through Android's telephony stack.
 internal class CallAudio(private val context: Context, private val videoShown: () -> Boolean = { false }) {
@@ -130,8 +132,12 @@ internal class CallAudio(private val context: Context, private val videoShown: (
     fun microphoneQueued() = !silent && !captured.isEmpty
     fun submittedFrame() { counts?.submittedFrame() }
     fun dropPending() {
-        while (incoming.tryReceive().isSuccess) counts?.playbackDiscarded()
+        discardPlayback()
         resetPlayback.trySend(Unit)
+    }
+
+    private fun discardPlayback() {
+        while (incoming.tryReceive().isSuccess) counts?.playbackDiscarded()
     }
 
     fun enqueue(bytes: ByteArray) {
@@ -186,7 +192,9 @@ internal class CallAudio(private val context: Context, private val videoShown: (
             }.build()
         val previous = manager.mode
         val speaker = Build.VERSION.SDK_INT < 31 && manager.isSpeakerphoneOn
-        check(manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        if (manager.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            throw CallAudioFocusUnavailable()
+        }
         try {
             manager.mode = AudioManager.MODE_IN_COMMUNICATION
             opened = true
@@ -249,7 +257,10 @@ internal class CallAudio(private val context: Context, private val videoShown: (
     private fun format(mask: Int) = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
         .setChannelMask(mask).setSampleRate(SAMPLE_HZ).build()
 
+    private class CaptureDeviceLost : RuntimeException()
+
     private suspend fun capture(micLost: suspend () -> Unit) {
+        var recreated = false
         while (currentCoroutineContext().isActive && !stopped.get()) {
             if (silent) {
                 delay(20)
@@ -261,7 +272,15 @@ internal class CallAudio(private val context: Context, private val videoShown: (
             for (source in listOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC)) {
                 if (stopped.get() || silent) break
                 try {
-                    record(source)
+                    try {
+                        record(source)
+                    } catch (lost: CaptureDeviceLost) {
+                        currentCoroutineContext().ensureActive()
+                        if (recreated || stopped.get() || silent) throw lost
+                        // A dead recorder must be recreated. Give the selected source one chance first.
+                        recreated = true
+                        record(source)
+                    }
                     return
                 } catch (cancel: CancellationException) {
                     throw cancel
@@ -307,6 +326,7 @@ internal class CallAudio(private val context: Context, private val videoShown: (
                     check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
                 }
                 val count = recorder.read(bytes, offset, FRAME_BYTES - offset, AudioRecord.READ_NON_BLOCKING)
+                if (count == AudioRecord.ERROR_DEAD_OBJECT) throw CaptureDeviceLost()
                 check(count >= 0)
                 if (count == 0) { delay(3); continue }
                 offset += count
@@ -327,7 +347,21 @@ internal class CallAudio(private val context: Context, private val videoShown: (
         }
     }
 
+    private class PlaybackOutputLost : RuntimeException()
+
     private suspend fun play() {
+        try {
+            playTrack()
+        } catch (_: PlaybackOutputLost) {
+            // Android invalidated this output. Open a fresh track once without disturbing the call's capture.
+            currentCoroutineContext().ensureActive()
+            if (stopped.get()) return
+            discardPlayback()
+            playTrack()
+        }
+    }
+
+    private suspend fun playTrack() {
         val mask = AudioFormat.CHANNEL_OUT_MONO
         val minimum = AudioTrack.getMinBufferSize(SAMPLE_HZ, mask, AudioFormat.ENCODING_PCM_16BIT)
         check(minimum > 0)
@@ -357,6 +391,8 @@ internal class CallAudio(private val context: Context, private val videoShown: (
                 }
             }
             applyPrefill()
+            currentCoroutineContext().ensureActive()
+            if (stopped.get()) return
             track.play()
             fun flush() {
                 track.pause()
@@ -392,6 +428,7 @@ internal class CallAudio(private val context: Context, private val videoShown: (
                         }
                     }
                     val n = track.write(bytes, offset, bytes.size - offset, AudioTrack.WRITE_NON_BLOCKING)
+                    if (n == AudioTrack.ERROR_DEAD_OBJECT) throw PlaybackOutputLost()
                     check(n >= 0)
                     if (n == 0) delay(2) else {
                         offset += n
@@ -401,9 +438,9 @@ internal class CallAudio(private val context: Context, private val videoShown: (
                 counts?.playbackFrame(bytes, offset)
             }
         } finally {
-            counts?.trackUnderruns(track.underrunCount)
+            counts?.let { runCatching { it.trackUnderruns(track.underrunCount) } }
             runCatching { track.pause(); track.flush() }
-            track.release()
+            runCatching { track.release() }
         }
     }
 }

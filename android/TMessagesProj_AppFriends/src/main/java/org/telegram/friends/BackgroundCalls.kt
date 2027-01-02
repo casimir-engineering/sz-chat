@@ -47,6 +47,7 @@ internal fun callServiceTypes(sdk: Int, listening: Boolean, microphone: Boolean)
 }
 
 private const val RESTORE_LISTENER = "app.shenzhen.messenger.RESTORE_LISTENER"
+private const val MICROPHONE_STARTUP = "app.shenzhen.messenger.MICROPHONE_STARTUP"
 
 /** After a restart of the phone or an update, for everybody who has used the app. */
 internal fun shouldRestoreListener(action: String?, profile: Boolean): Boolean =
@@ -90,7 +91,6 @@ internal object BackgroundCalls {
     private val preferences = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == Notifications.BACKGROUND_ON || key == null) stayReachable()
     }
-    private var microphone = false
     private var starting = false
     /** Off screen, the service is wanted: to stay connected, or while something is on its way. */
     private var serves = false
@@ -102,6 +102,11 @@ internal object BackgroundCalls {
     private lateinit var errand: Errand
     private var reconnect: Job? = null
     private var service: CallService? = null
+    private data class MicrophoneStartup(val id: String, val calls: DirectCalls, val generation: Int)
+    private data class MicrophoneAuthority(val service: CallService, val calls: DirectCalls, val generation: Int)
+    private var microphoneStartup: MicrophoneStartup? = null
+    private var microphoneAuthority: MicrophoneAuthority? = null
+    private val startingService get() = starting || microphoneStartup != null
     private var key: CallKey? = null
     private var token by mutableStateOf<String?>(null)
     private var ringingToken: String? = null
@@ -193,10 +198,24 @@ internal object BackgroundCalls {
         refresh()
     }
 
-    fun startMicrophone(context: Context) {
-        if (resumed.isEmpty() || client?.busy != true ||
+    fun startMicrophone(context: Context, calls: DirectCalls, generation: Int) {
+        if (resumed.isEmpty() || client !== calls ||
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
-        microphone = true
+        if (!calls.requestMicrophoneService(generation)) return
+        val current = service
+        if (current != null) {
+            microphoneAuthority = MicrophoneAuthority(current, calls, generation)
+        } else {
+            val startup = MicrophoneStartup(UUID.randomUUID().toString(), calls, generation)
+            microphoneStartup = startup
+            try {
+                app.startForegroundService(Intent(app, CallService::class.java).putExtra(MICROPHONE_STARTUP, startup.id))
+            } catch (e: Exception) {
+                microphoneStartup = null
+                calls.microphonePromotionFailed(generation)
+                if (BuildConfig.DEBUG) Log.w("SZChat.Calls", "Call service unavailable")
+            }
+        }
         refresh()
     }
 
@@ -237,9 +256,15 @@ internal object BackgroundCalls {
         if (!::app.isInitialized) return
         updateMesh()
         val calls = client
+        val micRequest = calls?.requestedMicrophone
+        if (micRequest != null &&
+            app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            calls?.microphonePromotionFailed(micRequest)
+        }
+        val generation = calls?.requestedMicrophone
+        microphoneStartup?.let { if (it.calls !== calls || it.generation != generation) microphoneStartup = null }
         val call = calls?.call
         BleEffort.hold("call", call != null || calls?.busy == true)
-        if ((call == null || call.phase == Phase.Incoming) && calls?.busy != true) microphone = false
         // The phone may ring or carry a call with its screen off. Only its sound would otherwise keep it running.
         if (call != null || calls?.busy == true) {
             if (awake == null) awake = PushWake.awake(app)
@@ -265,40 +290,54 @@ internal object BackgroundCalls {
         }
         val ongoing = alert?.takeUnless { it.phase == Phase.Incoming }
         val current = service
+        val microphone = authorizedMicrophone(current, calls)
         // A resumed activity already keeps polling alive. Only promote for
         // direct reachability off screen or a real call.
         if (!needsService) {
             current?.let { detach(it); it.finish() }
             if (leaving || resumed.isEmpty() && settling?.isActive == true) calls?.setListening(receiveCalls)
         } else if (current != null) {
-            if (!current.promote(listening, microphone, alertToken.takeIf { ongoing != null },
+            if (!current.promote(listening, microphone != null, alertToken.takeIf { ongoing != null },
                     ongoing, calls?.startedAt, receiveCalls)) {
                 // A while-in-use grant can be lost between an answer tap and Android's
                 // service callback. Preserve the listener without claiming microphone access.
-                microphone = false
-                if (!listening || !current.promote(true, false, null, null, null, receiveCalls)) {
+                val kept = listening && current.promote(true, false, null, null, null, receiveCalls)
+                if (microphone != null) {
+                    microphoneAuthority = null
+                    calls?.microphonePromotionFailed(microphone)
+                }
+                if (service !== current) return
+                if (!kept) {
                     detach(current)
                     current.finish()
                     return
                 }
             }
-            calls?.let { current.applyAvailability(it, listening && receiveCalls, microphone) }
-        } else if (!starting && (leaving || resumed.isNotEmpty())) {
+            val promoted = microphone?.takeIf { it == calls?.requestedMicrophone }
+            calls?.let { current.applyAvailability(it, listening && receiveCalls, promoted) }
+        } else if (!startingService && (leaving || resumed.isNotEmpty())) {
             starting = true
             try {
                 app.startForegroundService(Intent(app, CallService::class.java))
                 if (leaving && receiveCalls) calls?.setListening(true)
             } catch (e: Exception) {
                 starting = false
-                microphone = false
                 if (BuildConfig.DEBUG) Log.w("SZChat.Calls", "Call service unavailable")
             }
         }
     }
 
+    private fun authorizedMicrophone(current: CallService?, calls: DirectCalls?): Int? {
+        val authority = microphoneAuthority ?: return null
+        val generation = calls?.requestedMicrophone
+        if (authority.service === current && authority.calls === calls && authority.generation == generation) return generation
+        microphoneAuthority = null
+        return null
+    }
+
     /** A push arrived. Android lets the app start this service for a moment after it. */
     fun wake(context: Context) {
-        if (visible || service != null || starting) return
+        if (visible || service != null || startingService) return
         if (Quiet.rests(context)) work(context) else startService(context)
     }
 
@@ -320,7 +359,7 @@ internal object BackgroundCalls {
     fun work(context: Context, task: (suspend () -> Unit)? = null) {
         attach(context)
         if (visible) return
-        if (service == null && !starting) {
+        if (service == null && !startingService) {
             serves = false
             errand.start()
             receiveCalls = IncomingNotifications.canNotify(app)
@@ -407,7 +446,7 @@ internal object BackgroundCalls {
                 val calls = client
                 if (!Quiet.rests(app)) {
                     // Refused when nothing but a check started the app: what it was started for still gets done.
-                    if (service == null && !starting && !startService(app) && tasks == 0 && calls?.call == null &&
+                    if (service == null && !startingService && !startService(app) && tasks == 0 && calls?.call == null &&
                         (calls != null || age > 30_000)) break
                     refresh()
                     if (calls != null && Quiet.askDue(app)) ask(rest = false, push = true)
@@ -415,8 +454,9 @@ internal object BackgroundCalls {
                     continue
                 }
                 // A failed cold start has no call client to report rest. Don't keep the job alive forever.
-                if (calls == null && tasks == 0 && !microphone && service == null && !starting && age >= 90_000) break
-                val free = tasks == 0 && calls != null && calls.call == null && !calls.busy && !microphone
+                if (calls == null && tasks == 0 && service == null && !startingService && age >= 90_000) break
+                val free = tasks == 0 && calls != null && calls.call == null && !calls.busy &&
+                    calls.requestedMicrophone == null
                 // No need to keep a settled phone connected just in case the person switches back.
                 val ready = SystemClock.elapsedRealtime() >= settleAt ||
                     age >= 3_000 && app.getSystemService(android.os.PowerManager::class.java)?.isInteractive == false
@@ -424,13 +464,14 @@ internal object BackgroundCalls {
                 when {
                     state?.rests == true && tasks == 0 -> done = true
                     // What it ran for is done, or a push came at last.
-                    service != null && state?.moving == false && tasks == 0 && calls?.call == null && !microphone -> {
+                    service != null && state?.moving == false && tasks == 0 && calls?.call == null &&
+                        calls?.requestedMicrophone == null -> {
                         errand.start()
                         serves = false
                         refresh()
                     }
                     // Android allows it only this soon after leaving, or after a push.
-                    service == null && !starting && !tried && state?.moving == true && calls?.call == null && age > 2_500 -> {
+                    service == null && !startingService && !tried && state?.moving == true && calls?.call == null && age > 2_500 -> {
                         tried = true
                         startService(app)
                     }
@@ -476,13 +517,25 @@ internal object BackgroundCalls {
     internal fun errandStopped() { if (::errand.isInitialized) errand.stopped() }
 
     /** A service that could not come to the foreground is gone. The next start must not wait for it. */
-    fun refused(context: Context) {
-        starting = false
-        if (resumed.isEmpty() && !Quiet.rests(context)) IncomingNotifications.stopped(context)
+    fun refused(context: Context, intent: Intent?) {
+        if (intent?.hasExtra(MICROPHONE_STARTUP) == true) {
+            val startup = takeMicrophoneStartup(intent) ?: return
+            startup.calls.microphonePromotionFailed(startup.generation)
+        } else {
+            starting = false
+        }
+        if (microphoneStartup == null && resumed.isEmpty() && !Quiet.rests(context)) IncomingNotifications.stopped(context)
+    }
+
+    private fun takeMicrophoneStartup(intent: Intent?): MicrophoneStartup? {
+        val startup = microphoneStartup ?: return null
+        if (intent?.getStringExtra(MICROPHONE_STARTUP) != startup.id) return null
+        microphoneStartup = null
+        return startup
     }
 
     // A call needs none while it rings: it has its own notification, and answering opens a window.
-    private val needsService get() = microphone || (listening && (serves && (resumed.isEmpty() || Quiet.always(app)) ||
+    private val needsService get() = client?.requestedMicrophone != null || (listening && (serves && (resumed.isEmpty() || Quiet.always(app)) ||
         client?.call?.let { it.phase != Phase.Incoming } == true ||
         client?.busy == true))
 
@@ -501,7 +554,14 @@ internal object BackgroundCalls {
             }
             return service === sender
         }
-        starting = false
+        if (intent?.hasExtra(MICROPHONE_STARTUP) == true) {
+            val startup = takeMicrophoneStartup(intent) ?: return service === sender
+            if (startup.calls !== client || startup.calls.requestedMicrophone != startup.generation) return service === sender
+            microphoneAuthority = MicrophoneAuthority(sender, startup.calls, startup.generation)
+        } else {
+            // A listener may start while a tagged microphone request is pending. It signals only.
+            starting = false
+        }
         val restore = intent == null || action == RESTORE_LISTENER
         if (restore) {
             if (!Quiet.rests(sender)) serves = true
@@ -513,6 +573,7 @@ internal object BackgroundCalls {
             attach(sender)
         }
         if (!::app.isInitialized || !needsService) {
+            if (microphoneAuthority?.service === sender) microphoneAuthority = null
             stopListening()
             return false
         }
@@ -531,12 +592,13 @@ internal object BackgroundCalls {
     fun detach(sender: CallService) {
         if (service !== sender) return
         service = null
+        if (microphoneAuthority?.service === sender) microphoneAuthority = null
         ConnectionCheck.update(app, checks)
         updateMesh()
         Notifications.hostService(sender, false)
         HomeService.Presence.callService(false)
         stopListening()
-        client?.setMicrophoneService(false)
+        client?.setMicrophoneService(null)
     }
 
     /** A call that rings goes on without the service, also when its screen is left. Then [settled] does this. */
@@ -556,7 +618,7 @@ class CallService : Service() {
     private var wiped = false
     private var owner: DirectCalls? = null
     private var listenerEnabled = false
-    private var microphoneEnabled = false
+    private var microphoneGeneration: Int? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -568,7 +630,7 @@ class CallService : Service() {
         // Decline/End are ordinary service intents and need no promotion.
         if (status == null && (intent?.action == null || intent.action == RESTORE_LISTENER)) {
             if (!promote(true, false, null, null, null, IncomingNotifications.canNotify(this))) {
-                BackgroundCalls.refused(this)
+                BackgroundCalls.refused(this, intent)
                 stopSelf(startId)
                 return START_NOT_STICKY
             }
@@ -609,12 +671,12 @@ class CallService : Service() {
         }
     }
 
-    internal fun applyAvailability(calls: DirectCalls, listening: Boolean, microphone: Boolean) {
-        if (owner === calls && listenerEnabled == listening && microphoneEnabled == microphone) return
+    internal fun applyAvailability(calls: DirectCalls, listening: Boolean, generation: Int?) {
+        if (owner === calls && listenerEnabled == listening && microphoneGeneration == generation) return
         owner = calls
         listenerEnabled = listening
-        microphoneEnabled = microphone
-        calls.setMicrophoneService(microphone)
+        microphoneGeneration = generation
+        calls.setMicrophoneService(generation)
         calls.setListening(listening)
     }
 
