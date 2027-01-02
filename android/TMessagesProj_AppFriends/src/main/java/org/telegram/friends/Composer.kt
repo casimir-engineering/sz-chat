@@ -1,6 +1,7 @@
 package org.telegram.friends
 
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.widget.EditText
 import androidx.compose.foundation.*
@@ -352,7 +353,7 @@ internal fun RowScope.MessageEditor(draftState: MutableState<Draft>, placeholder
         it.setHintTextColor(pale.toArgb())
         it.mark(accent)
         editor(it)
-        if (it.text.toString() != draft.body) it.replaceBody(draft.body)
+        if (!TextUtils.equals(it.text, draft.body)) it.replaceBody(draft.body)
     }, modifier = Modifier.weight(1f).heightIn(min = least), shown = { draft.body.isEmpty() && isLabel(hint) })
 }
 

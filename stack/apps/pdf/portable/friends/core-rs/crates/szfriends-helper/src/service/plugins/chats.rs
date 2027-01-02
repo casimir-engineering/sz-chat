@@ -1809,6 +1809,9 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
             if kind == "send_files" {
                 return Ok(json!({"transfer_ids":sent}));
             }
+            if files.is_empty() && !message.is_empty() {
+                state.linked_send_view = Some((client, id.to_owned()));
+            }
             Ok(json!({"message_id":message,"transfer_ids":sent}))
         }
         "conversation_members" => {

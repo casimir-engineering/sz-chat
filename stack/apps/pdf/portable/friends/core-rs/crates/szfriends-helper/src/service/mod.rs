@@ -600,6 +600,8 @@ pub(crate) struct State {
     pub(crate) thumbnails: thumbnails::ThumbnailArea,
     /// Something changed since the views were last brought up to date.
     pub dirty: bool,
+    /// The caller and tail conversation of the last linked text send awaiting a view pass.
+    pub(super) linked_send_view: Option<(u64, String)>,
     /// When the views were last brought up to date: while a copy runs every PART marks them changed, and building
     /// every view's snapshot after each one took most of a phone core (LAN copies held near 15 MB/s), so they are
     /// brought up to date at most every VIEWS_EVERY while a copy moves.

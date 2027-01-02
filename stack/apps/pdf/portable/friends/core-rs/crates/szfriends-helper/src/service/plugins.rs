@@ -738,18 +738,19 @@ impl<'a> Item<'a> {
                 }
             }
             let reply = "FROM szp_items WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1 AND twin=?3";
-            if exists(c, &format!("SELECT 1 {reply}"), params![app, self.thread, self.event])? {
+            let matched: Option<(String, String, i64)> = c
+                .often(&format!("SELECT extra,body,rev {reply}"), params![app, self.thread, self.event], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .optional()
+                .map_err(internal)?;
+            if let Some((before, body, rev)) = matched {
                 // The reply is the one message kept.
                 c.execute(
                     "DELETE FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0 AND event=?3",
                     params![app, self.thread, self.event],
                 )
                 .map_err(internal)?;
-                let (before, body, rev): (String, String, i64) = c
-                    .often(&format!("SELECT extra,body,rev {reply}"), params![app, self.thread, self.event], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                    })
-                    .map_err(internal)?;
                 if self.rev == 0 {
                     if let Some(extra) = media::with_copy(&before, &self.extra, false) {
                         let set = "UPDATE szp_items SET extra=?4 WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1 AND twin=?3";

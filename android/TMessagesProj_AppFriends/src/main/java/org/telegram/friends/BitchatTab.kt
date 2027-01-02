@@ -158,9 +158,17 @@ internal class BitchatDraft {
 }
 
 @Composable
+private fun nearbySnapshot(profile: FriendsHost.ListProfile?, observe: Boolean): BitchatState {
+    if (profile == null) return BitchatState()
+    // Outgoing content can stay composed for navigation. Keep its picture without collecting new room updates.
+    val session = if (observe) BitchatSession.state.collectAsState().value
+        else remember(profile) { BitchatSession.state.value }
+    return session.takeIf { it.account == profile.account } ?: BitchatState()
+}
+
+@Composable
 internal fun BitchatHeader(profile: FriendsHost.ListProfile?, active: Boolean, settings: () -> Unit) {
-    val session by BitchatSession.state.collectAsState()
-    val snapshot = session.takeIf { profile != null && it.account == profile.account } ?: BitchatState()
+    val snapshot = nearbySnapshot(profile, active)
     Header("bitchat", if (snapshot.joined) "${snapshot.peers} nearby" else "Public nearby chat") {
         if (active) TelegramButton(R.drawable.tab_settings, "bitchat settings", onClick = settings)
     }
@@ -171,11 +179,11 @@ internal fun BitchatScreen(marketplace: PluginMarketplace, access: BitchatAccess
                            join: (String) -> Unit) {
     val app = LocalContext.current.applicationContext
     val supported = remember(app) { app.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) }
-    val session by BitchatSession.state.collectAsState()
-    val snapshot = session.takeIf { profile != null && it.account == profile.account } ?: BitchatState()
     var nickname by remember(profile?.account) { mutableStateOf(marketplace.nickname) }
     var message by draft.text
     var pending by draft.pending
+    // A send already accepted by the session can finish during the outgoing animation.
+    val snapshot = nearbySnapshot(profile, active || pending != null)
     val newestOwn = snapshot.messages.lastOrNull { it.mine }
     val focus = LocalFocusManager.current
     val nicknameToSend = nickname.trim()

@@ -363,6 +363,7 @@ impl State {
 
     /// Brings the subscriptions up to date: all of them after a change, else those that waited for their time.
     pub fn update_views(&mut self, changed: bool) {
+        let sent = if changed { self.linked_send_view.take() } else { None };
         self.views_due = None;
         if self.clients.is_empty() {
             return;
@@ -370,6 +371,7 @@ impl State {
         let now = Instant::now();
         let mut due: Option<Instant> = None;
         let mut all: Vec<(u64, String)> = vec![];
+        let mut first = None;
         for (client, id, one) in self
             .clients
             .iter_mut()
@@ -382,12 +384,22 @@ impl State {
             if one.waits {
                 due = due.min(one.next).or(one.next);
             } else {
+                if first.is_none() && one.view == ViewKind::Conversation && one.highlight.is_none()
+                    && sent.as_ref().is_some_and(|(owner, thread)| *owner == client
+                        && one.conversation_id.as_deref() == Some(thread.as_str()))
+                {
+                    first = Some(all.len());
+                }
                 all.push((client, id.clone()));
             }
         }
         self.views_due = due;
         if all.is_empty() {
             return;
+        }
+        if let Some(first) = first {
+            // Send the ready tail before any due inbox or preview on the same pass.
+            all[..=first].rotate_right(1);
         }
         self.idle.views();
         let world = self.world();

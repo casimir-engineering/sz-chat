@@ -187,6 +187,7 @@ impl State {
             shown_files: Default::default(),
             thumbnails: Default::default(),
             dirty: false,
+            linked_send_view: None,
             views_at: None,
             views_due: None,
             moving_shown: Vec::new(),
